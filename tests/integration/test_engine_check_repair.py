@@ -76,6 +76,13 @@ _HEADING_LIKE_FINAL_FAIL = {
 }
 _FINAL_FAILS = [_FINAL_FAIL, _DELIMITED_FINAL_FAIL, _HEADING_LIKE_FINAL_FAIL]
 _PENDING = {"__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS"}
+_UNIT_PASS = {
+    "__typename": "CheckRun",
+    "name": "unit tests",
+    "status": "COMPLETED",
+    "conclusion": "SUCCESS",
+    "detailsUrl": "https://checks.test/1",
+}
 
 
 async def _fail(pull: Any, github: FakeGitHub) -> None:
@@ -747,6 +754,26 @@ def _rework_snapshot(prompt: str) -> dict[str, Any]:
     return json.loads(block[fence + 7 : end])
 
 
+async def _start_failed_round(
+    pull: Any, fake_github: FakeGitHub, checks: list[dict[str, Any]]
+) -> str:
+    head = await pull.remote_branch()
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=checks)
+    await pull.until(pull.flow.done)
+    assert len(pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")) == 1
+    return head
+
+
+async def _push_external_fix(engine_env: EngineEnv, pull: Any) -> str:
+    worktree = task_root(engine_env.project_root, pull.task.id)
+    (worktree / "external-fix.txt").write_text("fixed externally\n")
+    await git(worktree, "add", "external-fix.txt")
+    await git(worktree, *COMMIT_IDENTITY_ARGS, "commit", "-m", "external fix on new head")
+    assert pull.task.repo is not None
+    await git(worktree, "push", pull.settings.repo.remote, pull.task.repo.branch)
+    return await pull.remote_branch()
+
+
 async def test_already_addressed_check_does_not_block_and_posts_no_reply(
     engine_env: EngineEnv,
     fake_github: FakeGitHub,
@@ -754,19 +781,10 @@ async def test_already_addressed_check_does_not_block_and_posts_no_reply(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     pull = await open_pull(engine_env, fake_github, tmp_path_factory)
-    old_head = await pull.remote_branch()
-    await _fail(pull, fake_github)
-    await pull.until(pull.flow.done)
-    assert len(pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")) == 1
-    worktree = task_root(engine_env.project_root, pull.task.id)
-    (worktree / "external-fix.txt").write_text("fixed externally\n")
-    await git(worktree, "add", "external-fix.txt")
-    await git(worktree, *COMMIT_IDENTITY_ARGS, "commit", "-m", "external fix on new head")
-    assert pull.task.repo is not None
-    await git(worktree, "push", pull.settings.repo.remote, pull.task.repo.branch)
-    new_head = await pull.remote_branch()
+    old_head = await _start_failed_round(pull, fake_github, [_FAIL])
+    new_head = await _push_external_fix(engine_env, pull)
     assert new_head != old_head
-    fake_github.set_fields(1, headRefOid=new_head, statusCheckRollup=[])
+    fake_github.set_fields(1, headRefOid=new_head, statusCheckRollup=[_UNIT_PASS])
     await set_role_script(
         tmux_server,
         Role.LEADER,
@@ -802,8 +820,9 @@ async def test_mixed_address_and_already_addressed_repairs_only_address(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     pull = await open_pull(engine_env, fake_github, tmp_path_factory)
-    before = await pull.remote_branch()
-    head = await pull.remote_branch()
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    head = await _start_failed_round(pull, fake_github, [_FAIL, _FINAL_FAIL])
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=[_UNIT_PASS, _FINAL_FAIL])
     await set_role_script(
         tmux_server,
         Role.LEADER,
@@ -820,14 +839,11 @@ async def test_mixed_address_and_already_addressed_repairs_only_address(
             verdict("accept", "check-0", "check-1"),
         ],
     )
-    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
-    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=[_FAIL, _FINAL_FAIL])
-    await pull.until(pull.flow.done)
     await pull.dispatch()
     await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
     assert not pull.escalated()
     assert pull.replies() == []
-    assert await pull.remote_branch() != before
+    assert await pull.remote_branch() != head
     [repair] = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
     assert repair.published_sha is not None
     assert repair.verified_sha is not None
