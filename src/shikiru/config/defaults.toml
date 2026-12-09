@@ -8,6 +8,7 @@ ssh_timeout_seconds = 30
 max_parallel = 2
 max_iterations = 5
 pr_check_max_attempts = 3
+pr_rerun_runnerless = false
 integration = "merge"
 pr_feedback = "changes_requested"
 pr_auto_merge = false

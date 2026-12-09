@@ -259,6 +259,16 @@ detail (human and `--json`) and the MCP `get_task` result show the active (or in
 attempt and stage, the failing checks with their detail links, and — once attempts are exhausted —
 the exhaustion reason with the exact failing checks and detail links recorded by that escalation.
 
+When every settled failure is a runnerless GitHub Actions cancellation or a demonstrated
+shard-prerequisite failure, Shikiru checks for a newer run on the same pull request or head and
+waits for it. To allow one automatic rerun per head when there is no newer run, set
+`orchestration.pr_rerun_runnerless = true` (default `false`). The GitHub credentials used by `gh`
+need Actions read access for the evidence and Actions write access to rerun failed jobs. The
+reservation and an event are recorded before the request, so a restart or uncertain response
+cannot send a second automatic rerun. A second runnerless cancellation escalates with its evidence;
+real failures follow the ordinary repair flow. Evidence that is missing or does not establish this
+specific cause never authorizes a rerun.
+
 A pull request's title is the Leader's accepted commit subject followed by the task ID, for example
 `feat: add retries (T-12)`, and its title and description are refreshed after each accepted feedback or
 check repair round.

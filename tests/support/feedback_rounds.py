@@ -24,6 +24,7 @@ from shikiru.process import SubprocessRunner
 from shikiru.store.escalations import fetch_open_escalations
 from shikiru.store.events import EventLog
 from shikiru.store.feedback import FeedbackStore
+from shikiru.store.runnerless import RunnerlessStore
 from shikiru.workspace.base_refs import FetchedBaseRefs, LocalBaseSync
 from shikiru.workspace.git import Git
 from shikiru.workspace.github import GitHub
@@ -193,6 +194,7 @@ class FeedbackPull:
                 scope=self.settings.orchestration.pr_feedback,
             ),
             auto_merge=self.auto_merge,
+            reruns=RunnerlessStore(env.connection, self.events),
         )
         built = build_flow(
             env,
@@ -384,12 +386,16 @@ async def open_pull(
     pr_feedback: PullRequestFeedbackScope | None = None,
     auto_merge: bool = False,
     auto_merge_attempts: int | None = None,
+    runnerless_rerun: bool = False,
 ) -> FeedbackPull:
     settings = (
         flow_settings(pr_feedback=pr_feedback)
         if max_iterations is None
         else flow_settings(max_iterations=max_iterations, pr_feedback=pr_feedback)
     )
+    if runnerless_rerun:
+        orchestration = settings.orchestration.model_copy(update={"pr_rerun_runnerless": True})
+        settings = settings.model_copy(update={"orchestration": orchestration})
     if auto_merge_attempts is not None:
         network = settings.orchestration.network.model_copy(
             update={"poll_attempts": auto_merge_attempts}

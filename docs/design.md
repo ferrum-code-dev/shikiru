@@ -270,6 +270,20 @@ tip is rebased and verified again if needed, then published with the same expect
 restart reconciliation as feedback; no check repair posts review replies. A hold stops the round,
 and closure or merge ends it. A remote head change blocks publication instead of overwriting it.
 
+For settled GitHub Actions failures, runnerless recovery first matches each check to a job in its
+workflow run and requires a cancelled job with both runner identity fields present but empty or null
+(the runner ID can also be zero), and no steps. Other failures qualify only when their sole failed step and log establish that they report
+cancelled or abandoned test shards, with no other errors. Every failing job of each selected run
+must match the check evidence. Unknown or mixed evidence uses normal check handling. A newer run of
+the same workflow for the PR or head is awaited. If none exists,
+`orchestration.pr_rerun_runnerless` permits one rerun of failed jobs per head; it defaults to false
+and requires GitHub Actions write permission. Actions read permission is needed for evidence.
+The engine records the per-head reservation and `pr_runnerless_rerun` event atomically before any
+GitHub write. The reservation survives restarts and event retention; an uncertain write is never
+resent automatically. A repeated runnerless cancellation escalates with its evidence and states
+that the retry was already requested. Ordinary test failures continue through check repair. A
+schema migration adds the durable reservation table.
+
 Each observed failing head consumes at most one round, recorded together with the resumable
 workflow. Repeated polls or a restart do not start another for that head. After publication the
 engine waits for the published head's checks to settle before another attempt; review feedback
