@@ -722,3 +722,72 @@ async def test_interrupted_repair_is_not_active(
     finally:
         reader.close()
     await pull.stop()
+
+
+async def test_already_addressed_check_does_not_block_and_posts_no_reply(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(
+                decision(
+                    "check-0",
+                    "already_addressed",
+                    detail="fixed on head f9f7754: unit tests passed",
+                    reply="already fixed internally",
+                )
+            ),
+            verdict("accept", "check-0"),
+        ],
+    )
+    await _fail(pull, fake_github)
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    assert not pull.escalated()
+    assert pull.replies() == []
+    assert await pull.remote_branch() == await pull.remote_branch()
+
+
+async def test_mixed_address_and_already_addressed_repairs_only_address(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    before = await pull.remote_branch()
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(
+                decision(
+                    "check-0",
+                    "already_addressed",
+                    detail="fixed on head f9f7754: unit tests passed",
+                    reply="already",
+                ),
+                decision("check-1", "address"),
+            ),
+            verdict("accept", "check-0", "check-1"),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    head = await pull.remote_branch()
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=[_FAIL, _FINAL_FAIL])
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    assert not pull.escalated()
+    assert pull.replies() == []
+    assert await pull.remote_branch() != before
+    [repair] = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert repair.published_sha is not None
+    assert repair.verified_sha is not None
