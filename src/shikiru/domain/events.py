@@ -44,6 +44,7 @@ class EventKind(StrEnum):
     INTEGRATION_APPLYING = auto()
     INTEGRATION_WAITING = auto()
     PR_OPENED = auto()
+    PR_RUNNERLESS_RERUN = auto()
     PR_WITHDRAWN = auto()
     PR_AUTO_MERGE_REQUESTED = auto()
     PR_AUTO_MERGE_CANCELLED = auto()

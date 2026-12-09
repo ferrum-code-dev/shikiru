@@ -7,8 +7,9 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
+from shikiru.domain.runnerless import runnerless_jobs
 from shikiru.errors import ShikiruError
 
 if TYPE_CHECKING:
@@ -18,6 +19,12 @@ if TYPE_CHECKING:
     from shikiru.process import ProcessResult, SubprocessRunner
 
 _GH_BIN = "gh"
+_ACTIONS_COMPLETED = "completed"
+_ACTIONS_FAILURE = "failure"
+_ACTIONS_SUCCESS = "success"
+_ACTIONS_SKIPPED = "skipped"
+_ACTIONS_RUNNING = frozenset(("queued", "in_progress", "waiting", "pending", "requested"))
+_QUERY_SEPARATOR = "?"
 _COMMAND_TIMEOUT_SECONDS = 60.0
 _OPEN_STATE_FILTER = "open"
 _CONFLICTING = "CONFLICTING"
@@ -253,6 +260,15 @@ class PullRequestStatus:
     head_sha: str | None = None
     failing_checks: tuple[FailingCheck, ...] = ()
     evidence_error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RunnerlessRun:
+    """An Actions run whose failures are established runnerless cancellations."""
+
+    run_id: int
+    attempt: int
+    newer: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -770,6 +786,98 @@ def _thread_variables(thread_id: str) -> list[str]:
     return [_NAMED_FIELD_FLAG, f"threadId={thread_id}"]
 
 
+def _actions_failures(
+    address: _PullRequestAddress, status: PullRequestStatus
+) -> dict[int, dict[int, str]] | None:
+    prefix = f"https://{address.host}/{address.owner}/{address.repo}/actions/runs/"
+    failures: dict[int, dict[int, str]] = {}
+    job_ids: set[int] = set()
+    for check in status.failing_checks:
+        if check.kind != _CHECK_RUN_TYPENAME or not check.details_url:
+            return None
+        match = re.fullmatch(
+            re.escape(prefix) + r"(?P<run>[0-9]+)/job/(?P<job>[0-9]+)", check.details_url
+        )
+        if match is None:
+            return None
+        run_id = int(match.group("run"))
+        job_id = int(match.group("job"))
+        if job_id in job_ids:
+            return None
+        job_ids.add(job_id)
+        failures.setdefault(run_id, {})[job_id] = check.result
+    return failures or None
+
+
+def _newer_actions_run(
+    runs: list[dict[str, Any]],
+    *,
+    workflow: int,
+    run_id: int,
+    run_number: int,
+    head: str,
+    number: int,
+) -> bool:
+    newer = False
+    original_seen = False
+    for run in runs:
+        pulls = run.get("pull_requests")
+        if not isinstance(pulls, list):
+            raise ShikiruError(_MALFORMED_RESPONSE)
+        raw_pulls = cast("list[object]", pulls)
+        if any(not isinstance(pr, dict) for pr in raw_pulls):
+            raise ShikiruError(_MALFORMED_RESPONSE)
+        pull_nodes = cast("list[dict[str, Any]]", raw_pulls)
+        if (
+            not _positive_integer(run.get("id"))
+            or not _positive_integer(run.get("run_number"))
+            or not _positive_integer(run.get("workflow_id"))
+            or not isinstance(run.get("head_sha"), str)
+            or any(not _positive_integer(pr.get("number")) for pr in pull_nodes)
+        ):
+            raise ShikiruError(_MALFORMED_RESPONSE)
+        if run["id"] == run_id and run["run_number"] == run_number:
+            original_seen = True
+        if (
+            run["workflow_id"] == workflow
+            and run["run_number"] > run_number
+            and (run["head_sha"] == head or any(pr["number"] == number for pr in pull_nodes))
+        ):
+            newer = True
+    if not original_seen:
+        raise ShikiruError(_MALFORMED_RESPONSE)
+    return newer
+
+
+def _actions_metadata(
+    run: dict[str, Any], run_id: int, head: str
+) -> tuple[int, int, int, str] | None:
+    if run.get("head_sha") != head or run.get("id") != run_id:
+        return None
+    attempt = run.get("run_attempt")
+    workflow = run.get("workflow_id")
+    run_number = run.get("run_number")
+    created = run.get("created_at")
+    if (
+        not _positive_integer(attempt)
+        or not _positive_integer(workflow)
+        or not _positive_integer(run_number)
+        or not isinstance(created, str)
+    ):
+        raise ShikiruError(_MALFORMED_RESPONSE)
+    try:
+        timestamp = datetime.fromisoformat(created)
+    except ValueError as error:
+        raise ShikiruError(_MALFORMED_RESPONSE) from error
+    if timestamp.utcoffset() is None:
+        raise ShikiruError(_MALFORMED_RESPONSE)
+    return attempt, workflow, run_number, created
+
+
+def _positive_integer(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 class GitHub:
     """A small wrapper over the gh CLI, always through `SubprocessRunner`."""
 
@@ -860,6 +968,133 @@ class GitHub:
         fields = (_Key.STATE, _Key.MERGE_COMMIT, _Key.MERGEABLE, _Key.CHECKS, _Key.HEAD_SHA)
         result = await self._run(repo_dir, "pr", "view", url, "--json", ",".join(fields))
         return parse_pull_request_status(result.stdout)
+
+    async def runnerless_runs(
+        self, repo_dir: Path, url: str, status: PullRequestStatus
+    ) -> tuple[RunnerlessRun, ...] | None:
+        """Identify Actions runs only when every failing check has matching evidence."""
+        if not status.head_sha or not status.failing_checks:
+            return None
+        address = _PullRequestAddress.parse(url)
+        identified = _actions_failures(address, status)
+        if identified is None:
+            return None
+        runs: list[RunnerlessRun] = []
+        for run_id, failures in identified.items():
+            run = await self._runnerless_run(repo_dir, address, status.head_sha, run_id, failures)
+            if run is None:
+                return None
+            runs.append(run)
+            if run.newer:
+                return tuple(runs)
+        return tuple(runs)
+
+    async def _runnerless_run(
+        self,
+        repo_dir: Path,
+        address: _PullRequestAddress,
+        head: str,
+        run_id: int,
+        failures: dict[int, str],
+    ) -> RunnerlessRun | None:
+        base = f"repos/{address.owner}/{address.repo}"
+        run = _object(
+            _json(
+                (
+                    await self._run(
+                        repo_dir, "api", "--hostname", address.host, f"{base}/actions/runs/{run_id}"
+                    )
+                ).stdout
+            )
+        )
+        metadata = _actions_metadata(run, run_id, head)
+        if metadata is None:
+            return None
+        attempt, workflow, run_number, created = metadata
+        run_status = run.get("status")
+        if isinstance(run_status, str) and run_status in _ACTIONS_RUNNING:
+            return RunnerlessRun(run_id=run_id, attempt=attempt, newer=True)
+        if run_status != _ACTIONS_COMPLETED:
+            raise ShikiruError(_MALFORMED_RESPONSE)
+        jobs = await self._actions_pages(
+            repo_dir, address, f"{base}/actions/runs/{run_id}/jobs", "jobs"
+        )
+        if any(not isinstance(job.get("id"), int) for job in jobs):
+            raise ShikiruError(_MALFORMED_RESPONSE)
+        failing_ids = {
+            job["id"]
+            for job in jobs
+            if job.get("conclusion") not in (_ACTIONS_SUCCESS, _ACTIONS_SKIPPED)
+        }
+        if failing_ids != set(failures):
+            raise ShikiruError(_MALFORMED_RESPONSE)
+        logs: dict[int, str] = {}
+        for job in jobs:
+            job_id = job.get("id")
+            if (
+                job_id in failures
+                and job.get("conclusion") == _ACTIONS_FAILURE
+                and isinstance(job_id, int)
+            ):
+                logs[job_id] = (
+                    await self._run(
+                        repo_dir,
+                        "api",
+                        "--allow-escape-sequences",
+                        "--hostname",
+                        address.host,
+                        f"{base}/actions/jobs/{job_id}/logs",
+                    )
+                ).stdout
+        if not runnerless_jobs(jobs, failures, logs):
+            return None
+        runs = await self._actions_pages(
+            repo_dir,
+            address,
+            f"{base}/actions/workflows/{workflow}/runs?created=%3E%3D{created}",
+            "workflow_runs",
+        )
+        newer = _newer_actions_run(
+            runs,
+            workflow=workflow,
+            run_id=run_id,
+            run_number=run_number,
+            head=head,
+            number=address.number,
+        )
+        return RunnerlessRun(run_id=run_id, attempt=attempt, newer=newer)
+
+    async def _actions_pages(
+        self, repo_dir: Path, address: _PullRequestAddress, endpoint: str, key: str
+    ) -> list[dict[str, Any]]:
+        nodes: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            separator = "&" if _QUERY_SEPARATOR in endpoint else _QUERY_SEPARATOR
+            target = f"{endpoint}{separator}per_page={_GITHUB_MAX_PAGE_SIZE}&page={page}"
+            result = await self._run(repo_dir, "api", "--hostname", address.host, target)
+            data = _object(_json(result.stdout))
+            entries = data.get(key)
+            count = data.get("total_count")
+            if not isinstance(entries, list) or not isinstance(count, int):
+                raise ShikiruError(_MALFORMED_RESPONSE)
+            raw_entries = cast("list[object]", entries)
+            if any(not isinstance(item, dict) for item in raw_entries):
+                raise ShikiruError(_MALFORMED_RESPONSE)
+            nodes.extend(cast("list[dict[str, Any]]", raw_entries))
+            if len(nodes) >= count:
+                return nodes
+            if not entries:
+                raise ShikiruError(_MALFORMED_RESPONSE)
+            page += 1
+
+    async def rerun_failed_jobs(self, repo_dir: Path, url: str, run_id: int) -> None:
+        """Request a rerun of the failed jobs in a workflow run."""
+        address = _PullRequestAddress.parse(url)
+        endpoint = f"repos/{address.owner}/{address.repo}/actions/runs/{run_id}/rerun-failed-jobs"
+        await self._run(
+            repo_dir, "api", "--method", _REST_POST_METHOD, "--hostname", address.host, endpoint
+        )
 
     async def auto_merge_request(self, repo_dir: Path, url: str) -> AutoMergeRequest | None:
         """Return the auto-merge request GitHub currently holds for the PR at `url`, if any."""

@@ -131,6 +131,7 @@ class OrchestrationConfig(ConfigModel):
     max_parallel: int
     max_iterations: int
     pr_check_max_attempts: int = Field(gt=0, le=MAX_PR_CHECK_ATTEMPTS)
+    pr_rerun_runnerless: bool
     integration: IntegrationStrategy
     pr_feedback: PullRequestFeedbackScope
     pr_auto_merge: bool
