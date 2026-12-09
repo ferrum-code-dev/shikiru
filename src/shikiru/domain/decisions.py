@@ -208,6 +208,7 @@ _BUILDERS: dict[EventKind, Callable[[Event, str | None], DecisionEntry | None]] 
     EventKind.TASK_RETRIED: _you("retried"),
     EventKind.TASK_CANCELLED: _you("cancelled"),
     EventKind.PR_OPENED: _pull_request("opened"),
+    EventKind.PR_RUNNERLESS_RERUN: _pull_request("runnerless CI rerun requested"),
     EventKind.PR_WITHDRAWN: _pull_request("withdrawn"),
     EventKind.TASK_DONE: _done,
 }

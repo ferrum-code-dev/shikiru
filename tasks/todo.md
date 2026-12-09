@@ -428,3 +428,12 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: a flow-level test pauses during a failed state read, verifies withdrawal and flow completion without advancing the PR poll interval, then resumes and observes auto-merge requested again.
 - [x] Include the PR number from its URL in the auto-merge squash commit subject while retaining the PR title; verify both through the fake GitHub integration.
   - Rework after integration failure: wait for the fake GitHub auto-merge state to clear after the second disable command is logged, and assert that two withdrawals were issued.
+
+
+### Runnerless CI recovery (T-207)
+
+- [x] Identify runnerless Actions cancellations and shard-only dependent failures from job and log evidence; wait for newer applicable runs.
+- [x] Reserve one rerun per head durably, emit an Operator event, and escalate repeated cancellations or uncertain writes.
+- [x] Default the new Actions write permission off and document its required GitHub permissions.
+- [x] Exercise rerun success, newer runs, repeated cancellations, real failures and restart with fake GitHub.
+- [ ] Obtain Operator confirmation of the optional Actions write permission before shipping.

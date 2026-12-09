@@ -177,6 +177,9 @@ _EVENTS: dict[str, _EventSpec] = {
         "integration waiting", GLYPH_ATTENTION, Tone.WARNING, _message
     ),
     EventKind.PR_OPENED: _EventSpec("PR opened", GLYPH_OK, Tone.SUCCESS, _field("url")),
+    EventKind.PR_RUNNERLESS_RERUN: _EventSpec(
+        "runnerless CI rerun requested", detail=_field("head")
+    ),
     EventKind.PR_WITHDRAWN: _EventSpec("PR withdrawn", detail=_field("url")),
     EventKind.TASK_DONE: _EventSpec("task done", GLYPH_OK, Tone.SUCCESS, _message),
     EventKind.TASK_RETRIED: _EventSpec("task retried"),

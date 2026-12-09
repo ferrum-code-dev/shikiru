@@ -30,6 +30,7 @@ from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import EscalationReason, RepoState, Status, Task
 from shikiru.errors import CommandFailed, CommandTimeoutError, InvariantError, ShikiruError
 from shikiru.paths import task_root
+from shikiru.store.runnerless import RunnerlessAttempt
 from shikiru.workspace.base_refs import BaseFetchFailed, LocalBaseBlocked, MergedBaseUnavailable
 from shikiru.workspace.facts import describe_off_branch
 from shikiru.workspace.github import PullRequestState
@@ -44,15 +45,18 @@ if TYPE_CHECKING:
     from shikiru.engine.fault_reporter import FaultReporter
     from shikiru.engine.pull_request_auto_merge import PullRequestAutoMerge
     from shikiru.store.events import EventLog
+    from shikiru.store.runnerless import RunnerlessStore
     from shikiru.store.tasks import TaskStore
     from shikiru.workspace.base_refs import BaseRefs, FetchedBaseRefs, LocalBaseSync
     from shikiru.workspace.git import Git
-    from shikiru.workspace.github import GitHub, PullRequestStatus
+    from shikiru.workspace.github import GitHub, PullRequestStatus, RunnerlessRun
 
 INTEGRATION_RETRY = timedelta(minutes=2)
 """Delay between blocked integration pre-checks."""
 
 POLL_FAULT_SCOPE = "pull request poll"
+_CANCELLED_CHECK = "CANCELLED"
+_RUNNERLESS_FAULT_SCOPE = "pull request Actions evidence"
 GIT_FAILURE_DETAIL_LIMIT = 4000
 GIT_FAILURE_TRUNCATION = " [truncated]"
 SQUASH_TASK_TRAILER = "Shikiru-Task"
@@ -322,6 +326,10 @@ class FeedbackIntake(Protocol):
 
     def checks_arrived(self, task_id: str, url: str, status: PullRequestStatus, limit: int) -> bool:
         """Return whether settled checks started a repair round."""
+        ...
+
+    def checks_ready(self, task_id: str, url: str, status: PullRequestStatus) -> bool:
+        """Return whether the published head is ready for check handling."""
         ...
 
 
@@ -633,6 +641,7 @@ class PullRequest:
         settings: OrchestrationConfig,
         feedback: FeedbackIntake | None = None,
         auto_merge: PullRequestAutoMerge | None = None,
+        reruns: RunnerlessStore | None = None,
     ) -> None:
         """Push to `remote` from `project_root`; record the PR in `events`, waits in `tasks`.
 
@@ -658,6 +667,7 @@ class PullRequest:
         self._settings = settings
         self._feedback = feedback
         self._auto_merge = auto_merge
+        self._reruns = reruns
 
     def started(self, task_id: str) -> Landing | None:
         """Return what `task_id`'s open pull request holds, if it has one."""
@@ -748,7 +758,7 @@ class PullRequest:
             if status.state is not PullRequestState.OPEN:
                 break
             await self._check_wait(
-                task_id, opened.url, status, expired=self._clock.now() >= deadline
+                task_id, opened.url, status, held=held, expired=self._clock.now() >= deadline
             )
             requested_status = await self._request_auto_merge(task_id, opened, status)
             if requested_status is not None and requested_status.state is not PullRequestState.OPEN:
@@ -818,7 +828,13 @@ class PullRequest:
         return arrived is not None
 
     async def _check_wait(
-        self, task_id: str, url: str, status: PullRequestStatus, *, expired: bool
+        self,
+        task_id: str,
+        url: str,
+        status: PullRequestStatus,
+        *,
+        held: Callable[[], bool],
+        expired: bool,
     ) -> None:
         if status.conflicting:
             self._tasks.set_wait_reason(task_id, None)
@@ -838,6 +854,12 @@ class PullRequest:
                 raise PullRequestStalled(url, stalled)
         elif available:
             try:
+                if (
+                    _runnerless_candidate(status)
+                    and self._feedback.checks_ready(task_id, url, status)
+                    and await self._wait_for_runnerless(task_id, url, status, held)
+                ):
+                    return
                 pending = self._feedback.checks_arrived(
                     task_id, url, status, self._settings.pr_check_max_attempts
                 )
@@ -848,6 +870,94 @@ class PullRequest:
                 self._tasks.set_wait_reason(task_id, None)
                 await self._withdraw_auto_merge(task_id, url)
                 raise FeedbackPending
+
+    async def _wait_for_runnerless(
+        self, task_id: str, url: str, status: PullRequestStatus, held: Callable[[], bool]
+    ) -> bool:
+        if self._reruns is None or status.head_sha is None:
+            return False
+        prior = self._reruns.get(status.head_sha)
+        try:
+            runs = await self._github.runnerless_runs(self._project_root, url, status)
+        except ShikiruError as error:
+            self._faults.report(error, scope=_RUNNERLESS_FAULT_SCOPE, task_id=task_id)
+            return True
+        self._faults.resolve(_RUNNERLESS_FAULT_SCOPE, task_id=task_id)
+        return await self._handle_runnerless(task_id, url, status, runs, prior, held=held)
+
+    async def _handle_runnerless(
+        self,
+        task_id: str,
+        url: str,
+        status: PullRequestStatus,
+        runs: tuple[RunnerlessRun, ...] | None,
+        prior: RunnerlessAttempt | None,
+        *,
+        held: Callable[[], bool],
+    ) -> bool:
+        if runs is None:
+            return False
+        if any(run.newer for run in runs):
+            return True
+        if prior is not None:
+            return self._runnerless_prior(task_id, url, status, runs, prior)
+        if not self._settings.pr_rerun_runnerless:
+            return False
+        return await self._request_runnerless(task_id, url, status, runs, held)
+
+    async def _request_runnerless(
+        self,
+        task_id: str,
+        url: str,
+        status: PullRequestStatus,
+        runs: tuple[RunnerlessRun, ...],
+        held: Callable[[], bool],
+    ) -> bool:
+        if self._reruns is None or status.head_sha is None:
+            message = "runnerless rerun lost its store or head"
+            raise InvariantError(message)
+        current = await self._github.pull_request_status(self._project_root, url)
+        if current != status:
+            return True
+        if held():
+            await self._withdraw_auto_merge(task_id, url)
+            raise IntegrationHeld
+        attempt = RunnerlessAttempt(
+            runs={run.run_id: run.attempt for run in runs},
+            checks=sorted(check.details_url or "" for check in status.failing_checks),
+        )
+        if not self._reruns.reserve(task_id, url, status.head_sha, attempt):
+            return True
+        try:
+            for run in runs:
+                if held():
+                    await self._withdraw_auto_merge(task_id, url)
+                    raise IntegrationHeld
+                await self._github.rerun_failed_jobs(self._project_root, url, run.run_id)
+        except ShikiruError as error:
+            self._tasks.set_wait_reason(task_id, None)
+            raise PullRequestStalled(
+                url, f"rerun requested once; GitHub outcome is uncertain: {error}"
+            ) from error
+        return True
+
+    def _runnerless_prior(
+        self,
+        task_id: str,
+        url: str,
+        status: PullRequestStatus,
+        runs: tuple[RunnerlessRun, ...],
+        prior: RunnerlessAttempt,
+    ) -> bool:
+        if all(prior.runs.get(run.run_id) == run.attempt for run in runs):
+            return True
+        evidence = describe_pr_stall(status, expired=False)
+        self._tasks.set_wait_reason(task_id, None)
+        raise PullRequestStalled(
+            url,
+            f"{evidence}; cancelled jobs had no runner and no steps; "
+            "runnerless jobs were already retried once",
+        )
 
     async def _landed_pull_request(
         self, opened: _OpenPullRequest, merge_commit: str, base_sha: str
@@ -896,6 +1006,16 @@ class PullRequest:
 
     def _open_pull_request(self, task_id: str) -> _OpenPullRequest | None:
         return _open_pull_request(self._events, task_id, _INTEGRATION_RESTARTED_BY)
+
+
+def _runnerless_candidate(status: PullRequestStatus) -> bool:
+    return bool(
+        not status.checks_pending
+        and status.checks_failing
+        and not status.evidence_error
+        and status.head_sha
+        and any(c.result == _CANCELLED_CHECK for c in status.failing_checks)
+    )
 
 
 def describe_pr_stall(status: PullRequestStatus, *, expired: bool) -> str | None:
