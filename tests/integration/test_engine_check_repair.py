@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -11,9 +12,11 @@ from shikiru.dashboard.briefing_view import Briefing, BriefingHalf, BriefingLayo
 from shikiru.dashboard.details_list_view import DetailsSection, section_headline
 from shikiru.dashboard.fold_bodies import ResultsBody
 from shikiru.domain.check_repair import EXHAUSTION_MARKER, CheckFailure, CheckRepairStage
+from shikiru.domain.reports import REPORT_KIND_FILENAME, ReportKind
 from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import EscalationReason, Hold, Role, Status
 from shikiru.operator.queries import OperatorQueries
+from shikiru.paths import run_dir, task_root
 from shikiru.store.check_repair import CheckRepairStore
 from shikiru.store.escalations import EscalationStore
 from shikiru.store.reader import StateReader
@@ -27,10 +30,12 @@ from tests.support.feedback_rounds import (
     analysis_prompts,
     decision,
     feedback_analysis,
+    git,
     land_remotely,
     open_pull,
     verdict,
 )
+from tests.support.git_repo import COMMIT_IDENTITY_ARGS
 from tests.support.github import MergeStyle
 from tests.support.render import plain_text
 from tests.support.waiting import wait_until
@@ -71,6 +76,13 @@ _HEADING_LIKE_FINAL_FAIL = {
 }
 _FINAL_FAILS = [_FINAL_FAIL, _DELIMITED_FINAL_FAIL, _HEADING_LIKE_FINAL_FAIL]
 _PENDING = {"__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS"}
+_UNIT_PASS = {
+    "__typename": "CheckRun",
+    "name": "unit tests",
+    "status": "COMPLETED",
+    "conclusion": "SUCCESS",
+    "detailsUrl": "https://checks.test/1",
+}
 
 
 async def _fail(pull: Any, github: FakeGitHub) -> None:
@@ -722,3 +734,120 @@ async def test_interrupted_repair_is_not_active(
     finally:
         reader.close()
     await pull.stop()
+
+
+def _rework_prompts(env: EngineEnv, task_id: str) -> list[str]:
+    turn_dirs = sorted((run_dir(env.project_root, task_id) / "turns").iterdir())
+    return [
+        (turn_dir / "prompt.md").read_text()
+        for turn_dir in turn_dirs
+        if (turn_dir / REPORT_KIND_FILENAME).read_text().strip() == ReportKind.FEEDBACK_REWORK.value
+    ]
+
+
+def _rework_snapshot(prompt: str) -> dict[str, Any]:
+    start = prompt.find("## Feedback it answers")
+    block = prompt[start:]
+    fence = block.find("```json")
+    assert fence != -1
+    end = block.find("```", fence + 7)
+    return json.loads(block[fence + 7 : end])
+
+
+async def _start_failed_round(
+    pull: Any, fake_github: FakeGitHub, checks: list[dict[str, Any]]
+) -> str:
+    head = await pull.remote_branch()
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=checks)
+    await pull.until(pull.flow.done)
+    assert len(pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")) == 1
+    return head
+
+
+async def _push_external_fix(engine_env: EngineEnv, pull: Any) -> str:
+    worktree = task_root(engine_env.project_root, pull.task.id)
+    (worktree / "external-fix.txt").write_text("fixed externally\n")
+    await git(worktree, "add", "external-fix.txt")
+    await git(worktree, *COMMIT_IDENTITY_ARGS, "commit", "-m", "external fix on new head")
+    assert pull.task.repo is not None
+    await git(worktree, "push", pull.settings.repo.remote, pull.task.repo.branch)
+    return await pull.remote_branch()
+
+
+async def test_already_addressed_check_does_not_block_and_posts_no_reply(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    old_head = await _start_failed_round(pull, fake_github, [_FAIL])
+    new_head = await _push_external_fix(engine_env, pull)
+    assert new_head != old_head
+    fake_github.set_fields(1, headRefOid=new_head, statusCheckRollup=[_UNIT_PASS])
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(
+                decision(
+                    "check-0",
+                    "already_addressed",
+                    detail=f"fixed on head {new_head}: unit tests SUCCESS",
+                    reply="already fixed internally",
+                )
+            ),
+            verdict("accept", "check-0"),
+        ],
+    )
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    assert not pull.escalated()
+    assert pull.replies() == []
+    assert await pull.remote_branch() == new_head
+    assert _rework_prompts(engine_env, pull.task.id) == []
+    rounds = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert len(rounds) == 1
+    assert rounds[0].snapshot.head_sha == old_head
+    assert rounds[0].analysis is not None
+    assert new_head in rounds[0].analysis.decisions[0].detail
+
+
+async def test_mixed_address_and_already_addressed_repairs_only_address(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    head = await _start_failed_round(pull, fake_github, [_FAIL, _FINAL_FAIL])
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=[_UNIT_PASS, _FINAL_FAIL])
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(
+                decision(
+                    "check-0",
+                    "already_addressed",
+                    detail=f"fixed on head {head}: unit tests SUCCESS",
+                    reply="already",
+                ),
+                decision("check-1", "address"),
+            ),
+            verdict("accept", "check-0", "check-1"),
+        ],
+    )
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    assert not pull.escalated()
+    assert pull.replies() == []
+    assert await pull.remote_branch() != head
+    [repair] = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert repair.published_sha is not None
+    assert repair.verified_sha is not None
+    rework = _rework_prompts(engine_env, pull.task.id)
+    assert len(rework) == 1
+    snapshot = _rework_snapshot(rework[-1])
+    assert [failure["name"] for failure in snapshot["failures"]] == ["integration tests"]
