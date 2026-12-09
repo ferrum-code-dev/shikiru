@@ -485,3 +485,12 @@ Release smoke follow-up: wait for each ladder editor selection to render before 
 - Rework after third review: GitHub can report a null `commitHeadline`, which remains a valid nonmatching request and can be withdrawn before a feedback round. A restart test interrupts an accepted, unanswered `gh` request, rebuilds the coordinator and withdraws it for a held task.
 - Rework after integration review: throttle unchanged non-final reconciliation to the PR poll interval, retry auto-merge reads/enables/withdrawals with fault reporting, confirm remote state before retrying ambiguous enables, and escalate exhausted operations with their cause.
 - Live `gh` behaviour for a PR already in clean status is not verified here; a refusal there would escalate visibly.
+
+
+## Runnerless CI recovery (T-207)
+
+Read Actions job and log evidence before identifying runnerless cancellations and their shard
+prerequisite failures. Wait for newer applicable workflow runs, otherwise reserve one rerun per
+head durably before requesting it. Record the reservation as an Operator event and keep the
+permission default-off; a repeated cancellation or an uncertain write is surfaced to the Operator.
+The schema migration keeps the per-head limit after event retention.

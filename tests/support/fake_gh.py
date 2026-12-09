@@ -21,6 +21,10 @@ if TYPE_CHECKING:
 URL_PREFIX = "https://github.invalid/shikiru/fake/pull/"
 PR_COMMAND = "pr"
 API_COMMAND = "api"
+_ALLOW_ESCAPE_SEQUENCES = "--allow-escape-sequences"
+_ACTIONS_PATH = "/actions/"
+_ACTIONS_RUNS_PATH = "/actions/runs/"
+_JOB_PATH_INDEX = -2
 GRAPHQL_TARGET = "graphql"
 POST_METHOD = "POST"
 METHOD_FLAG = "--method"
@@ -93,6 +97,8 @@ class _ApiRequest:
         for word in words:
             if word == METHOD_FLAG:
                 method = next(words)
+            elif word == _ALLOW_ESCAPE_SEQUENCES:
+                continue
             elif word == HOST_FLAG:
                 next(words)
             elif word in (RAW_FIELD_FLAG, TYPED_FIELD_FLAG):
@@ -425,7 +431,40 @@ def _post(state: Path, request: _ApiRequest) -> str:
     return json.dumps(_rest_payload(comment))
 
 
+def _actions(state: Path, request: _ApiRequest) -> str:
+    record = _find_record(state, "1")
+    if record is None:
+        raise _GhError(_NO_PULL_REQUEST)
+    path = request.target.split("?", 1)[0]
+    if path.endswith("/rerun-failed-jobs"):
+        if request.method != POST_METHOD:
+            raise _unsupported(request.target)
+        if _failing(state, "rerun"):
+            raise _GhError(_NETWORK_DOWN)
+        record["actions_reruns"] = record.get("actions_reruns", 0) + 1
+        write_record(_pull_request_path(state, "1"), record)
+        return ""
+    if path.endswith("/logs"):
+        job = path.split("/")[_JOB_PATH_INDEX]
+        return record.get("actions_logs", {}).get(job, "")
+    if path.endswith("/jobs"):
+        run_id = path.split("/")[_JOB_PATH_INDEX]
+        jobs = record.get("actions_jobs_by_run", {}).get(run_id, record.get("actions_jobs", []))
+        return json.dumps({"total_count": len(jobs), "jobs": jobs})
+    if path.endswith("/runs"):
+        runs = record.get("actions_runs", [])
+        return json.dumps({"total_count": len(runs), "workflow_runs": runs})
+    if _ACTIONS_RUNS_PATH in path:
+        run_id = path.rsplit("/", 1)[-1]
+        return json.dumps(
+            record.get("actions_runs_by_id", {}).get(run_id, record.get("actions_run", {}))
+        )
+    raise _unsupported(request.target)
+
+
 def _api(state: Path, request: _ApiRequest) -> str:
+    if _ACTIONS_PATH in request.target:
+        return _actions(state, request)
     if request.target == GRAPHQL_TARGET:
         if _failing(state, GRAPHQL_BUDGET):
             raise _GhError(_NETWORK_DOWN)

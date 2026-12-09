@@ -103,6 +103,11 @@ class FeedbackIntake:
         )
         return True
 
+    def checks_ready(self, task_id: str, url: str, status: PullRequestStatus) -> bool:
+        """Return whether this status observes the latest published check-repair head."""
+        rounds = self._store.check_rounds(task_id, url)
+        return not rounds or self._published_head_observed(task_id, url, status, rounds[-1])
+
     def checks_arrived(self, task_id: str, url: str, status: PullRequestStatus, limit: int) -> bool:
         """Start one round for a settled failing head, or wait for the published head."""
         if status.checks_pending:

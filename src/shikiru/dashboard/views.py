@@ -198,6 +198,7 @@ DECISION_EVENTS = (
     EventKind.TASK_RETRIED,
     EventKind.TASK_CANCELLED,
     EventKind.PR_OPENED,
+    EventKind.PR_RUNNERLESS_RERUN,
     EventKind.PR_WITHDRAWN,
     EventKind.TASK_DONE,
 )

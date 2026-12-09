@@ -128,6 +128,7 @@ from shikiru.store.pushes import PushTargets
 from shikiru.store.quotas import QuotaStore
 from shikiru.store.reader import StateReader
 from shikiru.store.retention import StateRetention
+from shikiru.store.runnerless import RunnerlessStore
 from shikiru.store.runs import RunStore
 from shikiru.store.tasks import TaskStore
 from shikiru.telemetry.disk import DiskSampler
@@ -964,6 +965,7 @@ def build_engine(
     )
     integrator = _build_integrator(
         project_root=project_root,
+        runnerless_store=RunnerlessStore(connection, events),
         github=GitHub(resolved_runner),
         feedback_store=_feedback_store(connection, resolved_settings),
         settings=resolved_settings,
@@ -1299,6 +1301,7 @@ def _build_integrator(
     github: GitHub,
     feedback_store: FeedbackStore | None,
     auto_merge: PullRequestAutoMerge | None,
+    runnerless_store: RunnerlessStore,
 ) -> Integrator:
     strategy: IntegrationStrategy
     base_refs: BaseRefs
@@ -1341,6 +1344,7 @@ def _build_integrator(
                 settings=settings.orchestration,
                 feedback=feedback,
                 auto_merge=auto_merge,
+                reruns=runnerless_store,
             )
     return Integrator(
         git=git,
