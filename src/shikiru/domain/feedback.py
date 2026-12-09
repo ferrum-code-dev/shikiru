@@ -92,9 +92,14 @@ class FeedbackSnapshot(DomainModel):
         return [source.id for source in self.sources]
 
     def only(self, source_ids: set[str]) -> FeedbackSnapshot:
-        """Restrict review sources to `source_ids`; check repairs retain all their evidence."""
+        """Restrict sources to `source_ids`; check failures are filtered by their `check-n` ids."""
         if self.failures:
-            return self
+            failures = [
+                failure
+                for index, failure in enumerate(self.failures)
+                if f"{CHECK_SOURCE_PREFIX}{index}" in source_ids
+            ]
+            return self.model_copy(update={"failures": failures})
         return self.model_copy(
             update={"sources": [source for source in self.sources if source.id in source_ids]}
         )
