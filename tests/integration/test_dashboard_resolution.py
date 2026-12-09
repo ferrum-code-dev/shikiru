@@ -84,7 +84,7 @@ _HOME_SIZE = (160, 50)
 _OWN_ANSWER_ROW = 2
 _EXTRA_LINES = 6
 _ACCEPT_ROW = 3
-_CANCEL_ROW_AFTER_RETRY = 1
+_CANCEL_ROW_AFTER_RETRY = 2
 _ALTERNATIVE = "Change behavior"
 _PREFILL = " \N{EM DASH} "
 _DETAILS = "backend at 10.0.0.1"
@@ -315,7 +315,13 @@ async def test_each_send_route_queues_one_resolution_the_engine_applies(
     request.addfinalizer(reader.close)
     task = seed_task(connection, clock, title="Send route")
     escalation, _ = seed_escalation(
-        connection, clock, task.id, tmp_path, reason, needs_input=act.startswith("flagged")
+        connection,
+        clock,
+        task.id,
+        tmp_path,
+        reason,
+        needs_input=act.startswith("flagged"),
+        with_agent_request=reason is not EscalationReason.AGENT_ERROR,
     )
     commands, queries, queue = operator_services(connection, reader, clock, tmp_path)
     drafts = ResolutionDrafts()
@@ -699,7 +705,7 @@ async def test_cancel_needs_a_second_enter_and_any_other_key_resets_it(
     request.addfinalizer(reader.close)
     task = seed_task(connection, clock, title="Cancel twice")
     escalation, _ = seed_escalation(
-        connection, clock, task.id, tmp_path, EscalationReason.AGENT_ERROR
+        connection, clock, task.id, tmp_path, EscalationReason.AGENT_ERROR, with_agent_request=False
     )
     commands, queries, queue = operator_services(connection, reader, clock, tmp_path)
     app = ResolutionHost(resolution_factory(commands, queries, clock, reader), escalation.id)
@@ -874,7 +880,7 @@ async def test_every_entry_route_opens_the_resolution_screen_without_dispatching
             await wait_until(
                 lambda: isinstance(app.screen, ActionsListScreen), timeout=UI_WAIT_SECONDS
             )
-            await open_row(pilot, cast("ActionsListScreen", app.screen), "Answer")
+            await open_row(pilot, cast("ActionsListScreen", app.screen), "Send instructions")
         screen = await wait_for_resolution(app)
         assert f"{escalation.id} · {task.id}" in resolution_title(screen)
         assert queue.pending() == []

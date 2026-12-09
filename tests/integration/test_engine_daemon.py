@@ -545,6 +545,18 @@ async def test_a_restarted_engine_gives_every_escalated_task_one_actionable_esca
         ),
         pytest.param(
             _ResolutionCase(
+                EscalationReason.INTEGRATION_BLOCKED,
+                Step.INTEGRATE,
+                AnswerResolution(text="CI was rerun, check again"),
+                Step.CONSULT,
+                Status.QUEUED,
+                CommandStatus.DONE,
+                EscalationStatus.RESOLVED,
+            ),
+            id="instructions-on-integration-block",
+        ),
+        pytest.param(
+            _ResolutionCase(
                 EscalationReason.ITERATIONS_EXHAUSTED,
                 Step.VERIFY,
                 AcceptResolution(),

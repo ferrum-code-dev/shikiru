@@ -46,6 +46,11 @@ _ESCALATION_COLUMNS = (
 
 
 def _row_to_escalation(row: sqlite3.Row) -> Escalation:
+    options = load_json(_OPTIONS_ADAPTER, row["options"])
+    if row["status"] == EscalationStatus.OPEN.value and not any(
+        option.label is ResolutionKind.ANSWER for option in options
+    ):
+        options = (*options, EscalationOption(ResolutionKind.ANSWER))
     return Escalation(
         id=row["id"],
         task_id=row["task_id"],
@@ -53,7 +58,7 @@ def _row_to_escalation(row: sqlite3.Row) -> Escalation:
         reason=EscalationReason(row["reason"]),
         headline=row["headline"],
         packet_path=row["packet_path"],
-        options=load_json(_OPTIONS_ADAPTER, row["options"]),
+        options=options,
         status=EscalationStatus(row["status"]),
         resolution=row["resolution"],
         created_at=parse_required_timestamp(row["created_at"]),

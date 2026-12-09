@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from shikiru.domain.commands import ResolutionKind
-from shikiru.domain.escalation import options_for
+from shikiru.domain.escalation import EscalationOption, options_for
 from shikiru.domain.tasks import EscalationReason
 from shikiru.store.escalations import EscalationStore, fetch_open_escalations
 from tests.support.clock import FakeClock
@@ -44,6 +44,27 @@ def test_open_allocates_sequential_e_n_ids(connection: Connection) -> None:
 
     assert first.id == "E-1"
     assert second.id == "E-2"
+
+
+def test_existing_open_escalation_offers_instructions(connection: Connection) -> None:
+    store, task_id = _make_store(connection)
+    escalation = store.open(
+        task_id,
+        step=None,
+        reason=EscalationReason.INTEGRATION_BLOCKED,
+        headline="Blocked",
+        packet_path="old.md",
+        options=(
+            EscalationOption(ResolutionKind.RETRY, recommended=True),
+            EscalationOption(ResolutionKind.CANCEL),
+        ),
+    )
+
+    assert {option.label for option in escalation.options} == {
+        ResolutionKind.ANSWER,
+        ResolutionKind.RETRY,
+        ResolutionKind.CANCEL,
+    }
 
 
 def test_resolve_moves_an_escalation_out_of_the_open_list(connection: Connection) -> None:

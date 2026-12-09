@@ -28,6 +28,10 @@ def test_every_reason_has_exactly_one_recommended_option() -> None:
     }
 
     assert set(recommended.values()) == {1}
+    assert all(
+        ResolutionKind.ANSWER in {option.label for option in options_for(reason)}
+        for reason in EscalationReason
+    )
 
 
 @pytest.mark.parametrize(
@@ -46,7 +50,7 @@ def test_every_reason_has_exactly_one_recommended_option() -> None:
         (
             EscalationReason.INTEGRATION_BLOCKED,
             ResolutionKind.RETRY,
-            {ResolutionKind.RETRY, ResolutionKind.CANCEL},
+            {ResolutionKind.ANSWER, ResolutionKind.RETRY, ResolutionKind.CANCEL},
         ),
         (
             EscalationReason.ITERATIONS_EXHAUSTED,
@@ -56,7 +60,7 @@ def test_every_reason_has_exactly_one_recommended_option() -> None:
         (
             EscalationReason.AGENT_ERROR,
             ResolutionKind.RETRY,
-            {ResolutionKind.RETRY, ResolutionKind.CANCEL},
+            {ResolutionKind.ANSWER, ResolutionKind.RETRY, ResolutionKind.CANCEL},
         ),
     ],
     ids=["decision", "feedback-question", "integration-blocked", "exhausted", "retry-family"],

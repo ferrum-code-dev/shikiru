@@ -93,6 +93,7 @@ _ANSWER_OR_CANCEL = (
 )
 _RETRY_OR_CANCEL = (
     EscalationOption(ResolutionKind.RETRY, recommended=True),
+    EscalationOption(ResolutionKind.ANSWER),
     EscalationOption(ResolutionKind.CANCEL),
 )
 

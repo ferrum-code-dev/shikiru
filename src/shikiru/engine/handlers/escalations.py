@@ -132,7 +132,7 @@ class ResolveHandler:
         transition: Transition,
     ) -> None:
         if (
-            isinstance(command.resolution, RetryResolution)
+            isinstance(command.resolution, (RetryResolution, AnswerResolution))
             and escalation.reason is EscalationReason.DEPENDENCY_CANCELLED
         ):
             self._drop_cancelled_dependencies(task.id, task.depends_on)

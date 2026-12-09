@@ -197,8 +197,12 @@ async def test_flow_events_mark_step_turn_and_verdict_boundaries(
     assert usage_delta["cache_write_tokens"] == 20
 
 
+@pytest.mark.parametrize(
+    "reason", [EscalationReason.DECISION_REQUIRED, EscalationReason.INTEGRATION_BLOCKED]
+)
 async def test_consult_reads_operator_answer_after_flow_restarts(
     engine_env: EngineEnv,
+    reason: EscalationReason,
 ) -> None:
     settings = flow_settings()
     await init_project_repo(engine_env.project_root)
@@ -207,10 +211,10 @@ async def test_consult_reads_operator_answer_after_flow_restarts(
     escalation = before_restart.escalations.open(
         task.id,
         step=Step.IMPLEMENT,
-        reason=EscalationReason.DECISION_REQUIRED,
+        reason=reason,
         headline="Operator guidance needed",
         packet_path="operator-guidance.md",
-        options=options_for(EscalationReason.DECISION_REQUIRED),
+        options=options_for(reason),
     )
     answer = "keep the parser strict after restart"
     before_restart.escalations.resolve(escalation.id, f"{ResolutionKind.ANSWER.value} {answer}")

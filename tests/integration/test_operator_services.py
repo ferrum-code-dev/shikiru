@@ -611,7 +611,7 @@ async def test_missing_packet_and_session_are_operator_errors(
     assert view.packet_error is not None
     assert view.question is None
     assert view.agent_options == []
-    assert view.resolutions == []
+    assert {resolution.kind for resolution in view.resolutions} == {ResolutionKind.ANSWER}
     assert view.escalation.id == escalation.id
     assert view.escalation.task_id == task.id
     assert view.escalation.headline == "question"
@@ -705,7 +705,10 @@ async def test_unparsable_packet_keeps_its_text_and_leaves_decision_fields_empty
     assert view.packet_error is None
     assert view.question is None
     assert view.agent_options == []
-    assert view.resolutions == []
+    assert {resolution.kind for resolution in view.resolutions} == {
+        ResolutionKind.ANSWER,
+        ResolutionKind.CANCEL,
+    }
 
 
 async def test_peek_reads_latest_run_and_view_log_tail(

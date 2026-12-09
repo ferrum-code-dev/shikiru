@@ -194,10 +194,12 @@ Helper can rebuild a missing report or classify an otherwise unknown failure, tr
 ladder after call failures or unusable answers within one shared timeout. Its output is validated
 before recovery uses it.
 
-An escalation retains the question, evidence, what was tried and applicable resolutions. Operator
-answers can return to Leader consultation, and an answer to a pull request feedback question
-returns to that round's analysis instead; retry, accept-as-is or cancellation is offered only
-where applicable, and a feedback question offers its answer (recommended) or cancellation. An escalated or held task does not prevent independent eligible tasks from
+An escalation retains the question, evidence, what was tried and applicable resolutions. Every
+escalation offers Send instructions: free text resumes the task and reaches the Leader's next turn.
+Instructions return to Leader consultation, or to triage when it was interrupted; instructions on
+a pull request feedback question return to that round's analysis. Agent-proposed options appear
+first; Retry remains recommended for problems that need no guidance, including authentication and
+quota problems. Accept-as-is and cancellation are offered only where applicable. An escalated or held task does not prevent independent eligible tasks from
 progressing. Engine infrastructure faults are recorded and retried with backoff; repeated
 unexpected faults can stop the engine instead of looping silently.
 
