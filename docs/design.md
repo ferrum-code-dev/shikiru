@@ -197,7 +197,8 @@ before recovery uses it.
 An escalation retains the question, evidence, what was tried and applicable resolutions. Every
 escalation offers Send instructions: free text resumes the task and reaches the Leader's next turn.
 Instructions return to Leader consultation, or to triage when it was interrupted; instructions on
-a pull request feedback question return to that round's analysis. Agent-proposed options appear
+a pull request feedback question return to that round's analysis. The Leader's response resumes
+the interrupted workflow, including planning and integration. Agent-proposed options appear
 first; Retry remains recommended for problems that need no guidance, including authentication and
 quota problems. Accept-as-is and cancellation are offered only where applicable. An escalated or held task does not prevent independent eligible tasks from
 progressing. Engine infrastructure faults are recorded and retried with backoff; repeated

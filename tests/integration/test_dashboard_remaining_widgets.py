@@ -548,7 +548,7 @@ async def test_attention_keeps_unreadable_decision_and_does_not_create_its_packe
     assert decision.escalation_id == escalation.id
     assert decision.task_id == task.id
     assert decision.headline == f"{task.id} · Choose whether to retry like {related.id}"
-    assert decision.resolution_actions == ("answer", "cancel")
+    assert decision.resolution_actions == ("Send instructions", "cancel")
     assert decision.answer_available
     assert decision.evidence_error is not None
     assert "missing-packet.md" in decision.evidence_error
@@ -566,7 +566,7 @@ async def test_attention_keeps_unreadable_decision_and_does_not_create_its_packe
         assert group_text.count(task.id) == 1
         assert related.id in group_text
         assert "E-1 · Choose whether to retry like" in group_text
-        assert "answer, cancel" in group_text
+        assert "Send instructions, cancel" in group_text
         assert "Evidence error" in group_text
         current = EscalationStore(connection, clock).get(escalation.id)
         assert current is not None

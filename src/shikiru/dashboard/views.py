@@ -955,7 +955,7 @@ class StateDashboardViews:
                 headline=escalation.headline,
                 question=question,
                 options=tuple(
-                    f"`{option.label.value}`{' ★' if option.recommended else ''}"
+                    f"`{_resolution_label(option.label)}`{' ★' if option.recommended else ''}"
                     + (f": {consequences[option.label]}" if option.label in consequences else "")
                     for option in escalation.options
                 ),
@@ -963,7 +963,9 @@ class StateDashboardViews:
                 pulse_red=pulse,
                 task_title=task.title if task is not None else escalation.task_id,
                 age=_age(now - escalation.created_at),
-                resolution_actions=tuple(option.label.value for option in escalation.options),
+                resolution_actions=tuple(
+                    _resolution_label(option.label) for option in escalation.options
+                ),
                 answer_available=any(
                     option.label is ResolutionKind.ANSWER for option in escalation.options
                 ),
@@ -1918,6 +1920,10 @@ class StateDashboardViews:
             self._project_usage_cache = None
             self._project_usage_view_cache = None
             self._task_usage_cache.clear()
+
+
+def _resolution_label(kind: ResolutionKind) -> str:
+    return "Send instructions" if kind is ResolutionKind.ANSWER else kind.value
 
 
 def _publication_state(repo: RepoStatus) -> PublicationState:

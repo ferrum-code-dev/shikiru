@@ -2070,9 +2070,9 @@ async def test_focus_attention_shows_the_decision_status_row(
             row = attention.query_one("#escalation-panels", VerticalScroll).query_one(Static)
             visible_status = " ".join(_rendered_widget_lines(row))
             assert escalation.id in visible_status
-            assert "Enter answer" in visible_status
+            assert "Enter send instructions" in visible_status
             assert set(foregrounds(row, "Enter")) == {STEEL_BLUE}
-            assert STEEL_BLUE not in foregrounds(row, "answer")
+            assert STEEL_BLUE not in foregrounds(row, "send instructions")
             assert "Engine stopped" in visible_status
             status_lines = _rendered_widget_lines(row)
             assert "paused" not in status_lines[0]

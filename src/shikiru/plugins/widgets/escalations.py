@@ -338,7 +338,9 @@ class EscalationsPanel(Static):
         decision = self._selected_decision()
         action_hint = ACTION_HINT
         if self._focus_row and decision is not None:
-            action_hint = "Enter answer ↵" if decision.answer_available else "Enter resolve ↵"
+            action_hint = (
+                "Enter send instructions ↵" if decision.answer_available else "Enter resolve ↵"
+            )
         return FocusAttentionStatus(
             self._attention,
             self._summary,

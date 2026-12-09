@@ -693,6 +693,7 @@ def _build_flow(
     sessions: SessionManager,
     turns: TurnRunner,
     contexts: TurnContextPreparer,
+    escalation_store: EscalationStore,
     recovery: TurnRecovery,
     writer: TransitionWriter,
     raiser: EscalationRaiser,
@@ -723,6 +724,7 @@ def _build_flow(
         escalations=filer,
         writer=writer,
         events=events,
+        escalation_store=escalation_store,
         settings=settings,
     )
     feedback_rounds = (
@@ -1017,6 +1019,7 @@ def build_engine(
             settings=resolved_settings,
         ),
         contexts=contexts,
+        escalation_store=escalations_store,
         recovery=recovery,
         writer=writer,
         raiser=escalation_raiser,

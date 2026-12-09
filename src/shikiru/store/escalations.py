@@ -201,6 +201,50 @@ class EscalationStore:
                 return None
         return None
 
+    def consult_resume_step(self, task_id: str) -> Step | None:
+        """Return the interrupted step for an unresolved chain of answered consultations."""
+        rows = self._connection.execute(
+            """
+            SELECT id, step, resolution FROM escalations
+            WHERE task_id = ? AND status = ?
+            ORDER BY resolved_at DESC, CAST(substr(id, 3) AS INTEGER) DESC
+            """,
+            (task_id, EscalationStatus.RESOLVED.value),
+        )
+        for row in rows:
+            resolution = row["resolution"]
+            step = Step(row["step"]) if row["step"] is not None else None
+            if (
+                step is Step.CONSULT
+                and resolution is not None
+                and (
+                    resolution == ResolutionKind.RETRY.value
+                    or resolution.startswith(f"{ResolutionKind.RETRY.value} ")
+                )
+            ):
+                continue
+            if resolution is None or not resolution.startswith(ANSWER_RESOLUTION_PREFIX):
+                return None
+            if step is Step.CONSULT:
+                continue
+            resolved_at = self._resolution_event_id(task_id, row["id"])
+            if resolved_at is None:
+                return None
+            if any(
+                self._event_after(
+                    task_id,
+                    resolved_at,
+                    EventKind.TURN_COMPLETED,
+                    path=TURN_STEP_JSON_PATH,
+                    value=other.value,
+                )
+                for other in Step
+                if other is not Step.CONSULT
+            ):
+                return None
+            return step
+        return None
+
     def latest_triage_answer(self, task_id: str) -> str | None:
         """Return the Operator answer to the latest triage question until a triage turn reads it.
 

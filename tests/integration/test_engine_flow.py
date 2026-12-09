@@ -13,16 +13,18 @@ import pytest
 
 from shikiru.agents.contracts import Rung, role_dir
 from shikiru.config.settings import AgentConfig, ComplexityLadder
-from shikiru.domain.commands import ResolutionKind
+from shikiru.domain.commands import AnswerResolution, ResolutionKind, Resolve
 from shikiru.domain.escalation import options_for, transition_for_resolution
 from shikiru.domain.events import EventKind
 from shikiru.domain.steps import CONSULT_LIMIT, Transition, first_step
-from shikiru.domain.tasks import EscalationReason, Mode, Role, Status, StatusReason, Step
+from shikiru.domain.tasks import Counters, EscalationReason, Mode, Role, Status, StatusReason, Step
+from shikiru.engine.handlers.escalations import ResolveHandler
 from shikiru.process import SubprocessRunner
 from shikiru.store.escalations import fetch_open_escalations
 from shikiru.workspace.git import Git
 from shikiru.workspace.roots import run_dir
 from tests.support.engine import FAKE_AGENT_ALIAS, FAKE_AGENT_NAME, FAKE_RUNG, set_role_script
+from tests.support.escalations import handler_context
 from tests.support.flow import (
     FlowEnv,
     build_flow,
@@ -89,6 +91,84 @@ _TRIAGE_ACCEPT: dict[str, object] = {
     "triage_title": "Fix quota fault",
     "triage_complexity": "normal",
 }
+
+
+@pytest.mark.parametrize(
+    ("step", "reason", "mode", "followup"),
+    [
+        (Step.INTEGRATE, EscalationReason.INTEGRATION_BLOCKED, Mode.IMPLEMENT, False),
+        (Step.INTEGRATE, EscalationReason.INTEGRATION_BLOCKED, Mode.IMPLEMENT, True),
+        (Step.PLAN, EscalationReason.AGENT_ERROR, Mode.PLAN, False),
+        (Step.IMPLEMENT, EscalationReason.AGENT_ERROR, Mode.IMPLEMENT, False),
+    ],
+)
+async def test_instructions_reach_leader_and_resume_interrupted_workflow(
+    engine_env: EngineEnv,
+    tmux_server: TmuxServer,
+    *,
+    step: Step,
+    reason: EscalationReason,
+    mode: Mode,
+    followup: bool,
+) -> None:
+    await init_project_repo(engine_env.project_root)
+    task = await build_flow_task(engine_env, mode=mode)
+    task = task.model_copy(update={"counters": Counters(consults=2)})
+    engine_env.tasks.apply_transition(
+        task.id, Transition.stay(task, step=step, status=Status.ESCALATED)
+    )
+    flow = build_flow(engine_env, flow_settings(), local_integration=True)
+    escalation = flow.escalations.open(
+        task.id,
+        step=step,
+        reason=reason,
+        headline="blocked",
+        packet_path="blocked.md",
+        options=options_for(reason),
+    )
+    instructions = "CI was rerun, check again"
+    if followup:
+        await set_role_script(
+            tmux_server,
+            Role.LEADER,
+            [{"kind": "escalate", "question": "Which run?"}, {"kind": "accept"}],
+        )
+    await ResolveHandler(
+        handler_context(engine_env.connection, engine_env.clock, engine_env.project_root)
+    ).handle(
+        Resolve(
+            command_id=1,
+            escalation_id=escalation.id,
+            resolution=AnswerResolution(text=instructions),
+        )
+    )
+    queued = engine_env.tasks.require(task.id)
+    engine_env.tasks.apply_transition(
+        task.id, Transition.stay(queued, step=queued.step, status=Status.RUNNING)
+    )
+
+    await finish_within(flow.flow.run(task.id), timeout=_TIMEOUT_SECONDS)
+
+    assert instructions in _consult_prompt_text(engine_env, task.id)
+    if followup:
+        [question] = flow.escalations.list_open()
+        await ResolveHandler(
+            handler_context(engine_env.connection, engine_env.clock, engine_env.project_root)
+        ).handle(
+            Resolve(
+                command_id=2,
+                escalation_id=question.id,
+                resolution=AnswerResolution(text="The latest run"),
+            )
+        )
+        queued = engine_env.tasks.require(task.id)
+        engine_env.tasks.apply_transition(
+            task.id, Transition.stay(queued, step=queued.step, status=Status.RUNNING)
+        )
+        await finish_within(flow.flow.run(task.id), timeout=_TIMEOUT_SECONDS)
+        assert "The latest run" in _consult_prompt_text(engine_env, task.id)
+    events = flow.events.since(0, kinds=[EventKind.STEP_STARTED], task_id=task.id)
+    assert any(event.data["step"] == step.value for event in events)
 
 
 def _section(prompt_text: str, heading: str) -> str:
