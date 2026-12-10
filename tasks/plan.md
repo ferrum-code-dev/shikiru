@@ -494,3 +494,19 @@ prerequisite failures. Wait for newer applicable workflow runs, otherwise reserv
 head durably before requesting it. Record the reservation as an Operator event and keep the
 permission default-off; a repeated cancellation or an uncertain write is surfaced to the Operator.
 The schema migration keeps the per-head limit after event retention.
+
+## Stale check-repair evidence (T-209)
+
+A blocked check-repair retry reused the snapshot frozen when the round started, so a moved head
+or a rerun was analysed and escalated with stale head and run links. Before every analysis the
+round compares its snapshot with the current PR status. Moved or rerun evidence ends the round so
+normal intake starts one on the current evidence; a moved failing head is recorded as observed so
+intake accepts it after an earlier published repair. Pending checks wait; passing checks end the
+round without repair and record the passing head for later intake; unavailable evidence blocks with
+the current head and runs. Pending rounds release their slot and resume from normal polling when
+checks settle, with auto-merge withdrawn throughout. A round that ends without repair is not an
+attempt. A later failure on a previously repaired head starts a new record, retaining the earlier
+repair and its published tip.
+
+CI repair: finish a marked interrupted worktree removal when its `.git` link has already gone,
+while retaining unmarked roots and work that the caller requires keeping.

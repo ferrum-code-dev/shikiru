@@ -269,6 +269,18 @@ the result. A demonstrated external failure escalates with its reason and eviden
 tip is rebased and verified again if needed, then published with the same expected-head lease and
 restart reconciliation as feedback; no check repair posts review replies. A hold stops the round,
 and closure or merge ends it. A remote head change blocks publication instead of overwriting it.
+Before every check-repair analysis the round compares its frozen head and failures with the
+current PR status. When the head moved or a rerun changed the failing runs, the round ends
+without a repair and records the current head as observed. Normal check intake can then accept a
+moved failing head even when an earlier repair was published, and starts a round on current
+evidence; the Leader never analyses the stale snapshot. When the current checks are pending the
+round waits in pull request polling without a slot or an auto-merge request; once they settle, the
+polling flow queues the round to resume. When they pass the round ends without a repair and records
+the head it passed on; later intake accepts that head, so a later failure is repaired.
+When evidence is unavailable the round blocks with the current head and runs. A round that ends
+without a repair is not an attempt and does not count toward the limit. A later failure starts a new round even on a previously repaired head, preserving earlier evidence
+and publication history; a head that moved after the engine published is stopped as normal intake
+stops it.
 
 For settled GitHub Actions failures, runnerless recovery first matches each check to a job in its
 workflow run and requires a cancelled job with both runner identity fields present but empty or null
@@ -413,8 +425,10 @@ A missing remote ref, or a read that failed before any sample, is shown as unava
 sample keeps its counts marked as previously sampled. A base that diverged from the remote is shown
 as not in sync. None of these is ever shown as in sync.
 
-Successful tasks release their active sessions/worktrees. Cancellation retains the branch and
-preserves a worktree when it contains unintegrated work. Terminal detach leaves engine and agents
+Successful tasks release their active sessions/worktrees. A worktree removal marked as started can
+finish after an interruption even if Git already removed its `.git` link; unmarked roots and work
+retained by policy remain protected. Cancellation retains the branch and preserves a worktree when
+it contains unintegrated work. Terminal detach leaves engine and agents
 running. Engine Stop interrupts supervised agent turns and ends orchestration while retaining the
 tmux session; task pause/cancel controls have separate semantics. Start reloads persisted state,
 reconciles unfinished turns, integration and pending commands, and resumes eligible work. It also ensures the project tmux

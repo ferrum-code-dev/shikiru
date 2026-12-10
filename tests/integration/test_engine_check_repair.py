@@ -18,7 +18,7 @@ from shikiru.domain.tasks import EscalationReason, Hold, Role, Status
 from shikiru.operator.queries import OperatorQueries
 from shikiru.paths import run_dir, task_root
 from shikiru.store.check_repair import CheckRepairStore
-from shikiru.store.escalations import EscalationStore
+from shikiru.store.escalations import EscalationStore, fetch_open_escalations
 from shikiru.store.reader import StateReader
 from tests.support.dashboard import StubServices, state_views
 from tests.support.engine import set_role_script
@@ -230,9 +230,417 @@ async def test_changed_remote_head_stops_check_repair_before_push(
     await pull.until(pull.flow.done)
     fake_github.set_fields(1, headRefOid="someone-elses-head")
     await pull.dispatch()
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
     await wait_until(pull.escalated, WAIT_SECONDS)
     assert "someone-elses-head" in pull.escalation_question()
     assert await pull.remote_branch() == before
+
+
+@pytest.mark.parametrize("rerun", [False, True], ids=["head moved", "rerun"])
+async def test_blocked_check_repair_refreshes_stale_evidence_on_retry(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+    *,
+    rerun: bool,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    old_head = await _start_failed_round(pull, fake_github, [_FAIL])
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(decision("check-0", "disagree", detail="stale evidence")),
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+    first = analysis_prompts(engine_env, pull.task.id)
+    assert len(first) == 1
+    assert "https://checks.test/1" in first[0]
+    if rerun:
+        new_head = old_head
+        new_fail = {**_FAIL, "detailsUrl": "https://checks.test/99"}
+        fake_github.set_fields(1, headRefOid=new_head, statusCheckRollup=[new_fail])
+    else:
+        new_head = await _push_external_fix(engine_env, pull)
+        assert new_head != old_head
+        new_fail = {**_FINAL_FAIL, "detailsUrl": "https://checks.test/98"}
+        fake_github.set_fields(1, headRefOid=new_head, statusCheckRollup=[new_fail])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    prompts = analysis_prompts(engine_env, pull.task.id)
+    assert len(prompts) == 2
+    assert (
+        "https://checks.test/99" in prompts[1] if rerun else "https://checks.test/98" in prompts[1]
+    )
+    assert "https://checks.test/1" not in prompts[1]
+    assert new_head in prompts[1]
+    assert _analysis_snapshot(prompts[1])["head_sha"] == new_head
+    [repair] = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert repair.snapshot.head_sha == new_head
+    assert repair.snapshot.failures[0].details_url == (
+        "https://checks.test/99" if rerun else "https://checks.test/98"
+    )
+    assert repair.published_sha is not None
+    assert pull.replies() == []
+    await pull.stop()
+
+
+async def test_blocked_check_repair_finishes_without_repair_when_checks_pass(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    head = await _start_failed_round(pull, fake_github, [_FAIL])
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [feedback_analysis(decision("check-0", "disagree", detail="stale evidence"))],
+    )
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+    assert len(analysis_prompts(engine_env, pull.task.id)) == 1
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=[_UNIT_PASS])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await wait_until(pull.waiting, WAIT_SECONDS)
+    assert not pull.escalated()
+    assert len(analysis_prompts(engine_env, pull.task.id)) == 1
+    assert pull.store.active(pull.task.id) is None
+    await pull.stop()
+
+
+@pytest.mark.parametrize("passing", [True, False], ids=["passing", "failing"])
+async def test_pending_repair_resumes_after_checks_settle_without_auto_merge(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+    *,
+    passing: bool,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory, auto_merge=True)
+    head = await _start_failed_round(pull, fake_github, [_FAIL])
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(decision("check-0", "disagree", detail="stale evidence")),
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=[_PENDING])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await wait_until(lambda: pull.waiting() and pull.clock.has_pending_sleep(), WAIT_SECONDS)
+    polling_flow = pull.flow
+    assert fake_github.auto_merge(1) is None
+    calls = len(fake_github.argv("merge"))
+    await pull.poll_again()
+    assert pull.flow is polling_flow
+    assert not polling_flow.done()
+    assert pull.store.active(pull.task.id) is not None
+    assert len(analysis_prompts(engine_env, pull.task.id)) == 1
+    assert fake_github.auto_merge(1) is None
+    assert len(fake_github.argv("merge")) == calls
+
+    current = _UNIT_PASS if passing else {**_FAIL, "detailsUrl": "https://checks.test/99"}
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=[current])
+    await pull.until(polling_flow.done)
+    assert engine_env.tasks.require(pull.task.id).status is Status.QUEUED
+    assert fake_github.auto_merge(1) is None
+    await pull.dispatch()
+    if passing:
+        await wait_until(
+            lambda: pull.waiting() and pull.store.active(pull.task.id) is None, WAIT_SECONDS
+        )
+        assert len(analysis_prompts(engine_env, pull.task.id)) == 1
+    else:
+        await pull.until(pull.flow.done)
+        assert engine_env.tasks.require(pull.task.id).status is Status.QUEUED
+        assert fake_github.auto_merge(1) is None
+        await pull.dispatch()
+        await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+        snapshot = _analysis_snapshot(analysis_prompts(engine_env, pull.task.id)[-1])
+        assert snapshot["head_sha"] == head
+        assert snapshot["failures"][0]["details_url"] == "https://checks.test/99"
+    assert not pull.escalated()
+    await pull.stop()
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["rerun", "head moved"])
+async def test_failure_after_passing_retry_starts_a_new_round(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+    *,
+    moved: bool,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    head = await _start_failed_round(pull, fake_github, [_FAIL])
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(decision("check-0", "disagree", detail="stale evidence")),
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+    fake_github.set_fields(1, headRefOid=head, statusCheckRollup=[_UNIT_PASS])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await wait_until(pull.waiting, WAIT_SECONDS)
+    assert pull.store.active(pull.task.id) is None
+    new_head = await _push_external_fix(engine_env, pull) if moved else head
+    new_fail = {**_FAIL, "detailsUrl": "https://checks.test/99"}
+    fake_github.set_fields(1, headRefOid=new_head, statusCheckRollup=[new_fail])
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    assert not pull.escalated()
+    prompts = analysis_prompts(engine_env, pull.task.id)
+    assert len(prompts) == 2
+    assert "https://checks.test/99" in prompts[1]
+    assert "https://checks.test/1" not in prompts[1]
+    assert _analysis_snapshot(prompts[1])["head_sha"] == new_head
+    [repair] = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert repair.snapshot.head_sha == new_head
+    assert repair.published_sha is not None
+    await pull.stop()
+
+
+async def test_failure_after_moved_passing_head_is_repaired_on_top_of_published_repair(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+            feedback_analysis(decision("check-0", "disagree", detail="stale evidence")),
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}, {"kind": "accept"}])
+    original = await _start_failed_round(pull, fake_github, [_FAIL])
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    fixed = await pull.remote_branch()
+    assert fixed != original
+    fake_github.set_fields(
+        1, headRefOid=fixed, statusCheckRollup=[{**_FAIL, "detailsUrl": "https://checks.test/50"}]
+    )
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+    moved = await _push_external_fix(engine_env, pull)
+    fake_github.set_fields(1, headRefOid=moved, statusCheckRollup=[_UNIT_PASS])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await wait_until(pull.waiting, WAIT_SECONDS)
+    assert not pull.escalated()
+    assert pull.store.active(pull.task.id) is None
+    fake_github.set_fields(
+        1, headRefOid=moved, statusCheckRollup=[{**_FAIL, "detailsUrl": "https://checks.test/77"}]
+    )
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    assert not pull.escalated()
+    prompts = analysis_prompts(engine_env, pull.task.id)
+    assert len(prompts) == 3
+    assert "https://checks.test/77" in prompts[-1]
+    assert _analysis_snapshot(prompts[-1])["head_sha"] == moved
+    rounds = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert [round_.snapshot.head_sha for round_ in rounds] == [original, moved]
+    assert rounds[-1].published_sha is not None
+    await pull.stop()
+
+
+async def test_blocked_retry_after_published_repair_accepts_moved_failing_head(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+            feedback_analysis(decision("check-0", "disagree", detail="stale evidence")),
+            feedback_analysis(decision("check-0", "disagree", detail="current evidence")),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    original = await _start_failed_round(pull, fake_github, [_FAIL])
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    published = await pull.remote_branch()
+    assert published != original
+
+    prior_failure = {**_FAIL, "detailsUrl": "https://checks.test/50"}
+    fake_github.set_fields(1, headRefOid=published, statusCheckRollup=[prior_failure])
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+    blocked_prompt = analysis_prompts(engine_env, pull.task.id)[-1]
+    assert _analysis_snapshot(blocked_prompt)["head_sha"] == published
+    assert "https://checks.test/50" in blocked_prompt
+
+    moved = await _push_external_fix(engine_env, pull)
+    current_failure = {**_FINAL_FAIL, "detailsUrl": "https://checks.test/77"}
+    fake_github.set_fields(1, headRefOid=moved, statusCheckRollup=[current_failure])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+
+    prompts = analysis_prompts(engine_env, pull.task.id)
+    assert len(prompts) == 3
+    current_snapshot = _analysis_snapshot(prompts[-1])
+    assert current_snapshot["head_sha"] == moved
+    assert current_snapshot["failures"][0]["details_url"] == "https://checks.test/77"
+    assert "https://checks.test/50" not in prompts[-1]
+    escalation = fetch_open_escalations(engine_env.connection)[-1]
+    packet = (engine_env.project_root / escalation.packet_path).read_text()
+    question = packet.split("## Question\n\n", 1)[1]
+    question = question.split("\n\n## Agent alternatives", 1)[0]
+    assert moved in question
+    assert "https://checks.test/77" in question
+    assert "https://checks.test/50" not in question
+
+    rounds = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert [round_.snapshot.head_sha for round_ in rounds] == [original, moved]
+    assert rounds[-1].snapshot.failures[0].details_url == "https://checks.test/77"
+    await pull.stop()
+
+
+async def test_revisited_repaired_head_uses_current_failure_and_preserves_history(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+            feedback_analysis(decision("check-0", "disagree", detail="blocked")),
+            feedback_analysis(decision("check-0", "disagree", detail="current")),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    earlier = await _start_failed_round(pull, fake_github, [_FAIL])
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    published = await pull.remote_branch()
+    fake_github.set_fields(1, headRefOid=published, statusCheckRollup=[_FINAL_FAIL])
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+
+    worktree = task_root(engine_env.project_root, pull.task.id)
+    assert pull.task.repo is not None
+    await git(worktree, "reset", "--hard", earlier)
+    await git(worktree, "push", "--force", pull.settings.repo.remote, pull.task.repo.branch)
+    current_failure = {**_FAIL, "detailsUrl": "https://checks.test/33"}
+    fake_github.set_fields(1, headRefOid=earlier, statusCheckRollup=[current_failure])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+
+    snapshot = _analysis_snapshot(analysis_prompts(engine_env, pull.task.id)[-1])
+    assert snapshot["head_sha"] == earlier
+    assert snapshot["failures"][0]["details_url"] == "https://checks.test/33"
+    await pull.until(pull.flow.done)
+    escalation = fetch_open_escalations(engine_env.connection)[-1]
+    question = (engine_env.project_root / escalation.packet_path).read_text()
+    assert earlier in question
+    assert "https://checks.test/33" in question
+    rounds = CheckRepairStore(engine_env.connection).rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert [round_.head_sha for round_ in rounds] == [earlier, published, earlier]
+    assert rounds[0].published_sha == published
+    assert rounds[0].failures[0].details_url == "https://checks.test/1"
+    assert rounds[1].stage is CheckRepairStage.ABANDONED
+    assert rounds[2].failures[0].details_url == "https://checks.test/33"
+    await pull.stop()
+
+
+async def test_failure_on_an_earlier_head_after_a_passing_round_is_repaired(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(decision("check-0", "disagree", detail="stale evidence")),
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    earlier = await _start_failed_round(pull, fake_github, [_FAIL])
+    fake_github.set_fields(1, headRefOid=earlier, statusCheckRollup=[_UNIT_PASS])
+    await pull.dispatch()
+    await wait_until(pull.waiting, WAIT_SECONDS)
+    assert pull.store.active(pull.task.id) is None
+    later = await _push_external_fix(engine_env, pull)
+    fake_github.set_fields(1, headRefOid=later, statusCheckRollup=[_FINAL_FAIL])
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(pull.escalated, WAIT_SECONDS)
+    assert len(analysis_prompts(engine_env, pull.task.id)) == 1
+    worktree = task_root(engine_env.project_root, pull.task.id)
+    assert pull.task.repo is not None
+    await git(worktree, "reset", "--hard", earlier)
+    await git(worktree, "push", "--force", pull.settings.repo.remote, pull.task.repo.branch)
+    rerun = {**_FAIL, "detailsUrl": "https://checks.test/33"}
+    fake_github.set_fields(1, headRefOid=earlier, statusCheckRollup=[rerun])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await pull.until(pull.flow.done)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    assert not pull.escalated()
+    prompts = analysis_prompts(engine_env, pull.task.id)
+    assert len(prompts) == 2
+    assert "https://checks.test/33" in prompts[1]
+    assert _analysis_snapshot(prompts[1])["head_sha"] == earlier
+    [repair] = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert repair.snapshot.head_sha == earlier
+    assert repair.published_sha is not None
+    await pull.stop()
 
 
 @pytest.mark.parametrize("conflicting", [True, False], ids=["conflict", "wait budget"])
@@ -754,6 +1162,15 @@ def _rework_snapshot(prompt: str) -> dict[str, Any]:
     return json.loads(block[fence + 7 : end])
 
 
+def _analysis_snapshot(prompt: str) -> dict[str, Any]:
+    start = prompt.find("## Check evidence")
+    block = prompt[start:]
+    fence = block.find("```json")
+    assert fence != -1
+    end = block.find("```", fence + 7)
+    return json.loads(block[fence + 7 : end])
+
+
 async def _start_failed_round(
     pull: Any, fake_github: FakeGitHub, checks: list[dict[str, Any]]
 ) -> str:
@@ -777,7 +1194,6 @@ async def _push_external_fix(engine_env: EngineEnv, pull: Any) -> str:
 async def test_already_addressed_check_does_not_block_and_posts_no_reply(
     engine_env: EngineEnv,
     fake_github: FakeGitHub,
-    tmux_server: TmuxServer,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     pull = await open_pull(engine_env, fake_github, tmp_path_factory)
@@ -785,32 +1201,14 @@ async def test_already_addressed_check_does_not_block_and_posts_no_reply(
     new_head = await _push_external_fix(engine_env, pull)
     assert new_head != old_head
     fake_github.set_fields(1, headRefOid=new_head, statusCheckRollup=[_UNIT_PASS])
-    await set_role_script(
-        tmux_server,
-        Role.LEADER,
-        [
-            feedback_analysis(
-                decision(
-                    "check-0",
-                    "already_addressed",
-                    detail=f"fixed on head {new_head}: unit tests SUCCESS",
-                    reply="already fixed internally",
-                )
-            ),
-            verdict("accept", "check-0"),
-        ],
-    )
     await pull.dispatch()
-    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    await wait_until(pull.waiting, WAIT_SECONDS)
     assert not pull.escalated()
     assert pull.replies() == []
     assert await pull.remote_branch() == new_head
+    assert analysis_prompts(engine_env, pull.task.id) == []
     assert _rework_prompts(engine_env, pull.task.id) == []
-    rounds = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
-    assert len(rounds) == 1
-    assert rounds[0].snapshot.head_sha == old_head
-    assert rounds[0].analysis is not None
-    assert new_head in rounds[0].analysis.decisions[0].detail
+    assert pull.store.active(pull.task.id) is None
 
 
 async def test_mixed_address_and_already_addressed_repairs_only_address(
@@ -827,18 +1225,12 @@ async def test_mixed_address_and_already_addressed_repairs_only_address(
         tmux_server,
         Role.LEADER,
         [
-            feedback_analysis(
-                decision(
-                    "check-0",
-                    "already_addressed",
-                    detail=f"fixed on head {head}: unit tests SUCCESS",
-                    reply="already",
-                ),
-                decision("check-1", "address"),
-            ),
-            verdict("accept", "check-0", "check-1"),
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
         ],
     )
+    await pull.dispatch()
+    await pull.until(pull.flow.done)
     await pull.dispatch()
     await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
     assert not pull.escalated()

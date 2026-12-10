@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 class CheckRepairStore:
-    """Keep repair rounds and deduplicate observations of the same pull request head."""
+    """Keep the history of repair rounds."""
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         """Use the engine's SQLite connection."""
@@ -23,15 +23,14 @@ class CheckRepairStore:
     def start(
         self, task_id: str, url: str, head: str, failures: Sequence[CheckFailure]
     ) -> CheckRepairRound:
-        """Record a failing head once, preserving its original evidence on repeated polls."""
+        """Record a new repair round with its original failure evidence."""
         if not failures:
             message = "a repair round requires failing check evidence"
             raise ValueError(message)
         with transaction(self._connection, immediate=True):
-            self._connection.execute(
+            cursor = self._connection.execute(
                 "INSERT INTO check_repair_rounds "
-                "(task_id, pull_request_url, head_sha, failures, stage) VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(task_id, pull_request_url, head_sha) DO NOTHING",
+                "(task_id, pull_request_url, head_sha, failures, stage) VALUES (?, ?, ?, ?, ?)",
                 (
                     task_id,
                     url,
@@ -41,9 +40,8 @@ class CheckRepairStore:
                 ),
             )
             row = self._connection.execute(
-                "SELECT * FROM check_repair_rounds "
-                "WHERE task_id = ? AND pull_request_url = ? AND head_sha = ?",
-                (task_id, url, head),
+                "SELECT * FROM check_repair_rounds WHERE id = ?",
+                (cursor.lastrowid,),
             ).fetchone()
         if row is None:
             message = "check repair round vanished after insertion"

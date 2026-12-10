@@ -92,32 +92,36 @@ class FeedbackStore:
         return None if row is None else self._load(row)
 
     def check_rounds(self, task_id: str, url: str) -> list[FeedbackRound]:
-        """Return the check-repair rounds of this PR in attempt order."""
+        """Return the check-repair attempts of this PR in order.
+
+        A round abandoned before anything was published ended without a repair, so it is not
+        an attempt and is left out.
+        """
         rows = self._connection.execute(
             f"SELECT {_ROUND_COLUMNS} FROM feedback_rounds WHERE id IN "
             "(SELECT feedback_round_id FROM check_feedback_rounds) "
-            "AND task_id = ? AND pull_request_url = ? ORDER BY id",
-            (task_id, url),
+            "AND task_id = ? AND pull_request_url = ? "
+            "AND NOT (stage = ? AND published_sha IS NULL) ORDER BY id",
+            (task_id, url, FeedbackStage.ABANDONED.value),
         ).fetchall()
         return [self._load(row) for row in rows]
 
-    def latest_published_sha(self, task_id: str, url: str) -> str | None:
-        """Return the latest tip published by any round of this pull request."""
+    def latest_accepted_sha(self, task_id: str, url: str) -> str | None:
+        """Return the head this pull request was last left on by a round, published or observed."""
         row = self._connection.execute(
-            "SELECT published_sha FROM feedback_rounds WHERE task_id = ? "
-            "AND pull_request_url = ? AND published_sha IS NOT NULL ORDER BY id DESC LIMIT 1",
+            "SELECT COALESCE(r.published_sha, o.observed_sha) AS sha FROM feedback_rounds r "
+            "LEFT JOIN feedback_round_observations o ON o.round_id = r.id "
+            "WHERE r.task_id = ? AND r.pull_request_url = ? "
+            "AND COALESCE(r.published_sha, o.observed_sha) IS NOT NULL ORDER BY r.id DESC LIMIT 1",
             (task_id, url),
         ).fetchone()
-        return None if row is None else str(row["published_sha"])
+        return None if row is None else str(row["sha"])
 
     def start_check(self, task_id: str, snapshot: FeedbackSnapshot) -> FeedbackRound:
         """Atomically create one check attempt and its resumable feedback workflow."""
         with transaction(self._connection, immediate=True):
-            rounds = self.check_rounds(task_id, snapshot.pull_request_url)
-            for existing in rounds:
-                if existing.snapshot.head_sha == snapshot.head_sha:
-                    return existing
-            check = CheckRepairStore(self._connection).start(
+            checks = CheckRepairStore(self._connection)
+            check = checks.start(
                 task_id, snapshot.pull_request_url, snapshot.head_sha, snapshot.failures
             )
             started = self.start(
@@ -190,6 +194,18 @@ class FeedbackStore:
             self._set(round_id, "blocked", 0)
             self._set(round_id, "attempts", 0)
             self._set(round_id, "stage", stage.value)
+
+    def end_without_repair(self, round_id: int, observed_sha: str | None) -> None:
+        """End a check round without a repair, recording the head the pull request was seen on."""
+        with transaction(self._connection):
+            if observed_sha is not None:
+                self._connection.execute(
+                    "INSERT INTO feedback_round_observations (round_id, observed_sha) "
+                    "VALUES (?, ?) ON CONFLICT(round_id) DO UPDATE SET "
+                    "observed_sha = excluded.observed_sha",
+                    (round_id, observed_sha),
+                )
+            self.set_stage(round_id, FeedbackStage.ABANDONED)
 
     def save_verified(
         self,

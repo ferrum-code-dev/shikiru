@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from shikiru.domain.check_repair import CheckFailure
 from shikiru.domain.events import EventKind
 from shikiru.domain.feedback import (
     FeedbackInput,
+    FeedbackSnapshot,
     FeedbackSourceKind,
     FeedbackStep,
     next_feedback_step,
@@ -47,6 +49,7 @@ from shikiru.engine.integration import (
     IntegrationBlocked,
     IntegrationHeld,
     PullRequestClosed,
+    describe_pr_stall,
 )
 from shikiru.errors import InvariantError, ShikiruError
 from shikiru.paths import task_root
@@ -66,7 +69,7 @@ if TYPE_CHECKING:
     from shikiru.store.feedback import FeedbackStore
     from shikiru.store.tasks import TaskStore
     from shikiru.workspace.git import Git
-    from shikiru.workspace.github import GitHub, PullRequestComment, ReviewThread
+    from shikiru.workspace.github import GitHub, PullRequestComment, PullRequestStatus, ReviewThread
 
 type PreparePublication = Callable[[Task], Awaitable[Task]]
 
@@ -182,7 +185,13 @@ class FeedbackRounds:
         current = task
         while (active := self._store.active(task.id)) is not None:
             self._require_not_held(task.id)
-            await self._require_open(active)
+            status = await self._require_open(active)
+            if (
+                active.snapshot.failures
+                and active.stage is FeedbackStage.ANALYSIS
+                and not self._may_analyse(active, status)
+            ):
+                return
             if active.stage is FeedbackStage.REPLIES and not active.pr_description:
                 self._store.set_stage(active.id, FeedbackStage.VERIFICATION)
                 continue
@@ -606,9 +615,41 @@ class FeedbackRounds:
         self._end_unless_open(active, feedback.state)
         return feedback.head_sha
 
-    async def _require_open(self, active: FeedbackRound) -> None:
+    async def _require_open(self, active: FeedbackRound) -> PullRequestStatus:
         status = await self._github.pull_request_status(self._project_root, active.pull_request_url)
         self._end_unless_open(active, status.state)
+        return status
+
+    def _may_analyse(self, active: FeedbackRound, status: PullRequestStatus) -> bool:
+        if status.checks_pending:
+            return False
+        if not status.checks_failing:
+            self._store.end_without_repair(active.id, status.head_sha)
+            return False
+        if status.evidence_error or not status.head_sha or not status.failing_checks:
+            evidence = describe_pr_stall(status, expired=False)
+            if evidence is None:
+                evidence = f"check evidence unavailable on {active.pull_request_url}"
+            message = f"check repair on {active.pull_request_url} stopped: {evidence}"
+            self._store.set_blocked(active.id, blocked=True)
+            raise FeedbackBlocked(message)
+        current = FeedbackSnapshot(
+            pull_request_url=active.pull_request_url,
+            head_sha=status.head_sha,
+            failures=[
+                CheckFailure(
+                    name=check.name,
+                    result=check.result,
+                    kind=check.kind,
+                    details_url=check.details_url,
+                )
+                for check in status.failing_checks
+            ],
+        )
+        if current == active.snapshot:
+            return True
+        self._store.end_without_repair(active.id, status.head_sha)
+        return False
 
     def _end_unless_open(self, active: FeedbackRound, state: PullRequestState) -> None:
         if state is PullRequestState.OPEN:

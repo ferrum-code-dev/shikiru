@@ -70,7 +70,10 @@ def active_check_round(rounds: list[CheckRepairRound]) -> CheckRepairRound | Non
 
 def check_repair_attempt(rounds: list[CheckRepairRound], current: CheckRepairRound) -> int:
     """Return the 1-based attempt number of `current` among `rounds`."""
-    return rounds.index(current) + 1
+    return sum(
+        item.stage is not CheckRepairStage.ABANDONED or item.published_sha is not None
+        for item in rounds[: rounds.index(current) + 1]
+    )
 
 
 EXHAUSTION_MARKER = "check repair attempts exhausted after"

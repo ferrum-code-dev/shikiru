@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -28,6 +29,7 @@ _WORKTREE_LIST_PREFIX = "worktree "
 _WORKTREE_BRANCH_PREFIX = "branch "
 _WORKTREE_LOCKED_PREFIX = "locked"
 _REMOVAL_LOCK_REASON = "shikiru: removal in progress"
+_WORKTREE_GIT_LINK = ".git"
 _STATUS_IGNORED_PREFIX = "!! "
 _STATUS_CODE_LENGTH = 2
 _STATUS_PATH_OFFSET = _STATUS_CODE_LENGTH + 1
@@ -103,7 +105,14 @@ class Git:
         midway leaves a state `worktree_removal_pending` recognises, and a later call finishes
         it.
         """
-        if not await self.worktree_removal_pending(repo_dir, worktree_path):
+        pending = await self.worktree_removal_pending(repo_dir, worktree_path)
+        if (
+            pending
+            and worktree_path.exists()
+            and not os.path.lexists(worktree_path / _WORKTREE_GIT_LINK)
+        ):
+            shutil.rmtree(worktree_path)
+        if not pending:
             await self._run(
                 repo_dir,
                 "worktree",

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import shutil
-from contextlib import suppress
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,7 +15,7 @@ from shikiru.workspace.caches import CACHE_COW_UNSUPPORTED_WARNING, CacheCloner,
 from shikiru.workspace.git import Git
 from shikiru.workspace.roots import TaskRootBuilder, branch_name
 from tests.support.git_repo import CACHE_COPY_TIMEOUT, GIT_COMMAND_TIMEOUT, commit_all, init_repo
-from tests.support.waiting import MEDIUM_WAIT_SECONDS, wait_until
+from tests.support.waiting import MEDIUM_WAIT_SECONDS
 from tests.support.workspace import task_root_builder
 
 if TYPE_CHECKING:
@@ -297,17 +295,9 @@ async def test_cleanup_keeps_a_root_with_work_when_its_worktree_metadata_is_miss
     assert (root / "draft.md").read_text() == "unsaved\n"
 
 
-_TREE_DIRECTORIES = 400
-_FILES_PER_DIRECTORY = 50
-_WAIT_SECONDS = 20.0
-
-
-def _entry_count(directory: Path) -> int:
-    return sum(1 for _ in directory.iterdir())
-
-
+@pytest.mark.parametrize("missing_link", [False, True], ids=["link present", "link missing"])
 async def test_cleanup_finishes_a_worktree_removal_that_was_interrupted_midway(
-    tmp_path: Path,
+    tmp_path: Path, *, missing_link: bool
 ) -> None:
     runner = SubprocessRunner()
     project_root = tmp_path / "project"
@@ -315,20 +305,19 @@ async def test_cleanup_finishes_a_worktree_removal_that_was_interrupted_midway(
     builder = _builder(project_root)
     state = await builder.build(_TASK_ID, _TASK_TITLE)
     root = task_root(project_root, _TASK_ID)
-    for directory in range(_TREE_DIRECTORIES):
-        (root / f"d{directory}").mkdir()
-        for file in range(_FILES_PER_DIRECTORY):
-            (root / f"d{directory}" / f"f{file}").write_text("x")
-    await commit_all(runner, root, "many files")
-    entries = _entry_count(root)
+    (root / "another.txt").write_text("tracked\n")
+    await commit_all(runner, root, "task work")
+    await runner.run(
+        ["git", "worktree", "lock", "--reason", "shikiru: removal in progress", str(root)],
+        timeout=MEDIUM_WAIT_SECONDS,
+        cwd=project_root,
+        check=True,
+    )
+    (root / "README.md").unlink()
+    if missing_link:
+        (root / ".git").unlink()
     git = Git(runner, command_timeout=GIT_COMMAND_TIMEOUT)
-
-    removal = asyncio.create_task(git.worktree_remove(project_root, root))
-    await wait_until(lambda: not root.exists() or _entry_count(root) < entries, _WAIT_SECONDS)
-    removal.cancel()
-    with suppress(asyncio.CancelledError):
-        await removal
-    assert root.exists(), "the removal finished before it could be interrupted"
+    assert await git.worktree_exists(project_root, root)
 
     retained = await builder.cleanup(_TASK_ID, state, integrated=True)
 
@@ -336,3 +325,53 @@ async def test_cleanup_finishes_a_worktree_removal_that_was_interrupted_midway(
     assert not root.exists()
     assert not await git.worktree_exists(project_root, root)
     assert state.branch not in await _local_branches(runner, project_root)
+
+
+@pytest.mark.parametrize("parent_on_task_branch", [False, True])
+async def test_cleanup_keeps_unmarked_worktree_with_missing_git_link(
+    tmp_path: Path, *, parent_on_task_branch: bool
+) -> None:
+    project_root = tmp_path / "project"
+    await _init_repo_with_commit(project_root)
+    builder = _builder(project_root)
+    state = await builder.build(_TASK_ID, _TASK_TITLE)
+    root = task_root(project_root, _TASK_ID)
+    (root / "draft.md").write_text("unsaved\n")
+    (root / ".git").unlink()
+    if parent_on_task_branch:
+        await SubprocessRunner().run(
+            ["git", "switch", "--ignore-other-worktrees", state.branch],
+            cwd=project_root,
+            timeout=MEDIUM_WAIT_SECONDS,
+            check=True,
+        )
+
+    retained = await builder.cleanup(_TASK_ID, state, integrated=True)
+
+    assert retained == root
+    assert (root / "draft.md").read_text() == "unsaved\n"
+    git = Git(SubprocessRunner(), command_timeout=GIT_COMMAND_TIMEOUT)
+    assert await git.worktree_exists(project_root, root)
+    assert state.branch in await _local_branches(SubprocessRunner(), project_root)
+
+
+async def test_cleanup_keeps_marked_worktree_when_work_must_be_retained(tmp_path: Path) -> None:
+    runner = SubprocessRunner()
+    project_root = tmp_path / "project"
+    await _init_repo_with_commit(project_root)
+    builder = _builder(project_root)
+    state = await builder.build(_TASK_ID, _TASK_TITLE)
+    root = task_root(project_root, _TASK_ID)
+    await runner.run(
+        ["git", "worktree", "lock", "--reason", "shikiru: removal in progress", str(root)],
+        timeout=MEDIUM_WAIT_SECONDS,
+        cwd=project_root,
+        check=True,
+    )
+    (root / ".git").unlink()
+
+    retained = await builder.cleanup(_TASK_ID, state, keep_work=True)
+
+    assert retained == root
+    assert (root / "README.md").exists()
+    assert state.branch in await _local_branches(runner, project_root)

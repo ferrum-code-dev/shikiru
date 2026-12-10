@@ -12,14 +12,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def test_repair_rounds_survive_reopen_and_deduplicate_heads(tmp_path: Path) -> None:
+def test_repair_rounds_survive_reopen_and_preserve_revisited_heads(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
     connection = database.connect()
     store = CheckRepairStore(connection)
     failure = CheckFailure(name="tests", result="FAILURE", kind="CheckRun", details_url=None)
     first = store.start("T-1", "pr/1", "head-1", [failure])
-    duplicate = store.start("T-1", "pr/1", "head-1", [failure])
-    assert duplicate.id == first.id
     assert store.advance(
         first.id, CheckRepairStage.ANALYSIS, CheckRepairStage.PUBLICATION, verified_sha="fixed"
     )
@@ -36,7 +34,7 @@ def test_repair_rounds_survive_reopen_and_deduplicate_heads(tmp_path: Path) -> N
     assert store.advance(
         first.id, CheckRepairStage.PUBLICATION, CheckRepairStage.PUBLISHED, published_sha="fixed"
     )
-    second = store.start("T-1", "pr/1", "fixed", [failure])
+    second = store.start("T-1", "pr/1", "head-1", [failure])
     assert second.id != first.id
     assert store.rounds("T-1", "pr/1")[0].published_sha == "fixed"
     connection.close()
