@@ -274,8 +274,9 @@ current PR status. When the head moved or a rerun changed the failing runs, the 
 without a repair and records the current head as observed. Normal check intake can then accept a
 moved failing head even when an earlier repair was published, and starts a round on current
 evidence; the Leader never analyses the stale snapshot. When the current checks are pending the
-round waits. When they pass the round ends without a repair and records the head it passed on;
-later intake accepts that head as the one the pull request is on, so a later failure is repaired.
+round waits in pull request polling without a slot or an auto-merge request; once they settle, the
+polling flow queues the round to resume. When they pass the round ends without a repair and records
+the head it passed on; later intake accepts that head, so a later failure is repaired.
 When evidence is unavailable the round blocks with the current head and runs. A round that ends
 without a repair is not an attempt and does not count toward the limit. A later failure starts a new round even on a previously repaired head, preserving earlier evidence
 and publication history; a head that moved after the engine published is stopped as normal intake

@@ -59,14 +59,18 @@ class FeedbackIntake:
         self._project_root = project_root
         self._scope: PullRequestFeedbackScope = scope
 
-    async def arrived(self, task_id: str, url: str) -> bool | None:
+    async def arrived(self, task_id: str, url: str, status: PullRequestStatus) -> bool | None:
         """Return whether `task_id`'s pull request at `url` has feedback awaiting a round.
 
-        A round that is already unfinished counts. Otherwise the reviews and the discussion
-        comments under the configured scope, which no earlier round covered, are frozen into a
-        new one. Return `None` when feedback could not be read.
+        An unfinished check analysis waits while its checks are pending. Other unfinished rounds
+        count. Otherwise reviews and discussion comments under the configured scope, which no
+        earlier round covered, are frozen into a new one. Return `None` while checks are pending
+        or feedback could not be read.
         """
-        if self._store.active(task_id) is not None:
+        active = self._store.active(task_id)
+        if active is not None:
+            if active.snapshot.failures and active.stage is FeedbackStage.ANALYSIS:
+                return None if status.checks_pending else True
             return True
         try:
             feedback = await self._github.pull_request_feedback(self._project_root, url)

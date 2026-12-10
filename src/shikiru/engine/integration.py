@@ -320,7 +320,7 @@ class IntegrationStrategy(Protocol):
 class FeedbackIntake(Protocol):
     """Where a waiting pull request learns whether review feedback awaits a round."""
 
-    async def arrived(self, task_id: str, url: str) -> bool | None:
+    async def arrived(self, task_id: str, url: str, status: PullRequestStatus) -> bool | None:
         """Return whether `task_id`'s pull request at `url` has feedback awaiting a round."""
         ...
 
@@ -757,10 +757,12 @@ class PullRequest:
             status = await self._status(task_id, opened.url, held)
             if status.state is not PullRequestState.OPEN:
                 break
-            await self._check_wait(
+            ready = await self._check_wait(
                 task_id, opened.url, status, held=held, expired=self._clock.now() >= deadline
             )
-            requested_status = await self._request_auto_merge(task_id, opened, status)
+            requested_status = (
+                await self._request_auto_merge(task_id, opened, status) if ready else None
+            )
             if requested_status is not None and requested_status.state is not PullRequestState.OPEN:
                 status = requested_status
                 break
@@ -817,10 +819,12 @@ class PullRequest:
                 break
         return await self._landed_pull_request(opened, merge_commit, base_sha)
 
-    async def _end_wait_for_feedback(self, task_id: str, url: str) -> bool:
+    async def _end_wait_for_feedback(
+        self, task_id: str, url: str, status: PullRequestStatus
+    ) -> bool:
         if self._feedback is None:
             return True
-        arrived = await self._feedback.arrived(task_id, url)
+        arrived = await self._feedback.arrived(task_id, url, status)
         if arrived:
             self._tasks.set_wait_reason(task_id, None)
             await self._withdraw_auto_merge(task_id, url)
@@ -835,7 +839,7 @@ class PullRequest:
         *,
         held: Callable[[], bool],
         expired: bool,
-    ) -> None:
+    ) -> bool:
         if status.conflicting:
             self._tasks.set_wait_reason(task_id, None)
             raise PullRequestConflicting(url)
@@ -846,7 +850,7 @@ class PullRequest:
                 message = f"{task_id} expired without a stall description"
                 raise InvariantError(message)
             raise PullRequestStalled(url, stalled)
-        available = await self._end_wait_for_feedback(task_id, url)
+        available = await self._end_wait_for_feedback(task_id, url, status)
         if self._feedback is None:
             stalled = describe_pr_stall(status, expired=False)
             if stalled is not None:
@@ -859,7 +863,7 @@ class PullRequest:
                     and self._feedback.checks_ready(task_id, url, status)
                     and await self._wait_for_runnerless(task_id, url, status, held)
                 ):
-                    return
+                    return available
                 pending = self._feedback.checks_arrived(
                     task_id, url, status, self._settings.pr_check_max_attempts
                 )
@@ -870,6 +874,7 @@ class PullRequest:
                 self._tasks.set_wait_reason(task_id, None)
                 await self._withdraw_auto_merge(task_id, url)
                 raise FeedbackPending
+        return available
 
     async def _wait_for_runnerless(
         self, task_id: str, url: str, status: PullRequestStatus, held: Callable[[], bool]

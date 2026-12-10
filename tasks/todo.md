@@ -446,3 +446,4 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 - [x] Preserve each repair record when failures recur on a previously repaired head.
 - [x] Accept a moved failing head observed by a blocked retry after an earlier published repair, so new analysis and escalation use current run links.
 - [x] Analyse current run links when a blocked retry returns to a previously repaired head, preserving history and the attempt limit.
+- [x] Resume pending check repairs when polling observes settled checks, keeping auto-merge withdrawn while a round is active.
