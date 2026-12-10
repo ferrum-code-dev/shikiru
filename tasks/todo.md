@@ -437,3 +437,11 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 - [x] Default the new Actions write permission off and document its required GitHub permissions.
 - [x] Exercise rerun success, newer runs, repeated cancellations, real failures and restart with fake GitHub.
 - [ ] Obtain Operator confirmation of the optional Actions write permission before shipping.
+
+### Stale check-repair evidence (T-209)
+
+- [x] End a blocked check-repair round whose head moves or whose rerun changes runs, so normal intake starts one on the current evidence; wait when pending and finish without repair when passing.
+- [x] Start a new repair round for a later failure after a passing retry, on the same head or a moved head.
+- [x] Accept the passing head of a round that ended without repair, so a later failure on it is repaired.
+- [x] Restart a head's existing repair record instead of rewriting another head's row in place.
+- [x] Accept a moved failing head observed by a blocked retry after an earlier published repair, so new analysis and escalation use current run links.
