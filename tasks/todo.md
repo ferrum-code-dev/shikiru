@@ -448,3 +448,14 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 - [x] Analyse current run links when a blocked retry returns to a previously repaired head, preserving history and the attempt limit.
 - [x] Resume pending check repairs when polling observes settled checks, keeping auto-merge withdrawn while a round is active.
 - [x] Recover a marked interrupted worktree removal with a missing `.git` link and preserve unmarked or retained work.
+
+### Muse multi-run usage and cost (T-210)
+
+- [x] Sum `run.usage` across all runs of one `muse exec` process keyed by `command_id`, and price all session-log completions since the start mark only when their count matches the summed stream call count, leaving cost unknown on mismatch rather than pricing a truncated subset.
+  - Acceptance: integration tests emit two runs in one process, asserting summed tokens and a priced cost; the mismatch case asserts unknown cost. `docs/design.md` states the summing and strict-matching rule.
+- [x] Require an exact known count match before pricing, including zero completions and unknown stream counts, and document the process-wide cumulative usage and `PriceUsage` contracts.
+  - Acceptance: contract suite asserts final reported usage minus starting usage through `expected_usage_delta`, the fake agent and Muse each exercise a multi-run stream, and the plugin-writing guidance links from `README.md`.
+- [x] Account for mixed per-run cache-write reporting so a model that one run reports and another omits keeps every write once, using the session log's writes for that model.
+  - Acceptance: a unit parser test feeds two runs of one model in one process, one reporting 7 cache writes and one omitting the field, with session completions of 7 and 5 writes; it asserts 12 writes, the summed input and a priced cost.
+- [x] Reconcile session-log cache writes only when the completion count matches the summed stream calls; otherwise keep only the stream-reported writes, so extra, missing or unattributed completions never corrupt earlier runs' usage.
+  - Acceptance: a parser test table covers an extra completion after the stream (no negative input, no writes attributed), a missing completion for a stream call, and a final run with completions but no `run.usage`, each asserting its usage and unknown cost.

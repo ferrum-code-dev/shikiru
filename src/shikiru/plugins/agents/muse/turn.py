@@ -120,6 +120,7 @@ _IDEMPOTENCY_KEY_KEY = "idempotency_key"
 _CALL_ID_KEY = "call_id"
 _DETAIL_KEYS = ("command", "description")
 _MODELS_KEY = "models"
+_COMMAND_ID_KEY = "command_id"
 _INPUT_TOKENS_KEY = "input_tokens"
 _OUTPUT_TOKENS_KEY = "output_tokens"
 _CACHED_TOKENS_KEY = "cached_tokens"
@@ -166,8 +167,8 @@ class _TurnTotals(NamedTuple):
     input_tokens: int
     output_tokens: int
     cached_tokens: int
-    reported_cache_write_tokens: int
-    unreported_cache_write_models: frozenset[str]
+    reported_cache_writes: Mapping[str | None, int]
+    omitted_cache_write_models: frozenset[str]
 
 
 class _FailedRun(NamedTuple):
@@ -223,7 +224,7 @@ class MuseTurnParser:
     ) -> None:
         self._pricer = pricer
         self._prices = prices or {}
-        self._model_entries: list[object] = []
+        self._run_models: dict[str, list[object]] = {}
         self._clock = clock
         self._reset_time = reset_time
         self._watch = watch
@@ -402,13 +403,19 @@ class MuseTurnParser:
         return matches[0] if len(matches) == 1 else None
 
     def _usage(self, payload: Mapping[str, Any]) -> list[AgentSignal]:
-        self._model_entries = _models(payload.get(_MODELS_KEY))
-        self._totals = _turn_totals(self._model_entries)
+        entries = _models(payload.get(_MODELS_KEY))
+        command_id = _optional_text(payload, _COMMAND_ID_KEY)
+        key = command_id if command_id is not None else f"{_COMMAND_ID_KEY}:{len(self._run_models)}"
+        self._run_models[key] = entries
+        self._totals = _turn_totals(self._combined_entries())
         windows = _allowance_windows(payload.get(_ALLOWANCE_KEY))
         if not windows:
             return []
         self._windows = windows
         return [QuotaReported(windows)]
+
+    def _combined_entries(self) -> list[object]:
+        return [entry for entries in self._run_models.values() for entry in entries]
 
     def _reports(self) -> list[AgentSignal]:
         if self._watch.mark is None:
@@ -485,8 +492,10 @@ class MuseTurnParser:
 
     def _cumulative_usage(self, totals: _TurnTotals, progress: SessionLogProgress) -> Usage:
         base = self._initial_usage
-        progress = _matched_progress(progress, _stream_call_count(self._model_entries))
-        cache_write_tokens = _cache_write_tokens(totals, progress)
+        entries = self._combined_entries()
+        call_count = _stream_call_count(entries)
+        reconciled = call_count is not None and len(progress.completions) == call_count
+        cache_write_tokens = _cache_write_tokens(totals, progress, reconciled=reconciled)
         usage = Usage(
             input_tokens=base.input_tokens
             + totals.input_tokens
@@ -517,26 +526,9 @@ class MuseTurnParser:
             )
             for completion in progress.completions
         ]
-        if not calls and len(self._model_entries) == 1:
-            entry = _mapping(self._model_entries[0])
-            name = _optional_text(entry, MODEL_KEY)
-            if name is not None and entry.get(CALLS_KEY) == 1:
-                calls = [
-                    (
-                        name,
-                        TokenCounts(
-                            totals.input_tokens - totals.cached_tokens - cache_write_tokens,
-                            totals.output_tokens,
-                            totals.cached_tokens,
-                            cache_write_tokens,
-                        ),
-                    )
-                ]
-        return (
-            usage
-            if self._pricer is None
-            else self._pricer(base, usage, self._prices, "meta", calls)
-        )
+        if self._pricer is None or not reconciled:
+            return usage
+        return self._pricer(base, usage, self._prices, "meta", calls)
 
 
 class MuseTurnSequence(TurnProcessSequence):
@@ -775,8 +767,8 @@ def _from_milliseconds(value: int) -> datetime:
 
 
 def _turn_totals(models: Sequence[object]) -> _TurnTotals:
-    input_tokens = output_tokens = cached_tokens = reported_cache_writes = 0
-    reported_models: set[str] = set()
+    input_tokens = output_tokens = cached_tokens = 0
+    reported_cache_writes: dict[str | None, int] = {}
     omitted_models: set[str] = set()
     for model in models:
         entry = _mapping(model)
@@ -785,9 +777,9 @@ def _turn_totals(models: Sequence[object]) -> _TurnTotals:
         cached_tokens += _count(entry, _CACHED_TOKENS_KEY)
         name = _optional_text(entry, MODEL_KEY)
         if CACHE_WRITE_TOKENS_KEY in entry:
-            reported_cache_writes += _count(entry, CACHE_WRITE_TOKENS_KEY)
-            if name is not None:
-                reported_models.add(name)
+            reported_cache_writes[name] = reported_cache_writes.get(name, 0) + _count(
+                entry, CACHE_WRITE_TOKENS_KEY
+            )
         elif name is not None:
             omitted_models.add(name)
     return _TurnTotals(
@@ -795,7 +787,7 @@ def _turn_totals(models: Sequence[object]) -> _TurnTotals:
         output_tokens,
         cached_tokens,
         reported_cache_writes,
-        frozenset(omitted_models - reported_models),
+        frozenset(omitted_models),
     )
 
 
@@ -809,27 +801,19 @@ def _stream_call_count(models: Sequence[object]) -> int | None:
     return total
 
 
-def _matched_progress(progress: SessionLogProgress, call_count: int | None) -> SessionLogProgress:
-    if call_count is None or len(progress.completions) <= call_count:
-        return progress
-    completions = progress.completions[:call_count]
-    writes: dict[str, int] = {}
-    for completion in completions:
-        writes[completion.model] = writes.get(completion.model, 0) + completion.cache_write_tokens
-    return SessionLogProgress(
-        compactions=progress.compactions,
-        latest_prompt_tokens=progress.latest_prompt_tokens,
-        cache_write_by_model=writes,
-        completions=completions,
+def _cache_write_tokens(
+    totals: _TurnTotals, progress: SessionLogProgress, *, reconciled: bool
+) -> int:
+    fully_reported = sum(
+        reported
+        for model, reported in totals.reported_cache_writes.items()
+        if model not in totals.omitted_cache_write_models
     )
-
-
-def _cache_write_tokens(totals: _TurnTotals, progress: SessionLogProgress) -> int:
-    logged = sum(
-        progress.cache_write_by_model.get(model, 0)
-        for model in totals.unreported_cache_write_models
+    logged: Mapping[str, int] = progress.cache_write_by_model if reconciled else {}
+    return fully_reported + sum(
+        max(totals.reported_cache_writes.get(model, 0), logged.get(model, 0))
+        for model in totals.omitted_cache_write_models
     )
-    return totals.reported_cache_write_tokens + logged
 
 
 def _allowance_windows(allowance: object) -> tuple[QuotaWindow, ...]:

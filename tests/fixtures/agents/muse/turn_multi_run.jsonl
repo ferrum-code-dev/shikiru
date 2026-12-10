@@ -1,0 +1,4 @@
+{"stream": {"kind": "session", "id": "00000000-0000-7000-9000-000000000002"}, "payload_type": "runtime.command.accepted", "payload": {}}
+{"stream": {"kind": "run", "id": "cmd1"}, "payload_type": "run.usage", "payload": {"command_id": "cmd1", "models": [{"model": "muse-ember-1.0", "input_tokens": 100, "cached_tokens": 0, "output_tokens": 10, "calls": 1}], "allowance": null}}
+{"stream": {"kind": "run", "id": "cmd2"}, "payload_type": "run.usage", "payload": {"command_id": "cmd2", "models": [{"model": "muse-ember-1.0", "input_tokens": 400, "cached_tokens": 0, "output_tokens": 40, "calls": 1}], "allowance": null}}
+{"stream": {"kind": "run", "id": "cmd2"}, "payload_type": "run.terminal.completed", "payload": {"text": "OK"}}

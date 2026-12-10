@@ -110,7 +110,12 @@ class Rung:
 
 @dataclass(frozen=True)
 class Usage:
-    """Cumulative usage with input, cache reads, cache writes and output counted separately."""
+    """Cumulative usage with input, cache reads, cache writes and output counted separately.
+
+    A turn's reported usage is `spec.usage` plus every model call made by the process, across all
+    runs the process executes, including runs started by background tasks after the prompt run. A
+    plugin must never report only the last run.
+    """
 
     input_tokens: int
     output_tokens: int
@@ -130,6 +135,14 @@ class TokenCounts:
     cache_read: int
     cache_write: int
 
+
+"""Price newly reported usage from per-call token counts.
+
+The `calls` sequence must account for exactly the token delta the usage reports (current minus
+previous) or the cost is left unknown. Calls are priced individually at their prompt-length tier,
+and `vendor` is the OpenRouter namespace used to look up the price. Unknown cost is the outcome
+of any mismatch, never a guess.
+"""
 
 type PriceUsage = Callable[
     [Usage, Usage, Mapping[str, Any], str, Sequence[tuple[str, TokenCounts]]], Usage
@@ -297,7 +310,12 @@ class ToolFinished:
 
 @dataclass(frozen=True)
 class UsageReported:
-    """The agent's cumulative usage for this session."""
+    """The agent's cumulative usage for this session.
+
+    Reported usage is `spec.usage` plus every model call made by the process, across all runs the
+    process executes, including runs started by background tasks after the prompt run. Never
+    report only the last run.
+    """
 
     usage: Usage
 
@@ -373,6 +391,10 @@ type AgentSignal = (
 class TurnSpec:
     """Everything an agent needs to run one headless turn.
 
+    `usage` is the session's cumulative usage before this turn. A turn's reported usage is
+    `usage` plus every model call made by the process, across all runs the process executes,
+    including runs started by background tasks after the prompt run; never report only the last
+    run.
     `on_process` receives the id of every process the turn spawns, a context retry included,
     before that process starts running (`SubprocessRunner.spawn(on_started=...)`).
     `billing_mode` is the declaration recorded for the run this turn belongs to.

@@ -98,7 +98,12 @@ def _empty_session_logs() -> Mapping[str, Path]:
 
 @dataclass(frozen=True)
 class RecordedStream:
-    """One committed stdout/stderr capture and its normalized expected signals."""
+    """One committed stdout/stderr capture and its normalized expected signals.
+
+    `expected_usage_delta` is the turn's new tokens as `Usage`; the final reported usage minus
+    the starting usage (the parser's initial usage for a replay, or `spec.usage` for an invocation
+    case) must equal its token fields. Absent means no delta is required.
+    """
 
     name: str
     stdout: Path
@@ -107,6 +112,7 @@ class RecordedStream:
     expected_signals: Sequence[AgentSignal]
     session_id: str | None
     session_logs: Mapping[str, Path] = field(default_factory=_empty_session_logs)
+    expected_usage_delta: Usage | None = None
 
 
 @dataclass(frozen=True)
@@ -241,6 +247,8 @@ class AgentContractSuite:
             signals = _replay(self.parser_for(sample), sample)
             _expect(signals == list(sample.expected_signals), sample.name)
             assert_agent_obligations(signals, sample.session_id)
+            if sample.expected_usage_delta is not None:
+                _assert_usage_delta(signals, None, sample.expected_usage_delta)
 
     def test_offline_maps_errors_and_preserves_unknown_failures(self) -> None:
         samples = self.error_streams()
@@ -326,6 +334,12 @@ class AgentContractSuite:
                 ]
                 _expect(final_terminals == expected_terminals, case.name)
                 assert_agent_obligations(case.expected_final_signals, case.spec.session_id)
+            if case.outcome_streams:
+                last_sample = case.outcome_streams[-1]
+                if last_sample.expected_usage_delta is not None and outcomes:
+                    _assert_usage_delta(
+                        outcomes[-1].signals, case.spec.usage, last_sample.expected_usage_delta
+                    )
             if case.interactive_session_id is not None:
                 _expect(case.expected_interactive_command is not None, case.name)
                 restarted = self.agent_factory()(context)
@@ -590,6 +604,34 @@ def _validate_usage_sequences(signals: Sequence[AgentSignal]) -> None:
                 )
             last_usage = signal.usage
             compacted_since_usage = False
+
+
+def _assert_usage_delta(
+    signals: Sequence[AgentSignal], base: Usage | None, expected: Usage
+) -> None:
+    reports = [signal for signal in signals if isinstance(signal, UsageReported)]
+    _expect(bool(reports), "expected usage delta but turn reported no usage")
+    last = reports[-1].usage
+    base_input = base.input_tokens if base is not None else 0
+    base_output = base.output_tokens if base is not None else 0
+    base_read = base.cache_read_tokens if base is not None else 0
+    base_write = base.cache_write_tokens if base is not None else 0
+    _expect(
+        last.input_tokens - base_input == expected.input_tokens,
+        "final reported input tokens minus starting usage do not match the expected delta",
+    )
+    _expect(
+        last.output_tokens - base_output == expected.output_tokens,
+        "final reported output tokens minus starting usage do not match the expected delta",
+    )
+    _expect(
+        last.cache_read_tokens - base_read == expected.cache_read_tokens,
+        "final reported cache-read tokens minus starting usage do not match the expected delta",
+    )
+    _expect(
+        last.cache_write_tokens - base_write == expected.cache_write_tokens,
+        "final reported cache-write tokens minus starting usage do not match the expected delta",
+    )
 
 
 def _expect(condition: bool, message: str) -> None:

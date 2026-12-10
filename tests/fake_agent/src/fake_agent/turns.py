@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 
 FAKE_SESSION_ID_ENV_VAR = "SHIKIRU_FAKE_SESSION_ID"
 FAKE_COMPACT_AT_PCT_ENV_VAR = "SHIKIRU_FAKE_COMPACT_AT_PCT"
+FAKE_MULTI_RUN_ENV_VAR = "SHIKIRU_FAKE_MULTI_RUN"
 FAKE_PROCESS_CAPTURE_FILENAME = ".fake-processes.jsonl"
 FAKE_PROCESS_CAPTURE_MARKER = ".fake-process-capture"
 CONTRACT_REPORT_INPUT_FILENAME = "contract-report-input.json"
@@ -80,12 +81,22 @@ _COMPACTION_FAILED_MESSAGE = "fake compaction did not compact"
 
 @dataclass
 class FakeTurnParser:
-    """Parse the fake CLI's JSONL signal stream; `compact` marks a compaction process."""
+    """Parse the fake CLI's JSONL signal stream; `compact` marks a compaction process.
+
+    With `multi_run`, each `usage_reported` entry is one run's delta and the parser sums every
+    run's tokens on top of the starting usage, so the final reported usage covers all runs.
+    """
 
     compact: bool = False
     context_exceeded: bool = False
     threshold_reached: bool = False
     compacted: bool = False
+    multi_run: bool = False
+    initial_usage: Usage | None = None
+    accumulated_input: int = 0
+    accumulated_output: int = 0
+    accumulated_read: int = 0
+    accumulated_write: int = 0
 
     def feed(self, line: str) -> list[AgentSignal]:
         entry = json.loads(line)
@@ -96,6 +107,10 @@ class FakeTurnParser:
         if event == THRESHOLD_REACHED_EVENT:
             self.threshold_reached = True
             return []
+        if event == "usage_reported" and self.multi_run:
+            signal = self._multi_run_usage(entry)
+            self.compacted |= isinstance(signal, Compacted)
+            return [signal]
         builder = _SIGNAL_BUILDERS.get(event)
         if builder is None:
             message = f"unrecognized fake stream event {event!r}"
@@ -103,6 +118,28 @@ class FakeTurnParser:
         signal = builder(entry)
         self.compacted |= isinstance(signal, Compacted)
         return [signal]
+
+    def _multi_run_usage(self, entry: Mapping[str, Any]) -> AgentSignal:
+        delta = Usage(**entry["usage"])
+        self.accumulated_input += delta.input_tokens
+        self.accumulated_output += delta.output_tokens
+        self.accumulated_read += delta.cache_read_tokens
+        self.accumulated_write += delta.cache_write_tokens
+        base_input = self.initial_usage.input_tokens if self.initial_usage is not None else 0
+        base_output = self.initial_usage.output_tokens if self.initial_usage is not None else 0
+        base_read = self.initial_usage.cache_read_tokens if self.initial_usage is not None else 0
+        base_write = self.initial_usage.cache_write_tokens if self.initial_usage is not None else 0
+        return UsageReported(
+            Usage(
+                input_tokens=base_input + self.accumulated_input,
+                output_tokens=base_output + self.accumulated_output,
+                cache_read_tokens=base_read + self.accumulated_read,
+                cache_write_tokens=base_write + self.accumulated_write,
+                cost_usd=None,
+                cost_basis=delta.cost_basis,
+                context_used_pct=delta.context_used_pct,
+            )
+        )
 
     def finish(
         self, exit_code: int, stderr: str, *, interrupted: bool = False
@@ -243,7 +280,10 @@ class FakeTurnSequence(TurnProcessSequence):
         if spec.rung.effort is not None:
             argv.extend((_EFFORT_ARGUMENT, spec.rung.effort))
         environment = {**self._base_env, FAKE_COMPACT_AT_PCT_ENV_VAR: str(self._compact_at_pct)}
-        self._parser = FakeTurnParser()
+        multi_run = self._base_env.get(FAKE_MULTI_RUN_ENV_VAR) not in (None, "", "0", "1")
+        self._parser = FakeTurnParser(
+            multi_run=multi_run, initial_usage=spec.usage if multi_run else None
+        )
         return TurnProcess(argv=tuple(argv), cwd=spec.cwd, env=environment, parser=self._parser)
 
     def _compact_process(self, spec: TurnSpec, *, then: str) -> TurnProcess:

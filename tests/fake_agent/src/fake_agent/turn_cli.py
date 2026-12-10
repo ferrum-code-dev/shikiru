@@ -43,6 +43,7 @@ from fake_agent.turns import (
     CONTINUE_PROMPT,
     CONTRACT_RESUME_RECALL_PROMPT,
     FAKE_COMPACT_AT_PCT_ENV_VAR,
+    FAKE_MULTI_RUN_ENV_VAR,
     FAKE_PROCESS_CAPTURE_FILENAME,
     FAKE_PROCESS_CAPTURE_MARKER,
     FAKE_SESSION_ID_ENV_VAR,
@@ -62,6 +63,8 @@ from shikiru.domain.reports import CURRENT_TURN_LINK_NAME, REPORT_FILENAME
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from fake_agent.scripted import SessionState
 
 
 _EVENT_SESSION_STARTED = "session_started"
@@ -209,6 +212,53 @@ async def _report(context: ScriptContext, step: TurnStep, prompt: str, current_t
         await asyncio.Event().wait()
 
 
+def _advance_tokens(state: SessionState) -> None:
+    state[_INPUT_TOKENS_FIELD] = state[_INPUT_TOKENS_FIELD] + INPUT_TOKENS_PER_TURN
+    state[_OUTPUT_TOKENS_FIELD] = state[_OUTPUT_TOKENS_FIELD] + OUTPUT_TOKENS_PER_TURN
+    state[_CACHE_READ_TOKENS_FIELD] = state[_CACHE_READ_TOKENS_FIELD] + CACHE_READ_TOKENS_PER_TURN
+    state[_CACHE_WRITE_TOKENS_FIELD] = (
+        state[_CACHE_WRITE_TOKENS_FIELD] + CACHE_WRITE_TOKENS_PER_TURN
+    )
+
+
+def _emit_usage(values: Mapping[str, object], context_used_pct: object) -> None:
+    _emit(
+        {
+            "event": _EVENT_USAGE_REPORTED,
+            "usage": {
+                _INPUT_TOKENS_FIELD: values[_INPUT_TOKENS_FIELD],
+                _OUTPUT_TOKENS_FIELD: values[_OUTPUT_TOKENS_FIELD],
+                _CACHE_READ_TOKENS_FIELD: values[_CACHE_READ_TOKENS_FIELD],
+                _CACHE_WRITE_TOKENS_FIELD: values[_CACHE_WRITE_TOKENS_FIELD],
+                _COST_USD_FIELD: None,
+                _COST_BASIS_FIELD: "unknown",
+                _CONTEXT_USED_PCT_FIELD: context_used_pct,
+            },
+        }
+    )
+
+
+def _emit_usage_and_save(state_path: Path, state: SessionState) -> None:
+    multi_run = os.environ.get(FAKE_MULTI_RUN_ENV_VAR) not in (None, "", "0", "1")
+    if multi_run:
+        for _ in range(int(os.environ.get(FAKE_MULTI_RUN_ENV_VAR, "2"))):
+            _advance_tokens(state)
+            _emit_usage(
+                {
+                    _INPUT_TOKENS_FIELD: INPUT_TOKENS_PER_TURN,
+                    _OUTPUT_TOKENS_FIELD: OUTPUT_TOKENS_PER_TURN,
+                    _CACHE_READ_TOKENS_FIELD: CACHE_READ_TOKENS_PER_TURN,
+                    _CACHE_WRITE_TOKENS_FIELD: CACHE_WRITE_TOKENS_PER_TURN,
+                },
+                state["context_used_pct"],
+            )
+        save_session_state(state_path, state)
+    else:
+        _advance_tokens(state)
+        save_session_state(state_path, state)
+        _emit_usage(state, state["context_used_pct"])
+
+
 async def _failed_report_submission(context: ScriptContext, current_turn: Path) -> None:
     draft_path = current_turn / _REPORT_DRAFT_FILENAME
     await asyncio.to_thread(draft_path.write_text, _INVALID_REPORT_JSON)
@@ -280,29 +330,7 @@ async def run_turn(session_id: str, prompt: str, compact_at_pct: float | None) -
             await _failed_report_submission(context, current_turn)
         else:
             await _report(context, step, prompt, current_turn)
-    state[_INPUT_TOKENS_FIELD] = int(state[_INPUT_TOKENS_FIELD]) + INPUT_TOKENS_PER_TURN
-    state[_OUTPUT_TOKENS_FIELD] = int(state[_OUTPUT_TOKENS_FIELD]) + OUTPUT_TOKENS_PER_TURN
-    state[_CACHE_READ_TOKENS_FIELD] = (
-        int(state[_CACHE_READ_TOKENS_FIELD]) + CACHE_READ_TOKENS_PER_TURN
-    )
-    state[_CACHE_WRITE_TOKENS_FIELD] = (
-        int(state[_CACHE_WRITE_TOKENS_FIELD]) + CACHE_WRITE_TOKENS_PER_TURN
-    )
-    save_session_state(context.state_path, state)
-    _emit(
-        {
-            "event": _EVENT_USAGE_REPORTED,
-            "usage": {
-                _INPUT_TOKENS_FIELD: state[_INPUT_TOKENS_FIELD],
-                _OUTPUT_TOKENS_FIELD: state[_OUTPUT_TOKENS_FIELD],
-                _CACHE_READ_TOKENS_FIELD: state[_CACHE_READ_TOKENS_FIELD],
-                _CACHE_WRITE_TOKENS_FIELD: state[_CACHE_WRITE_TOKENS_FIELD],
-                _COST_USD_FIELD: None,
-                _COST_BASIS_FIELD: "unknown",
-                _CONTEXT_USED_PCT_FIELD: state["context_used_pct"],
-            },
-        }
-    )
+    _emit_usage_and_save(context.state_path, state)
     _emit({"event": _EVENT_TURN_ENDED, "last_message": response})
     return 0
 
