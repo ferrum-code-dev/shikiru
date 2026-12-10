@@ -134,6 +134,8 @@ class TaskRootBuilder:
     async def _holds_unintegrated_work(self, root: Path, repo: RepoState) -> bool:
         if await self._git.worktree_removal_pending(self._project_root, root):
             return False
+        if not (root / GIT_LINK_NAME).is_file():
+            return True
         if await self._git.head_branch(root) != repo.branch:
             return True
         return bool(await self._git.status_porcelain(root))

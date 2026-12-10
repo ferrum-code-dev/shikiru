@@ -507,3 +507,6 @@ the current head and runs. Pending rounds release their slot and resume from nor
 checks settle, with auto-merge withdrawn throughout. A round that ends without repair is not an
 attempt. A later failure on a previously repaired head starts a new record, retaining the earlier
 repair and its published tip.
+
+CI repair: finish a marked interrupted worktree removal when its `.git` link has already gone,
+while retaining unmarked roots and work that the caller requires keeping.
