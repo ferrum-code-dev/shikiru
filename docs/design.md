@@ -577,6 +577,16 @@ finished run files/events and completed commands while protecting unresolved wor
 worktrees and unsettled cancelled PRs. Export before expiry when long-term evidence is needed.
 Deleting `.shikiru/` destroys its local state; initialization cannot reconstruct deleted history.
 
+### Writing an agent plugin
+
+Reported usage is `spec.usage` plus every model call made by the process, across all runs the
+process executes, including runs started by background tasks after the prompt run; a plugin must
+never report only the last run. Price new calls only when the supplied `calls` account for exactly
+the newly reported tokens, at their prompt-length tier under the OpenRouter vendor namespace, and
+leave cost unknown on any mismatch rather than guessing. The contract suite's `RecordedStream`
+`expected_usage_delta` checks the final reported usage minus the starting usage, so a last-run-only
+parser fails.
+
 ## Releases and deployment
 
 **Versions.** The version is the git tag `v<major>.<minor>.<patch>` (SemVer; the build backend reads the tag, no file holds the version). The release workflow builds before the tag exists, so it hands the version to the build backend instead. Below 1.0 any minor version may change behavior, the config or the database schema; the release notes say so when it does.

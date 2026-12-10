@@ -518,4 +518,9 @@ One `muse exec` process can emit several runs (the prompt run plus background-te
 unknown. Muse now sums `run.usage` across all runs of one process keyed by `command_id`, prices
 session-log completions since the start mark only when their count matches the summed stream call
 count, and otherwise leaves cost unknown rather than pricing a truncated subset. A last run without
-`run.usage` still keeps the earlier runs.
+`run.usage` still keeps the earlier runs. Pricing requires an exact known count match, including
+zero completions and unknown stream counts. The agent contracts state that reported usage is
+`spec.usage` plus every model call across all runs and that `PriceUsage` leaves cost unknown on any
+mismatch; the contract suite checks the final reported usage minus the starting usage through
+`RecordedStream.expected_usage_delta`, and the fake agent plus Muse each exercise a multi-run
+stream.

@@ -90,6 +90,15 @@ _RETRY_USAGE = Usage(
     cost_basis="unknown",
     context_used_pct=30.0,
 )
+_MULTI_RUN_USAGE = Usage(
+    input_tokens=240,
+    output_tokens=120,
+    cache_read_tokens=40,
+    cache_write_tokens=20,
+    cost_usd=None,
+    cost_basis="unknown",
+    context_used_pct=90.0,
+)
 _CLI_PREFIX = (sys.executable, "-m", "fake_agent.turn_cli")
 _TURN_ARGUMENTS = ("turn", "--session-id")
 _COMPACT_ARGUMENTS = ("compact", "--session-id")
@@ -165,6 +174,18 @@ class TestFakeAgentContract(AgentContractSuite):
         assert isinstance(signals[-1], TurnFailed)
         assert "SHIKIRU_TASK" in signals[-1].message
 
+    async def test_live_multi_run_reports_summed_usage(self, tmp_path: Path) -> None:
+        spec = self.build_spec(tmp_path, resume_session_id=None)
+        environment = {**spec.env, "SHIKIRU_FAKE_MULTI_RUN": "2"}
+        signals = await self._run_turn(replace(spec, env=environment))
+        reports = [signal for signal in signals if isinstance(signal, UsageReported)]
+        assert reports
+        last = reports[-1].usage
+        assert last.input_tokens == 240
+        assert last.output_tokens == 120
+        assert last.cache_read_tokens == 40
+        assert last.cache_write_tokens == 20
+
     def agent_factory(self) -> AgentFactory:
         return create
 
@@ -205,8 +226,7 @@ class TestFakeAgentContract(AgentContractSuite):
         )
 
     def parser_for(self, sample: RecordedStream) -> TurnParser:
-        del sample
-        return FakeTurnParser()
+        return FakeTurnParser(multi_run="multi_run" in sample.name)
 
     def recorded_streams(self) -> Sequence[RecordedStream]:
         full_session = "session-full"
@@ -264,6 +284,21 @@ class TestFakeAgentContract(AgentContractSuite):
                     TurnEnded("retry completed"),
                 ],
                 session_id=_RESUMED_SESSION_ID,
+            ),
+            RecordedStream(
+                name="turn_multi_run.jsonl",
+                stdout=_FIXTURE_DIR / "turn_multi_run.jsonl",
+                stderr=_FIXTURE_DIR / "turn_multi_run.stderr.log",
+                exit_code=0,
+                expected_signals=[
+                    SessionStarted("session-multi-run"),
+                    Message("multi run work"),
+                    UsageReported(_TOKEN_USAGE),
+                    UsageReported(_MULTI_RUN_USAGE),
+                    TurnEnded("multi run work"),
+                ],
+                session_id="session-multi-run",
+                expected_usage_delta=_MULTI_RUN_USAGE,
             ),
         ]
 

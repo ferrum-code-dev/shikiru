@@ -525,28 +525,9 @@ class MuseTurnParser:
             )
             for completion in progress.completions
         ]
-        if not calls and len(entries) == 1:
-            entry = _mapping(entries[0])
-            name = _optional_text(entry, MODEL_KEY)
-            if name is not None and entry.get(CALLS_KEY) == 1:
-                calls = [
-                    (
-                        name,
-                        TokenCounts(
-                            totals.input_tokens - totals.cached_tokens - cache_write_tokens,
-                            totals.output_tokens,
-                            totals.cached_tokens,
-                            cache_write_tokens,
-                        ),
-                    )
-                ]
         if self._pricer is None:
             return usage
-        if (
-            progress.completions
-            and call_count is not None
-            and len(progress.completions) != call_count
-        ):
+        if call_count is None or len(progress.completions) != call_count:
             return usage
         return self._pricer(base, usage, self._prices, "meta", calls)
 

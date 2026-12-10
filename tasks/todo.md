@@ -453,3 +453,5 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 
 - [x] Sum `run.usage` across all runs of one `muse exec` process keyed by `command_id`, and price all session-log completions since the start mark only when their count matches the summed stream call count, leaving cost unknown on mismatch rather than pricing a truncated subset.
   - Acceptance: integration tests emit two runs in one process, asserting summed tokens and a priced cost; the mismatch case asserts unknown cost. `docs/design.md` states the summing and strict-matching rule.
+- [x] Require an exact known count match before pricing, including zero completions and unknown stream counts, and document the process-wide cumulative usage and `PriceUsage` contracts.
+  - Acceptance: contract suite asserts final reported usage minus starting usage through `expected_usage_delta`, the fake agent and Muse each exercise a multi-run stream, and the plugin-writing guidance links from `README.md`.

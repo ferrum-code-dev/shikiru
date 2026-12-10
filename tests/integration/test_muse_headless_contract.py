@@ -226,6 +226,7 @@ def _stream(
     exit_code: int = _EXIT_OK,
     session_home: Path | None = None,
     label: str | None = None,
+    expected_usage_delta: Usage | None = None,
 ) -> RecordedStream:
     return RecordedStream(
         name=label or stem,
@@ -235,6 +236,7 @@ def _stream(
         expected_signals=list(expected),
         session_id=session_id,
         session_logs={} if session_home is None else {_HOME_KEY: session_home},
+        expected_usage_delta=expected_usage_delta,
     )
 
 
@@ -358,6 +360,17 @@ class TestMuseHeadlessContract(AgentContractSuite):
                     _usage(27_472, 48, 0),
                     TurnEnded(_HEADLESS_TEXT),
                 ],
+            ),
+            _stream(
+                "turn_multi_run",
+                session_id=_SESSION_FIRST,
+                expected=[
+                    SessionStarted(_SESSION_FIRST),
+                    EvidenceRecovered(),
+                    _usage(500, 50, 0),
+                    TurnEnded(_OK),
+                ],
+                expected_usage_delta=Usage(500, 50, 0, 0, None, COST_BASIS_UNKNOWN, None),
             ),
         ]
 

@@ -145,6 +145,9 @@ async def test_muse_turn_uses_saved_prices_and_runtime_model(
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    log_path = _session_log_path(tmp_path / "data")
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text(_model_line(32358, 18) + "\n", encoding="utf-8")
     root = tmp_path / "project"
     run_dir = root / ".shikiru/runs/T-1"
     turn_dir = run_dir / "turns/01"

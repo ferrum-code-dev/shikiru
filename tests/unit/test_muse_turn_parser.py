@@ -1052,6 +1052,29 @@ def test_invalid_allowance_percentage_fails_turn_as_malformed(used_percent: Any)
 
 def test_prices_runtime_model_from_recorded_usage(tmp_path: Path) -> None:
     clock = FakeClock(_NOW)
+    session_id = _FIRST_SESSION_ID
+    log_path = tmp_path / "sessions" / "2026" / "11" / "12" / session_id / "session.jsonl"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text(
+        json.dumps(
+            {
+                "payload_type": "runtime.session",
+                "payload": {
+                    "event": {
+                        "kind": "model_completed",
+                        "model": "muse-ember-1.0",
+                        "usage": {
+                            "input_tokens": 32358,
+                            "cached_tokens": 0,
+                            "output_tokens": 18,
+                        },
+                    }
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     watch = SessionWatch(tmp_path, None, ContextWindow(None), NO_SESSION_LOG_MARK)
     parser = MuseTurnParser(
         clock,
@@ -1074,3 +1097,81 @@ def test_prices_runtime_model_from_recorded_usage(tmp_path: Path) -> None:
     usages = [signal.usage for signal in parser.finish(0, "") if isinstance(signal, UsageReported)]
     assert usages[0].cost_usd == 32358 + 18 * 2
     assert usages[0].cost_basis == "api_equivalent"
+
+
+@pytest.mark.parametrize(
+    ("models", "session_lines"),
+    [
+        (
+            [
+                {
+                    "model": "muse-ember-1.0",
+                    "input_tokens": 100,
+                    "cached_tokens": 0,
+                    "output_tokens": 10,
+                    "calls": 1,
+                }
+            ],
+            [],
+        ),
+        (
+            [
+                {
+                    "model": "muse-ember-1.0",
+                    "input_tokens": 100,
+                    "cached_tokens": 0,
+                    "output_tokens": 10,
+                }
+            ],
+            [
+                {
+                    "kind": "model_completed",
+                    "model": "muse-ember-1.0",
+                    "usage": {
+                        "input_tokens": 100,
+                        "cached_tokens": 0,
+                        "output_tokens": 10,
+                    },
+                }
+            ],
+        ),
+    ],
+    ids=("zero-completions-vs-one-call", "unknown-stream-call-count"),
+)
+def test_prices_leaves_cost_unknown_without_exact_count_match(
+    tmp_path: Path, models: list[dict[str, object]], session_lines: list[dict[str, object]]
+) -> None:
+    clock = FakeClock(_NOW)
+    session_id = _FIRST_SESSION_ID
+    log_path = tmp_path / "sessions" / "2026" / "11" / "12" / session_id / "session.jsonl"
+    log_path.parent.mkdir(parents=True)
+    lines = "\n".join(
+        json.dumps({"payload_type": "runtime.session", "payload": {"event": event}})
+        for event in session_lines
+    )
+    log_path.write_text(lines + ("\n" if lines else ""), encoding="utf-8")
+    watch = SessionWatch(tmp_path, None, ContextWindow(None), NO_SESSION_LOG_MARK)
+    parser = MuseTurnParser(
+        clock,
+        ResetTimeParser(clock),
+        watch,
+        prices={
+            "meta/muse-ember": {
+                "pricing": {
+                    "prompt": "1",
+                    "completion": "2",
+                    "input_cache_read": "3",
+                    "input_cache_write": "4",
+                }
+            }
+        },
+        pricer=priced_usage,
+    )
+    for line in _fixture_lines("turn_first"):
+        feed_line = line
+        if json.loads(line).get(RECORD_PAYLOAD_TYPE_KEY) == RUN_USAGE_TYPE:
+            feed_line = _with_fields(line, models=models, allowance=None)
+        parser.feed(feed_line)
+    usages = [signal.usage for signal in parser.finish(0, "") if isinstance(signal, UsageReported)]
+    assert usages[0].cost_usd is None
+    assert usages[0].cost_basis == COST_BASIS_UNKNOWN

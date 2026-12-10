@@ -371,6 +371,7 @@ and forwards the rest to Telegram. It uses only `shikiru mcp` and the CLI.
 ## Contributing and design
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for validation, real-agent checks and releases.
-[The design](docs/design.md) explains architecture and invariants. Interface references:
+[The design](docs/design.md) explains architecture and invariants, including
+[writing an agent plugin](docs/design.md#writing-an-agent-plugin). Interface references:
 [CLI examples](docs/design/references/cli-output-examples.html) and
 [dashboard reference](docs/design/references/dashboard-example.html).
