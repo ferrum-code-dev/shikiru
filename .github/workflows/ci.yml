@@ -86,12 +86,6 @@ jobs:
         os: [ubuntu-24.04, macos-15]
 
     steps:
-      - name: Require every test shard to pass
-        if: needs.tests.result != 'success'
-        run: |
-          echo "::error::test shards ended with: ${{ needs.tests.result }}" >&2
-          exit 1
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -138,3 +132,30 @@ jobs:
 
       - name: Build and exercise package distributions
         run: bash .github/scripts/release-readiness-smoke.sh
+
+  gate:
+    name: gate
+    needs: [static, tests, check, smoke]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Judge the run, tolerating macOS jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE_JOB: gate
+          UNVERIFIED_PLATFORM: macos-15
+        shell: bash
+        run: >-
+          gh api --paginate
+          "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100"
+          --jq '.jobs[]'
+          | bash .github/scripts/ci-gate.sh

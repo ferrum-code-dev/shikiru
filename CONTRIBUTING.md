@@ -9,7 +9,7 @@ Thank you for helping. Before you start:
   commit.
 - Before you open a pull request, make sure the quality gate is green. Its result goes in the pull
   request template.
-- CI runs the same gate on Ubuntu and macOS.
+- CI runs the same gate on Ubuntu and macOS. The `gate` job is the single verdict: it fails if any job failed, except that macOS jobs GitHub cancelled without ever assigning a runner are reported as warnings, not failures. Ubuntu jobs and `static` must always pass.
 
 ## Validate a checkout and a real project
 
