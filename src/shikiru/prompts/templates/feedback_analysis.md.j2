@@ -12,10 +12,12 @@ You are the Leader analysing settled failing pull request checks for this task. 
 
 The failure IDs, in the same order as `failures`, are {{ feedback_source_ids | tojson }}.
 Investigate the failures and decide each ID exactly once. Use `address` with concrete work for
-failures that can be repaired in this repository. Use `needs_operator` with the demonstrated
-cause and evidence when the failure cannot be repaired here. Do not classify unfamiliar failures
-as infrastructure problems without evidence. The required `reply` field is an internal explanation;
-no reply will be posted. Do not change files.
+failures that can be repaired in this repository. Use `already_addressed` when the failure is
+already fixed on the current head; in `detail` cite the current head SHA and the passing check
+name and result that proves it. Use `needs_operator` with the demonstrated cause and evidence
+when the failure cannot be repaired here. Do not classify unfamiliar failures as infrastructure
+problems without evidence. The required `reply` field is an internal explanation; no reply will
+be posted. Do not change files.
 {% if mode == "plan" %}
 Keep any repair within this planning task's scope; a repair requiring product implementation
 needs an Operator decision.

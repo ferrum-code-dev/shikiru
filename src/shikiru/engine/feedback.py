@@ -216,7 +216,7 @@ class FeedbackRounds:
             nonrepair = [
                 decision
                 for decision in outcome.decisions
-                if decision.action is not FeedbackAction.ADDRESS
+                if decision.action not in (FeedbackAction.ADDRESS, FeedbackAction.ALREADY_ADDRESSED)
             ]
             if nonrepair:
                 self._store.save_analysis(active.id, outcome, FeedbackStage.ANALYSIS)
