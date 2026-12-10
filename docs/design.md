@@ -315,7 +315,7 @@ held is interrupted, not active. The dashboard briefing shows an active or inter
 Progress section (attempt, stage, failing head, failing checks with detail links) and an exhausted
 repair in its Problems section (exhaustion reason with the triggering failures); the Results fold
 repeats the repair rows and its headline carries the attempt, interruption or exhaustion. The CLI
-task detail renders a `Check repair` Progress row and the MCP `get_task`/`status` JSON carries the
+`task ID` detail renders a `Check repair` Progress row and the MCP `get_task`/`status` JSON carries the
 same fields, so human and scripted operators see the same repair state.
 
 **PR feedback rounds.** While the PR waits (status `integrating`, wait reason `PR open`, no slot),
@@ -468,9 +468,11 @@ missing data. Export writes retained evidence as Markdown/JSON, optionally inclu
 without changing engine state. Command history and diagnostics expose delivery failures, engine
 faults and resource conditions.
 
-CLI provides setup/lifecycle/status/discovery; its JSON results support scripts. MCP additionally
-exposes task controls, decisions, session peeks and event waiting. SSH supports remote discovery
-and attachment, not a separate distributed scheduler. Discovery isolates stale-project errors so
+CLI provides setup/lifecycle/status/discovery and read-only task views: `status` shows the project,
+`task` lists tasks (`--status`, repeatable) and `task ID` shows one task's detail. Its JSON results
+(`task` lists task summaries, `task ID` returns the MCP `get_task` result) support scripts. MCP
+additionally exposes task controls, decisions, session peeks and event waiting. SSH supports
+remote discovery and attachment, not a separate distributed scheduler. Discovery isolates stale-project errors so
 healthy sessions stay usable, and offers explicit repair actions without mutating project state.
 Shikiru admits one attached client per project session; direct raw tmux use is outside that policy.
 

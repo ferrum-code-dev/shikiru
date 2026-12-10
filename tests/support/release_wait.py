@@ -107,7 +107,7 @@ async def capture_pane(tmux: str, socket: str, target: str, *, history: bool = F
 
 
 async def wait_for_task(tool: str, project: str, status_file: str) -> None:
-    command = [tool, "--project", project, "--json", "status", "T-1"]
+    command = [tool, "--project", project, "--json", "task", "T-1"]
     path = Path(status_file)
     latest = ""
 
@@ -122,7 +122,7 @@ async def wait_for_task(tool: str, project: str, status_file: str) -> None:
         latest = result.stdout
         await asyncio.to_thread(path.write_text, latest)
         value = json.loads(latest)
-        task = value.get("task", {}).get("task", {})
+        task = value.get("task", {})
         return task.get("status") in TASK_FINISHED_STATUSES
 
     try:
@@ -131,7 +131,7 @@ async def wait_for_task(tool: str, project: str, status_file: str) -> None:
         sys.stderr.write(latest + "\n")
         raise
     value = json.loads(latest)
-    task = value.get("task", {}).get("task", {})
+    task = value.get("task", {})
     if task.get("status") != TASK_STATUS_DONE:
         sys.stderr.write(latest + "\n")
         raise SystemExit(1)

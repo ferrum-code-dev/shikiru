@@ -290,9 +290,9 @@ def error_renderable(error: ShikiruError) -> RenderableType:
             details=(("Cause", str(error)),),
             repair=(
                 (
-                    "Project status",
-                    "Show recent tasks and select an existing task ID.",
-                    f"shikiru --project {project} status",
+                    "Task list",
+                    "List the project's tasks and select an existing task ID.",
+                    f"shikiru --project {project} task",
                 ),
             ),
         )
@@ -395,12 +395,9 @@ def status_renderable(
     quota_warn_pct: int,
     quota_alert_pct: int,
 ) -> RenderableType:
-    """Render project or task status as open, width-wrapping rows."""
-    status = view.status
-    if status.task is not None:
-        return _task_status_renderable(status.task, status.escalations, width=width)
+    """Render project status as open, width-wrapping rows."""
     return _project_status_renderable(
-        status,
+        view.status,
         view.task_rows,
         width=width,
         uptime_seconds=uptime_seconds,
@@ -489,9 +486,10 @@ def _project_status_sections(
     return blocks
 
 
-def _task_status_renderable(
+def task_renderable(
     detail: TaskDetail, escalations: list[EscalationView], *, width: int
 ) -> RenderableType:
+    """Render one task's identity, attention, progress, evidence and sessions as open rows."""
     task = detail.task
     state, state_color = _task_identity_state(task)
     identity = Text.assemble(
@@ -568,8 +566,8 @@ def ack_renderable(ack: Ack, *, stopping: bool = False) -> RenderableType:
                 (
                     (
                         "Progress",
-                        "Follow the accepted task in project status.",
-                        f"shikiru status {task_id}",
+                        "Follow the accepted task.",
+                        f"shikiru task {task_id}",
                     ),
                 )
                 if task_id is not None
@@ -1275,7 +1273,7 @@ def _task_identity_state(task: Task) -> tuple[str, str]:
         return "Escalated", AMBER
     if task.status is Status.CANCELLED:
         return "Cancelled", SECONDARY_TEXT_COLOR
-    return _task_state(task)
+    return task_state(task)
 
 
 def _latest_report_rows(detail: TaskDetail) -> list[Text]:
@@ -1404,7 +1402,7 @@ def _task_section(title: str, tasks: list[TaskSummary], *, width: int) -> Sectio
         row.append(" · ", style=SECONDARY_TEXT_COLOR)
         row.append(task.title, style=PRIMARY_TEXT_COLOR)
         row.append(" · ", style=SECONDARY_TEXT_COLOR)
-        state, state_color = _task_state(task)
+        state, state_color = task_state(task)
         row.append(state, style=state_color)
         rows.append(row)
     return Section(
@@ -1421,7 +1419,8 @@ def _wait_label(wait_reason: str) -> str:
     return wait_reason.replace("_", " ")
 
 
-def _task_state(task: TaskSummary | Task) -> tuple[str, str]:
+def task_state(task: TaskSummary | Task) -> tuple[str, str]:
+    """Return a task's human state label and its colour."""
     if task.status is Status.DONE:
         return "Done", SAGE
     if Hold.PAUSED.value in task.holds or task.wait_reason == WaitReason.PAUSED.value:

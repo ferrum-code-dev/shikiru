@@ -95,7 +95,7 @@ def _assert_unknown_task_status(
     assert task_id in stderr
     assert "--project" in stderr
     assert str(project_root) in stderr
-    assert "status" in stderr
+    assert f"{shlex.quote(str(project_root))} task" in " ".join(stderr.split())
 
 
 async def test_cli_human_init_submit_status_and_already_stopped(tmp_path: Path) -> None:
@@ -112,7 +112,7 @@ async def test_cli_human_init_submit_status_and_already_stopped(tmp_path: Path) 
     assert "⚙︎ down" in stdout
     assert "queued 0" in stdout
     assert all(section not in stdout for section in ("Tasks", "Queue", "Escalations", "Faults"))
-    _assert_unknown_task_status(await _cli(tmp_path, "status", "T-999"), tmp_path, "T-999")
+    _assert_unknown_task_status(await _cli(tmp_path, "task", "T-999"), tmp_path, "T-999")
 
     code, stdout, stderr = await _cli(tmp_path, "submit", "human task")
     assert code == 0
@@ -177,7 +177,7 @@ async def test_human_submit_reports_the_engine_acknowledgement_and_allocated_ide
     elif outcome == "applied":
         assert code == 0
         assert stdout.lstrip().startswith("✔")
-        assert "shikiru status T-1" in " ".join(stdout.split())
+        assert "shikiru task T-1" in " ".join(stdout.split())
         assert not (tmp_path / "must-not-exist").exists()
     else:
         assert code == 4
@@ -257,10 +257,8 @@ async def test_human_status_limits_rows_and_json_keeps_full_task_collections(
     assert "queued 10" in stdout
     assert "escalations 2" in stdout
 
-    _assert_unknown_task_status(await _cli(tmp_path, "status", "T-999"), tmp_path, "T-999")
-    _assert_unknown_task_status(
-        await _cli(tmp_path, "--json", "status", "T-999"), tmp_path, "T-999"
-    )
+    _assert_unknown_task_status(await _cli(tmp_path, "task", "T-999"), tmp_path, "T-999")
+    _assert_unknown_task_status(await _cli(tmp_path, "--json", "task", "T-999"), tmp_path, "T-999")
 
     code, stdout, stderr = await _cli(tmp_path, "--json", "status")
 
@@ -273,6 +271,82 @@ async def test_human_status_limits_rows_and_json_keeps_full_task_collections(
     assert [task["id"] for task in status_value["queued_tasks"]] == [
         task.id for task in reversed(queued_tasks)
     ]
+
+
+async def test_task_lists_and_shows_tasks_in_human_and_json_output(tmp_path: Path) -> None:
+    await _git_project(tmp_path)
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+    assert code == 0
+    assert stderr == ""
+
+    code, stdout, stderr = await _cli(tmp_path, "task")
+    assert (code, stderr) == (0, "")
+    assert "No tasks found." in stdout
+    code, stdout, stderr = await _cli(tmp_path, "--json", "task")
+    assert (code, stderr) == (0, "")
+    assert json.loads(stdout) == []
+
+    connection = Database(state_db_path(tmp_path)).connect()
+    clock = FakeClock(START)
+    tasks = TaskStore(connection, clock)
+    queued = seed_task(connection, clock, title="queued work")
+    escalated = seed_task(connection, clock, title="needs [bold]decision[/]")
+    finished = seed_task(connection, clock, title="finished work")
+    tasks.apply_transition(
+        escalated.id, Transition.stay(escalated, step=Step.CONSULT, status=Status.ESCALATED)
+    )
+    tasks.apply_transition(finished.id, Transition.stay(finished, step=None, status=Status.DONE))
+    connection.close()
+
+    code, stdout, stderr = await _cli(tmp_path, "task")
+    assert (code, stderr) == (0, "")
+    listed = [line.split()[0] for line in stdout.splitlines() if line.startswith("T-")]
+    assert listed == [queued.id, escalated.id, finished.id]
+    assert "needs [bold]decision[/]" in stdout
+
+    code, stdout, stderr = await _cli(
+        tmp_path, "task", "--status", "queued", "--status", "escalated"
+    )
+    assert (code, stderr) == (0, "")
+    listed = [line.split()[0] for line in stdout.splitlines() if line.startswith("T-")]
+    assert listed == [queued.id, escalated.id]
+
+    code, stdout, stderr = await _cli(tmp_path, "--json", "task", "--status", "done")
+    assert (code, stderr) == (0, "")
+    assert [(item["id"], item["status"]) for item in json.loads(stdout)] == [(finished.id, "done")]
+
+    code, stdout, stderr = await _cli(tmp_path, "task", escalated.id)
+    assert (code, stderr) == (0, "")
+    assert f"{escalated.id} · needs [bold]decision[/] · Escalated" in stdout
+
+    code, stdout, stderr = await _cli(tmp_path, "--json", "task", escalated.id)
+    assert (code, stderr) == (0, "")
+    detail = json.loads(stdout)
+    assert detail["task"]["id"] == escalated.id
+    assert detail["task"]["status"] == "escalated"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param(("task", "T-1", "--status", "queued"), id="status-with-task-id"),
+        pytest.param(("task", "--status", "bogus"), id="unknown-status"),
+        pytest.param(("status", "T-1"), id="status-no-longer-takes-a-task"),
+    ],
+)
+async def test_task_rejects_invalid_usage_without_output(
+    tmp_path: Path, arguments: tuple[str, ...]
+) -> None:
+    await _git_project(tmp_path)
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+    assert code == 0
+    assert stderr == ""
+
+    code, stdout, stderr = await _cli(tmp_path, *arguments)
+
+    assert code == 2
+    assert stdout == ""
+    assert stderr
 
 
 @pytest.mark.parametrize("partial_state", [False, True])

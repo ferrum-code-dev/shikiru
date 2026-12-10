@@ -5,7 +5,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from shikiru.agents.contracts import QuotaWindow
-from shikiru.cli.render import ack_renderable, error_renderable, status_renderable
+from shikiru.cli.render import (
+    ack_renderable,
+    error_renderable,
+    status_renderable,
+    task_renderable,
+)
 from shikiru.domain.escalation import Escalation, EscalationStatus
 from shikiru.domain.reports import ReportKind, Verdict
 from shikiru.domain.scheduling import WaitReason
@@ -170,15 +175,7 @@ def test_project_status_and_task_status_keep_their_own_scope() -> None:
             quota_alert_pct=90,
         )
     )
-    task_output = plain_text(
-        status_renderable(
-            HumanStatusView(status=view, task_rows=(), now=OBSERVED_AT),
-            width=RENDER_WIDTH,
-            uptime_seconds=None,
-            quota_warn_pct=50,
-            quota_alert_pct=90,
-        )
-    )
+    task_output = plain_text(task_renderable(detail, view.escalations, width=RENDER_WIDTH))
 
     assert "T-active" in project_output
     assert "T-queued" in project_output

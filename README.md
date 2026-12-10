@@ -122,7 +122,8 @@ Commands find the nearest `.shikiru/` above the current directory. Use `--projec
 | `stop` | Stop orchestration, keep state and panes. `--kill-session` also closes the tmux session. |
 | `restart` | Stop and start the engine so it runs installed code. `--kill-session` also replaces the tmux session. |
 | `submit "REQUEST"` | Queue work and print its task ID. |
-| `status` | Engine, queue, tasks, escalations, usage. `status T-1` for one task; `--watch` for updates. |
+| `status` | Engine, queue, tasks, escalations, usage. `--watch` for updates. |
+| `task` | List tasks; `--status STATUS` filters and repeats. `task T-1` shows one task. |
 | `ls` | List project sessions. |
 | `attach` | Attach to the selected project (default: current), or pick a numbered session. |
 | `doctor` | Diagnose requirements, config, plugins and state. `--probe` adds live checks. |
@@ -130,7 +131,9 @@ Commands find the nearest `.shikiru/` above the current directory. Use `--projec
 
 ```sh
 shikiru submit --mode implement --complexity high --priority 10 --after T-1 "Implement the accepted design"
-shikiru status T-2 --watch
+shikiru status --watch
+shikiru task --status running --status escalated
+shikiru task T-2
 shikiru --json status
 shikiru --project /path/to/project --set orchestration.max_parallel=1 start
 ```
@@ -141,7 +144,7 @@ shikiru --project /path/to/project --set orchestration.max_parallel=1 start
   stopped. Closing it disconnects every attached client and terminates the processes in its panes,
   including the dashboard. Run it from a shell outside that session, since closing the session also
   ends the command running in it. `restart` then creates a new session.
-- A task ID means the request was recorded, not finished. Check `status` or the dashboard.
+- A task ID means the request was recorded, not finished. Check `status`, `task T-n` or the dashboard.
 - Deleting `.shikiru/` loses its state. `init` creates new state; it does not recover old tasks.
 - One attached client per project session. Detach the first client before attaching from another terminal.
 
@@ -254,7 +257,7 @@ retry opens a new PR. Once all checks have settled,
 Shikiru can analyse and repair failing checks, verify and publish a fix, and wait for checks on the
 new head. It escalates demonstrated external failures and exhausted repair attempts with their
 evidence. A pending check keeps it waiting. `orchestration.pr_check_max_attempts` (default `3`, per
-project) bounds the repair rounds. The task's dashboard briefing and Results fold, its `shikiru status`
+project) bounds the repair rounds. The task's dashboard briefing and Results fold, its `shikiru task T-n`
 detail (human and `--json`) and the MCP `get_task` result show the active (or interrupted) repair
 attempt and stage, the failing checks with their detail links, and — once attempts are exhausted —
 the exhaustion reason with the exact failing checks and detail links recorded by that escalation.

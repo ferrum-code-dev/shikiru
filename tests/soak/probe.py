@@ -13,8 +13,12 @@ if TYPE_CHECKING:
     from tests.soak.arena import Arena
 
 
+STATUS_COMMAND = "status"
+TASK_COMMAND = "task"
+
+
 class StatusProbe:
-    """Asks `shikiru status` for the project and for one task; any failure is a finding."""
+    """Reads the project through `status` and one task through `task`; any failure is a finding."""
 
     def __init__(self, arena: Arena, rng: random.Random) -> None:
         self._arena = arena
@@ -24,17 +28,16 @@ class StatusProbe:
         reader = self._arena.reader
         assert reader is not None
         tasks = reader.list_tasks()
-        targets: list[tuple[str, ...]] = [()]
+        commands: list[tuple[str, ...]] = [(STATUS_COMMAND,)]
         if tasks:
-            targets.append((self._rng.choice(tasks).id,))
+            commands.append((TASK_COMMAND, self._rng.choice(tasks).id))
         found: list[Violation] = []
-        for target in targets:
-            code, stdout, stderr = await self._arena.cli("--json", "status", *target)
+        for command in commands:
+            code, stdout, stderr = await self._arena.cli("--json", *command)
             problem = _problem(code, stdout, stderr)
             if problem is not None:
-                found.append(
-                    Violation(0, target[0] if target else None, f"status {target}: {problem}")
-                )
+                task_id = command[1] if len(command) > 1 else None
+                found.append(Violation(0, task_id, f"{' '.join(command)}: {problem}"))
         return found
 
 

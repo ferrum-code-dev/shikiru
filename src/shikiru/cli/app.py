@@ -9,11 +9,10 @@ import sys
 from importlib.metadata import version
 from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 import typer.rich_utils as typer_rich_utils
-from pydantic import BaseModel
 from typer._click.exceptions import MissingParameter
 from typer.core import TyperCommand
 
@@ -32,6 +31,7 @@ from shikiru.bootstrap import (
     run_palette,
 )
 from shikiru.cli.context import CliState, project_root, selected_project_dir, state_from
+from shikiru.cli.execution import emit_value, fail
 from shikiru.cli.remote import dispatch_to_host
 from shikiru.cli.render import (
     ack_renderable,
@@ -47,6 +47,7 @@ from shikiru.cli.render import (
     status_renderable,
 )
 from shikiru.cli.report import report_command
+from shikiru.cli.task import task_command
 from shikiru.cli.view import view_command
 from shikiru.config.loader import load_settings
 from shikiru.config.settings import ComplexityName
@@ -68,7 +69,6 @@ from shikiru.operator.lifecycle import (
     DISTRIBUTION_NAME,
     PACKAGE_NAME,
 )
-from shikiru.operator.queries import TaskNotFoundError
 from shikiru.operator.sessions import REMOTE_ORIGIN_HOST_ENV_VAR
 from shikiru.paths import project_config_path
 from shikiru.store.reader import DASHBOARD_CHANGE_POLL_SECONDS
@@ -89,7 +89,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from datetime import datetime
 
-    from rich.console import RenderableType
     from typer._click.core import Context as ClickContext
 
     from shikiru.clock import Clock
@@ -201,6 +200,7 @@ class SubmitCommand(TyperCommand):
 
 app = typer.Typer(name=PACKAGE_NAME, no_args_is_help=True)
 app.command(name="report", hidden=True)(report_command)
+app.command(name="task")(task_command)
 app.command(name=CLI_VIEW_COMMAND, hidden=True)(view_command)
 
 
@@ -272,7 +272,7 @@ def init(
                 return
             config_path = wizard_result.config_path
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
     value = {"config": str(config_path)}
     wizard_failed = wizard_result is not None and (
         wizard_result.doctor_error is not None
@@ -294,7 +294,7 @@ def init(
     if wizard_failed:
         raise typer.Exit(code=EXIT_GENERIC_ERROR)
     if state.json_output:
-        _emit_value(
+        emit_value(
             state,
             value,
             f"initialized {config_path}",
@@ -321,8 +321,8 @@ def start(
             )
         )
     except ShikiruError as error:
-        _fail(error)
-    _emit_value(state, result, start_renderable(result))
+        fail(error)
+    emit_value(state, result, start_renderable(result))
 
 
 @app.command()
@@ -337,7 +337,7 @@ def stop(
         root = project_root(state)
         result = _run(build_lifecycle().stop(root, state.overrides, kill_session=kill_session))
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
     emit_ack(state, result, stopping=True)
 
 
@@ -356,8 +356,8 @@ def restart(
             build_lifecycle().restart(root, state.overrides, force=force, kill_session=kill_session)
         )
     except ShikiruError as error:
-        _fail(error)
-    _emit_value(state, result, restart_renderable(result))
+        fail(error)
+    emit_value(state, result, restart_renderable(result))
 
 
 @app.command(name="ls")
@@ -372,7 +372,7 @@ def list_sessions(
         lister, _ = build_session_tools(state.overrides)
         listing = _run(lister.list_sessions())
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
     if state.json_output or json_output:
         typer.echo(json.dumps([row.model_dump(mode="json") for row in listing.rows]))
     else:
@@ -401,7 +401,7 @@ def attach(
         root = _attach_project_root(state)
         _run(_attach_from_cli(lister, attacher, root))
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
 
 
 def _attach_project_root(state: CliState) -> Path | None:
@@ -532,12 +532,12 @@ def submit(
         finally:
             services.close()
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
     task_id = ack.result.get("task_id") if ack.result else None
     if not state.json_output:
         emit_ack(state, ack)
     elif task_id is not None:
-        _emit_value(state, {"task_id": task_id, "command_id": ack.id, "status": ack.status}, "")
+        emit_value(state, {"task_id": task_id, "command_id": ack.id, "status": ack.status}, "")
     else:
         emit_ack(state, ack)
 
@@ -546,9 +546,6 @@ def submit(
 def status(
     context: typer.Context,
     *,
-    task_id: Annotated[
-        str | None, typer.Argument(help="Task ID to show; omit for project status.")
-    ] = None,
     watch: Annotated[bool, WATCH_OPTION] = False,
 ) -> None:
     """Show engine, queue, task, escalation, usage and quota status."""
@@ -563,9 +560,7 @@ def status(
                 status_loop(
                     services,
                     state,
-                    task_id,
                     watch,
-                    project_root_path=root,
                     quota_warn_pct=settings.dashboard.gauges.quota_warn_pct,
                     quota_alert_pct=settings.dashboard.gauges.quota_alert_pct,
                     clock=clock,
@@ -574,7 +569,7 @@ def status(
         finally:
             services.close()
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
 
 
 @app.command()
@@ -589,7 +584,7 @@ def doctor(
         root = project_root(state)
         report = _run(build_doctor(root).run(state.overrides, probe=probe))
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
     if state.json_output:
         typer.echo(report.model_dump_json())
     else:
@@ -608,7 +603,7 @@ def engine(context: typer.Context) -> None:
         process = build_engine_process(root, load_settings(root, state.overrides))
         _run(process.run())
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
 
 
 @app.command(name=CLI_DASH_COMMAND, hidden=True)
@@ -627,7 +622,7 @@ def dash(
             raise UsageError(message)
         _run(run_dashboard(root, state.overrides, None if home else task))
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
 
 
 @app.command(hidden=True)
@@ -648,7 +643,7 @@ def palette(
         root = project_root(CliState(project, state.json_output, state.overrides))
         _run(run_palette(root, state.overrides, origin_pane))
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
 
 
 @app.command(name="mcp")
@@ -663,37 +658,29 @@ def mcp(context: typer.Context) -> None:
         finally:
             services.close()
     except ShikiruError as error:
-        _fail(error)
+        fail(error)
 
 
 async def status_loop(
     services: OperatorServices,
     state: CliState,
-    task_id: str | None,
     watch: bool,
     *,
-    project_root_path: Path,
     quota_warn_pct: int,
     quota_alert_pct: int,
     clock: Clock,
 ) -> None:
     def render() -> datetime | None:
         if state.json_output:
-            view = services.queries.status(task_id)
-            if task_id is not None and view.task is None:
-                raise TaskNotFoundError(task_id, project_root_path)
-            typer.echo(view.model_dump_json())
+            typer.echo(services.queries.status().model_dump_json())
             return None
-        view = services.queries.human_status(task_id)
+        view = services.queries.human_status()
         console = human_console()
-        uptime_seconds = (
-            services.queries.current_engine_uptime_seconds() if view.status.task is None else None
-        )
         console.print(
             status_renderable(
                 view,
                 width=console.width,
-                uptime_seconds=uptime_seconds,
+                uptime_seconds=services.queries.current_engine_uptime_seconds(),
                 quota_warn_pct=quota_warn_pct,
                 quota_alert_pct=quota_alert_pct,
             )
@@ -738,20 +725,5 @@ def emit_ack(
         raise typer.Exit(code=EXIT_COMMAND_REJECTED)
 
 
-def _emit_value(state: CliState, value: object, human: str | RenderableType) -> None:
-    if state.json_output:
-        if isinstance(value, BaseModel):
-            typer.echo(value.model_dump_json())
-        else:
-            typer.echo(json.dumps(value, default=str))
-    elif human:
-        human_console().print(human)
-
-
 def _run[T](operation: Awaitable[T]) -> T:
     return asyncio.run(operation)
-
-
-def _fail(error: ShikiruError) -> NoReturn:
-    human_console(stderr=True).print(error_renderable(error))
-    raise typer.Exit(code=error.exit_code)
