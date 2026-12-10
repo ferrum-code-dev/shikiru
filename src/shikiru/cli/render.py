@@ -1008,12 +1008,12 @@ def _escalation_section(view: StatusView, *, width: int) -> Section:
         row.append(" · ", style=SECONDARY_TEXT_COLOR)
         row.append(escalation.task_id, style=BOLD_STEEL)
         row.append(" · ", style=SECONDARY_TEXT_COLOR)
-        row.append(_status_escalation_headline(escalation), style=PRIMARY_TEXT_COLOR)
+        row.append(status_escalation_headline(escalation), style=PRIMARY_TEXT_COLOR)
         rows.append(row)
     return _section("Escalations", _status_text_rows(rows, width=width))
 
 
-def _status_escalation_headline(escalation: Escalation) -> str:
+def status_escalation_headline(escalation: Escalation) -> str:
     step = escalation.step.value if escalation.step is not None else STATUS_ESCALATION_NO_STEP_LABEL
     prefix = f"{escalation.task_id} · {step} · {escalation.reason.value}: "
     return escalation.headline.removeprefix(prefix)
@@ -1211,7 +1211,7 @@ def _escalation_attention_values(escalation: Escalation) -> tuple[Text, ...]:
         Text(escalation.id, style=BOLD_PRIMARY),
         Text(escalation_reason_label(escalation.reason), style=AMBER),
     ]
-    headline = _status_escalation_headline(escalation)
+    headline = status_escalation_headline(escalation)
     values.append(Text(headline, style=PRIMARY_TEXT_COLOR, overflow="fold"))
     return tuple(values)
 

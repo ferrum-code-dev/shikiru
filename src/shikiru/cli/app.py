@@ -30,6 +30,7 @@ from shikiru.bootstrap import (
     run_palette,
 )
 from shikiru.cli.context import CliState, project_root, selected_project_dir, state_from
+from shikiru.cli.escalation import escalation_command
 from shikiru.cli.execution import emit_ack, emit_value, fail, run_async
 from shikiru.cli.remote import dispatch_to_host
 from shikiru.cli.render import (
@@ -197,6 +198,7 @@ class SubmitCommand(TyperCommand):
 app = typer.Typer(name=PACKAGE_NAME, no_args_is_help=True)
 app.command(name="report", hidden=True)(report_command)
 app.command(name="task")(task_command)
+app.command(name="escalation")(escalation_command)
 app.command(name=CLI_VIEW_COMMAND, hidden=True)(view_command)
 
 

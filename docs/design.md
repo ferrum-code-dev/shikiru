@@ -468,17 +468,22 @@ missing data. Export writes retained evidence as Markdown/JSON, optionally inclu
 without changing engine state. Command history and diagnostics expose delivery failures, engine
 faults and resource conditions.
 
-CLI provides setup/lifecycle/status/discovery and task views and controls: `status` shows the project,
-`task` lists tasks (`--status`, repeatable) and `task ID` shows one task's detail. `task ID` with
-exactly one of `--pause [--now]`, `--resume`, `--retry`, `--cancel` or `--wait [--timeout S]` sends the
+CLI provides setup/lifecycle/status/discovery, task views and controls, and escalation decisions: `status`
+shows the project, `task` lists tasks (`--status`, repeatable) and `task ID` shows one task's detail. `task ID`
+with exactly one of `--pause [--now]`, `--resume`, `--retry`, `--cancel` or `--wait [--timeout S]` sends the
 matching operator command and prints its acknowledgement (a rejected command exits 4), without a
-confirmation prompt. `--wait` polls task state on the injected clock until the task is done, cancelled or
-escalated, then prints it; it exits 5 after `--timeout` seconds, defaulting to `[cli] wait_timeout_seconds`.
-Usage errors, such as several actions, an action without an ID or a modifier without its action, exit 2.
-JSON results (`task` lists task summaries, `task ID` returns the MCP `get_task` result, actions return the
-acknowledgement) support scripts. MCP and the dashboard additionally expose escalation decisions, prioritization,
-guidance messages, rung changes, session peeks, take-over and hand-back, export, command history, diffs, fault
-dismissal and event waiting; the CLI deliberately omits them. SSH supports
+confirmation prompt. `escalation` lists open escalations and `escalation ID` shows one; with exactly one of
+`--answer TEXT`, `--retry [--rung R]`, `--accept` or `--cancel` it queues the matching resolution and prints
+the acknowledgement the same way. `--wait` polls state on the injected clock: `task ID --wait` until the task is
+done, cancelled or escalated; `escalation --wait` until an escalation is open; `escalation ID --wait` until
+that escalation is resolved. Each returns at once when already satisfied, prints the state it reached and exits 5
+after `--timeout` seconds, defaulting to `[cli] wait_timeout_seconds`; an unknown ID exits 1.
+Usage errors, such as several actions, an action without an ID (except `escalation --wait`) or a modifier without
+its action, exit 2. JSON results (`task` lists task summaries, `task ID` returns the MCP `get_task` result,
+`escalation` lists and shows the MCP escalation views, actions return the acknowledgement) support scripts. MCP
+and the dashboard additionally expose prioritization, guidance messages, rung changes, session peeks, take-over
+and hand-back, export, command history, diffs, fault dismissal and event waiting, and the dashboard the wizard;
+the CLI deliberately omits them. SSH supports
 remote discovery and attachment, not a separate distributed scheduler. Discovery isolates stale-project errors so
 healthy sessions stay usable, and offers explicit repair actions without mutating project state.
 Shikiru admits one attached client per project session; direct raw tmux use is outside that policy.
