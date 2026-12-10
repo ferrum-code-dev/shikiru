@@ -167,8 +167,8 @@ class _TurnTotals(NamedTuple):
     input_tokens: int
     output_tokens: int
     cached_tokens: int
-    reported_cache_write_tokens: int
-    unreported_cache_write_models: frozenset[str]
+    reported_cache_writes: Mapping[str | None, int]
+    omitted_cache_write_models: frozenset[str]
 
 
 class _FailedRun(NamedTuple):
@@ -768,8 +768,8 @@ def _from_milliseconds(value: int) -> datetime:
 
 
 def _turn_totals(models: Sequence[object]) -> _TurnTotals:
-    input_tokens = output_tokens = cached_tokens = reported_cache_writes = 0
-    reported_models: set[str] = set()
+    input_tokens = output_tokens = cached_tokens = 0
+    reported_cache_writes: dict[str | None, int] = {}
     omitted_models: set[str] = set()
     for model in models:
         entry = _mapping(model)
@@ -778,9 +778,9 @@ def _turn_totals(models: Sequence[object]) -> _TurnTotals:
         cached_tokens += _count(entry, _CACHED_TOKENS_KEY)
         name = _optional_text(entry, MODEL_KEY)
         if CACHE_WRITE_TOKENS_KEY in entry:
-            reported_cache_writes += _count(entry, CACHE_WRITE_TOKENS_KEY)
-            if name is not None:
-                reported_models.add(name)
+            reported_cache_writes[name] = reported_cache_writes.get(name, 0) + _count(
+                entry, CACHE_WRITE_TOKENS_KEY
+            )
         elif name is not None:
             omitted_models.add(name)
     return _TurnTotals(
@@ -788,7 +788,7 @@ def _turn_totals(models: Sequence[object]) -> _TurnTotals:
         output_tokens,
         cached_tokens,
         reported_cache_writes,
-        frozenset(omitted_models - reported_models),
+        frozenset(omitted_models),
     )
 
 
@@ -803,11 +803,18 @@ def _stream_call_count(models: Sequence[object]) -> int | None:
 
 
 def _cache_write_tokens(totals: _TurnTotals, progress: SessionLogProgress) -> int:
-    logged = sum(
-        progress.cache_write_by_model.get(model, 0)
-        for model in totals.unreported_cache_write_models
+    fully_reported = sum(
+        reported
+        for model, reported in totals.reported_cache_writes.items()
+        if model not in totals.omitted_cache_write_models
     )
-    return totals.reported_cache_write_tokens + logged
+    return fully_reported + sum(
+        max(
+            totals.reported_cache_writes.get(model, 0),
+            progress.cache_write_by_model.get(model, 0),
+        )
+        for model in totals.omitted_cache_write_models
+    )
 
 
 def _allowance_windows(allowance: object) -> tuple[QuotaWindow, ...]:

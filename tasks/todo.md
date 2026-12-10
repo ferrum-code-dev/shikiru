@@ -455,3 +455,5 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: integration tests emit two runs in one process, asserting summed tokens and a priced cost; the mismatch case asserts unknown cost. `docs/design.md` states the summing and strict-matching rule.
 - [x] Require an exact known count match before pricing, including zero completions and unknown stream counts, and document the process-wide cumulative usage and `PriceUsage` contracts.
   - Acceptance: contract suite asserts final reported usage minus starting usage through `expected_usage_delta`, the fake agent and Muse each exercise a multi-run stream, and the plugin-writing guidance links from `README.md`.
+- [x] Account for mixed per-run cache-write reporting so a model that one run reports and another omits keeps every write once, using the session log's writes for that model.
+  - Acceptance: a unit parser test feeds two runs of one model in one process, one reporting 7 cache writes and one omitting the field, with session completions of 7 and 5 writes; it asserts 12 writes, the summed input and a priced cost.

@@ -820,6 +820,94 @@ def test_session_log_fills_cache_writes_only_for_models_the_stream_omits(tmp_pat
     ]
 
 
+def _run_usage_line(command_id: str, cache_write_tokens: int | None) -> str:
+    model: dict[str, object] = {
+        "model": "muse-ember-1.0",
+        "input_tokens": 100,
+        "cached_tokens": 20,
+        "output_tokens": 10,
+        "calls": 1,
+    }
+    if cache_write_tokens is not None:
+        model["cache_write_tokens"] = cache_write_tokens
+    return json.dumps(
+        {
+            RECORD_STREAM_KEY: {STREAM_KIND_KEY: "exec.usage", STREAM_ID_KEY: _FIRST_SESSION_ID},
+            RECORD_PAYLOAD_TYPE_KEY: RUN_USAGE_TYPE,
+            RECORD_PAYLOAD_KEY: {
+                "command_id": command_id,
+                "models": [model],
+                "allowance": None,
+            },
+        }
+    )
+
+
+def test_cache_writes_of_one_model_are_counted_once_across_runs_of_one_process(
+    tmp_path: Path,
+) -> None:
+    session_id = _FIRST_SESSION_ID
+    session_log = tmp_path / "sessions" / "2026" / "11" / "12" / session_id / "session.jsonl"
+    session_log.parent.mkdir(parents=True)
+    session_log.write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "payload_type": "runtime.session",
+                    "payload": {
+                        "event": {
+                            "kind": "model_completed",
+                            "model": "muse-ember-1.0",
+                            "usage": {
+                                "input_tokens": 100,
+                                "cache_read_tokens": 20,
+                                "cache_write_tokens": cache_writes,
+                                "output_tokens": 10,
+                            },
+                        }
+                    },
+                }
+            )
+            for cache_writes in (7, 5)
+        ),
+        encoding="utf-8",
+    )
+    clock = FakeClock(_NOW)
+    parser = MuseTurnParser(
+        clock,
+        ResetTimeParser(clock),
+        SessionWatch(
+            tmp_path,
+            session_id,
+            ContextWindow(tokens=_CONTEXT_WINDOW),
+            SessionLogMark(compactions=0, model_calls=0),
+        ),
+        prices={
+            "meta/muse-ember": {
+                "pricing": {
+                    "prompt": "1",
+                    "completion": "2",
+                    "input_cache_read": "3",
+                    "input_cache_write": "4",
+                }
+            }
+        },
+        pricer=priced_usage,
+    )
+    lines: list[str] = []
+    for line in _fixture_lines("turn_first"):
+        if json.loads(line).get(RECORD_PAYLOAD_TYPE_KEY) == RUN_USAGE_TYPE:
+            lines.extend([_run_usage_line("run-1", 7), _run_usage_line("run-2", None)])
+        else:
+            lines.append(line)
+    signals = [signal for line in lines for signal in parser.feed(line)]
+    signals.extend(parser.finish(_EXIT_OK, ""))
+
+    assert _of_type(signals, UsageReported) == [
+        UsageReported(Usage(148, 20, 40, 12, 356.0, "api_equivalent", None))
+    ]
+
+
 def test_resumed_turn_adds_cache_writes_to_prior_usage_and_excludes_them_from_input() -> None:
     initial_usage = Usage(1_000, 50, 30, 11, None, COST_BASIS_UNKNOWN, 40.0)
     lines = _rewrite(
