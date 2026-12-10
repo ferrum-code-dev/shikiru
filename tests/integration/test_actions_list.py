@@ -223,7 +223,7 @@ _CASES = (
         _Case(
             _escalated,
             _DASHBOARD,
-            ["# Task", "Answer", "Message", "Pause", "Cancel", _MORE, *_TAIL],
+            ["# Task", "Send instructions", "Message", "Pause", "Cancel", _MORE, *_TAIL],
         ),
         id="escalated-with-a-decision",
     ),
@@ -1067,7 +1067,7 @@ async def test_actions_list_returns_project_routes_extensions_and_answers_decisi
 
     host, screen = listing(PaletteRequest(task_id=task.id))
     async with host.run_test(size=_APP_SIZE) as pilot:
-        await open_row(pilot, screen, "Answer")
+        await open_row(pilot, screen, "Send instructions")
         await wait_until(lambda: isinstance(host.screen, ResolutionScreen), timeout=UI_WAIT_SECONDS)
         assert host.result == PENDING
         await pilot.press("escape")

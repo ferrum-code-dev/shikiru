@@ -959,7 +959,7 @@ async def test_noncontent_continue_failure_keeps_rebase_and_retry_finishes_after
     assert await _git().is_rebase_in_progress(task_root)
     assert await _git().unmerged_paths(task_root) == []
     assert index_lock.is_file()
-    assert {option.label.value for option in blocked.options} == {"retry", "cancel"}
+    assert {option.label.value for option in blocked.options} == {"answer", "retry", "cancel"}
 
     index_lock.unlink()
 

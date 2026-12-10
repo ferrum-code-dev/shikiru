@@ -86,7 +86,7 @@ ELLIPSIS = "\N{HORIZONTAL ELLIPSIS}"
 MORE_LABEL = f"More{ELLIPSIS}"
 FEWER_LABEL = f"Fewer{ELLIPSIS}"
 SWITCH_LABEL = f"Switch task{ELLIPSIS}"
-ANSWER_LABEL = "Answer"
+ANSWER_LABEL = "Send instructions"
 COMMAND_HISTORY_LABEL = "Command history"
 DIAGNOSTICS_LABEL = "Diagnostics"
 VIEW_DIFF_LABEL = "View diff"
@@ -98,7 +98,7 @@ ACTION_ROW_PREFIX = "action:"
 ROUTE_ROW_PREFIX = "route:"
 EXTENSION_ROW_PREFIX = "extension:"
 MEANINGS: dict[str, str] = {
-    ANSWER_ROW: "Answer the recorded decision",
+    ANSWER_ROW: "Send instructions to the Leader",
     DIFF_ROW: "Show the task's Git diff",
     PaletteAction.MESSAGE: "Delivered on the next turn",
     PaletteAction.TAKE_OVER: "Stop the turn, work in the pane",

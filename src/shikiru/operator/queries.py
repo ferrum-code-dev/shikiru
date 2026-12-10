@@ -43,7 +43,7 @@ from shikiru.domain.commands import (
     TakeOver,
 )
 from shikiru.domain.engine_uptime import project_engine_uptime
-from shikiru.domain.escalation import EscalationStatus
+from shikiru.domain.escalation import RESOLUTION_CONSEQUENCES, EscalationStatus
 from shikiru.domain.escalation_evidence import parse_escalation_packet
 from shikiru.domain.events import Event, EventKind
 from shikiru.domain.faults import FAULT_EVENT_KINDS, FaultStreak, open_fault_streaks
@@ -1152,6 +1152,7 @@ class OperatorQueries:
                 escalation=escalation,
                 packet=None,
                 packet_error=str(error),
+                resolutions=_escalation_resolutions(parse_escalation_packet(""), escalation),
             )
         parsed = parse_escalation_packet(packet)
         request = parsed.agent_request
@@ -1715,12 +1716,18 @@ def _failure_view(failure: CheckFailure) -> CheckFailureView:
 def _escalation_resolutions(
     parsed: EscalationPacket, escalation: Escalation
 ) -> list[EscalationResolutionView]:
-    recommended = {option.label for option in escalation.options if option.recommended}
     return [
         EscalationResolutionView(
-            kind=resolution.kind,
-            consequences=resolution.consequences,
-            recommended=resolution.kind in recommended,
+            kind=option.label,
+            consequences=next(
+                (
+                    resolution.consequences
+                    for resolution in parsed.resolutions
+                    if resolution.kind is option.label
+                ),
+                RESOLUTION_CONSEQUENCES[option.label],
+            ),
+            recommended=option.recommended,
         )
-        for resolution in parsed.resolutions
+        for option in escalation.options
     ]

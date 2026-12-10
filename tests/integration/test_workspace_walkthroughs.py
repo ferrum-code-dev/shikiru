@@ -501,7 +501,7 @@ async def test_fake_agent_escalation_disables_an_open_resolution_resolved_by_ano
         async with app.run_test(size=TASK_SIZE) as pilot:
             await pilot.press("ctrl+p")
             await runtime.wait_for(lambda: isinstance(app.screen, ActionsListScreen))
-            await open_row(pilot, cast("ActionsListScreen", app.screen), "Answer")
+            await open_row(pilot, cast("ActionsListScreen", app.screen), "Send instructions")
             await runtime.wait_for(lambda: isinstance(app.screen, ResolutionScreen))
             resolution = cast("ResolutionScreen", app.screen)
             await runtime.wait_for(lambda: bool(resolution.query("#resolution-answer")))

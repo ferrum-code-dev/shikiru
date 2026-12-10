@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from shikiru.domain.ladder import pick_rung
 from shikiru.domain.recovery import ProtocolError, TurnCounters
-from shikiru.domain.reports import FeedbackAnalysis, ImplementationReport, Verdict
+from shikiru.domain.reports import ConsultAnswer, FeedbackAnalysis, ImplementationReport, Verdict
 from shikiru.domain.steps import Transition, next_step
 from shikiru.domain.tasks import EscalationReason, Role, Status, Step
 from shikiru.engine.events import emit_rung_changed, emit_turn_failed
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from shikiru.engine.turn_execution import TurnExecution
     from shikiru.engine.turn_loop import TurnLoop
     from shikiru.prompts.renderer import PromptName
+    from shikiru.store.escalations import EscalationStore
     from shikiru.store.events import EventLog
 
 
@@ -43,6 +45,7 @@ class StepRunner:
         escalations: EscalationFiler,
         writer: TransitionWriter,
         events: EventLog,
+        escalation_store: EscalationStore,
         settings: Settings,
     ) -> None:
         """Run turns through `loop`, guard acceptance, then transition or escalate."""
@@ -51,6 +54,7 @@ class StepRunner:
         self._escalations = escalations
         self._writer = writer
         self._events = events
+        self._escalation_store = escalation_store
         self._settings = settings
 
     async def run_step(
@@ -65,6 +69,11 @@ class StepRunner:
         """Run one domain step through its turn and recovery loop; report whether it stopped."""
         if force_new_turn:
             self._loop.forget_resume(task.id)
+        resume_step = (
+            self._escalation_store.consult_resume_step(task.id)
+            if step is Step.CONSULT and task.counters.consults == 0
+            else None
+        )
         result = await self._loop.run(
             task, step, counters, TurnOverrides(conflict_context=conflict_context)
         )
@@ -72,7 +81,7 @@ class StepRunner:
             return result.task, result.counters, True
         outcome = await self._acceptance.settle(result.task, result.report, result.execution)
         try:
-            current, escalated = await self.advance(result.task, outcome)
+            current, escalated = await self.advance(result.task, outcome, resume_step=resume_step)
         except UsageError as error:
             escalated_task = await self._escalate_scope_change_protocol(
                 result.task,
@@ -109,10 +118,23 @@ class StepRunner:
         return result.task, await self._acceptance.settle(result.task, report, result.execution)
 
     async def advance(
-        self, task: Task, outcome: Outcome, *, role: Role | None = None
+        self,
+        task: Task,
+        outcome: Outcome,
+        *,
+        role: Role | None = None,
+        resume_step: Step | None = None,
     ) -> tuple[Task, bool]:
         """Apply the transition `outcome` earns `task`; report whether it escalated."""
         transition = next_step(task, outcome, self._settings)
+        if (
+            isinstance(outcome, ConsultAnswer)
+            and transition.status is not Status.ESCALATED
+            and resume_step is not None
+            and resume_step is not Step.TRIAGE
+        ):
+            status = Status.INTEGRATING if resume_step is Step.INTEGRATE else Status.RUNNING
+            transition = replace(transition, step=resume_step, status=status)
         if transition.status is Status.ESCALATED:
             escalated = await self._escalations.escalate(task, transition, outcome, role=role)
             return escalated, True

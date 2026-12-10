@@ -93,6 +93,7 @@ _ANSWER_OR_CANCEL = (
 )
 _RETRY_OR_CANCEL = (
     EscalationOption(ResolutionKind.RETRY, recommended=True),
+    EscalationOption(ResolutionKind.ANSWER),
     EscalationOption(ResolutionKind.CANCEL),
 )
 
@@ -159,6 +160,7 @@ def transition_for_resolution(
         elif target_step is Step.TRIAGE:
             target_step = Step.TRIAGE
         else:
+            counters = counters.model_copy(update={"consults": 0})
             target_step = Step.CONSULT
     elif resolution is ResolutionKind.ACCEPT:
         target_step = Step.INTEGRATE

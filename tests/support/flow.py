@@ -302,6 +302,7 @@ def build_flow(
         escalations=filer,
         writer=writer,
         events=system.events,
+        escalation_store=escalations_store,
         settings=settings,
     )
     feedback = (

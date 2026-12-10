@@ -37,7 +37,7 @@ def _escalation(reason: EscalationReason) -> Escalation:
 
 
 _OWN_OR_CANCEL = [ChoiceKind.OWN_ANSWER, ChoiceKind.CANCEL]
-_RETRY_OR_CANCEL = [ChoiceKind.RETRY, ChoiceKind.CANCEL]
+_RETRY_OR_CANCEL = [ChoiceKind.OWN_ANSWER, ChoiceKind.RETRY, ChoiceKind.CANCEL]
 _EXHAUSTED_KINDS = [*_ANSWER_KINDS[:3], ChoiceKind.ACCEPT, ChoiceKind.CANCEL]
 _DECISION = EscalationReason.DECISION_REQUIRED
 _EXHAUSTED = EscalationReason.ITERATIONS_EXHAUSTED
@@ -52,8 +52,12 @@ _CASES = {
     "degraded": (_DECISION, _DEGRADED, (_OWN_OR_CANCEL, 0, False, _NO_ROWS, False)),
     "missing": (_DECISION, None, (_OWN_OR_CANCEL, 0, False, _NO_ROWS, False)),
     "accept": (_EXHAUSTED, _FULL, (_EXHAUSTED_KINDS, 1, True, _REASON_ONLY, True)),
-    "retry": (_BLOCKED, _FULL, (_RETRY_OR_CANCEL, 0, False, _REASON_ONLY, True)),
-    "retry, no packet": (_STUCK, None, (_RETRY_OR_CANCEL, 0, False, _NO_ROWS, True)),
+    "retry": (
+        _BLOCKED,
+        _FULL,
+        ([*_ANSWER_KINDS[:2], *_RETRY_OR_CANCEL], 1, True, _REASON_ONLY, True),
+    ),
+    "retry, no packet": (_STUCK, None, (_RETRY_OR_CANCEL, 1, False, _NO_ROWS, True)),
 }
 
 
