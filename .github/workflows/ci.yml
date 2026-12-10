@@ -37,6 +37,9 @@ jobs:
       - name: Run static checks
         run: uv run --locked poe static
 
+      - name: Test the CI scripts
+        run: uv run --locked poe ci-scripts
+
   tests:
     name: tests (${{ matrix.os }}, shard ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}

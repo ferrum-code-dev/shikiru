@@ -11,6 +11,8 @@ import pytest
 from shikiru.process import ProcessResult, SubprocessRunner
 from tests.support.waiting import SHORT_WAIT_SECONDS
 
+pytestmark = pytest.mark.ci_scripts
+
 GATE_SCRIPT = Path(__file__).parents[2] / ".github" / "scripts" / "ci-gate.sh"
 GATE_JOB = "gate"
 MACOS = "macos-15"
