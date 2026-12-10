@@ -269,6 +269,17 @@ the result. A demonstrated external failure escalates with its reason and eviden
 tip is rebased and verified again if needed, then published with the same expected-head lease and
 restart reconciliation as feedback; no check repair posts review replies. A hold stops the round,
 and closure or merge ends it. A remote head change blocks publication instead of overwriting it.
+Before every check-repair analysis the round compares its frozen head and failures with the
+current PR status. When the head moved or a rerun changed the failing runs, the round ends
+without a repair and records the current head as observed. Normal check intake can then accept a
+moved failing head even when an earlier repair was published, and starts a round on current
+evidence; the Leader never analyses the stale snapshot. When the current checks are pending the
+round waits. When they pass the round ends without a repair and records the head it passed on;
+later intake accepts that head as the one the pull request is on, so a later failure is repaired.
+When evidence is unavailable the round blocks with the current head and runs. A round that ends
+without a repair is not an attempt and does not count toward the limit. A later failure starts a new round even on a previously repaired head, preserving earlier evidence
+and publication history; a head that moved after the engine published is stopped as normal intake
+stops it.
 
 For settled GitHub Actions failures, runnerless recovery first matches each check to a job in its
 workflow run and requires a cancelled job with both runner identity fields present but empty or null
