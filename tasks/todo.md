@@ -448,3 +448,8 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 - [x] Analyse current run links when a blocked retry returns to a previously repaired head, preserving history and the attempt limit.
 - [x] Resume pending check repairs when polling observes settled checks, keeping auto-merge withdrawn while a round is active.
 - [x] Recover a marked interrupted worktree removal with a missing `.git` link and preserve unmarked or retained work.
+
+### Muse multi-run usage and cost (T-210)
+
+- [x] Sum `run.usage` across all runs of one `muse exec` process keyed by `command_id`, and price all session-log completions since the start mark only when their count matches the summed stream call count, leaving cost unknown on mismatch rather than pricing a truncated subset.
+  - Acceptance: integration tests emit two runs in one process, asserting summed tokens and a priced cost; the mismatch case asserts unknown cost. `docs/design.md` states the summing and strict-matching rule.

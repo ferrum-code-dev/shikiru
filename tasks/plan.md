@@ -510,3 +510,12 @@ repair and its published tip.
 
 CI repair: finish a marked interrupted worktree removal when its `.git` link has already gone,
 while retaining unmarked roots and work that the caller requires keeping.
+
+## Muse multi-run usage and cost (T-210)
+
+One `muse exec` process can emit several runs (the prompt run plus background-terminal runs). Each
+`run.usage` covers only its own run, so keeping only the last one undercounts tokens and leaves cost
+unknown. Muse now sums `run.usage` across all runs of one process keyed by `command_id`, prices
+session-log completions since the start mark only when their count matches the summed stream call
+count, and otherwise leaves cost unknown rather than pricing a truncated subset. A last run without
+`run.usage` still keeps the earlier runs.

@@ -547,7 +547,7 @@ rejects the command. Dismissal records `engine_fault_dismissed`, closing the ope
 writing `engine_recovered`. The event stays in history, and a later failure of the same task and
 scope opens a new streak.
 
-Codex and Muse may record API-equivalent estimates using OpenRouter’s public model list, refreshed daily and retained locally for outages. Exact vendor-prefixed IDs are used; after a Muse exact miss, `-1.0` is removed in full, or otherwise a trailing `.0` is removed. Missing model or cache prices leave the cost unknown. New calls are priced individually at their prompt-length tier, while previously recorded usage is not re-priced. Claude retains its provider-reported cost.
+Codex and Muse may record API-equivalent estimates using OpenRouter’s public model list, refreshed daily and retained locally for outages. Exact vendor-prefixed IDs are used; after a Muse exact miss, `-1.0` is removed in full, or otherwise a trailing `.0` is removed. Missing model or cache prices leave the cost unknown. New calls are priced individually at their prompt-length tier, while previously recorded usage is not re-priced. Claude retains its provider-reported cost. Muse sums `run.usage` across all runs of one `muse exec` process keyed by `command_id`, and prices the session-log completions since the turn's start mark only when their count matches the summed stream call count; a mismatch leaves the cost unknown rather than pricing a truncated subset.
 
 Usage preserves provenance and uncertainty: absent tokens/cost/context/billing are not invented,
 and quota readings can be stale. A window whose known reset has passed shows as unknown (`○ --%`,

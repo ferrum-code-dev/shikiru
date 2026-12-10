@@ -120,6 +120,7 @@ _IDEMPOTENCY_KEY_KEY = "idempotency_key"
 _CALL_ID_KEY = "call_id"
 _DETAIL_KEYS = ("command", "description")
 _MODELS_KEY = "models"
+_COMMAND_ID_KEY = "command_id"
 _INPUT_TOKENS_KEY = "input_tokens"
 _OUTPUT_TOKENS_KEY = "output_tokens"
 _CACHED_TOKENS_KEY = "cached_tokens"
@@ -223,7 +224,7 @@ class MuseTurnParser:
     ) -> None:
         self._pricer = pricer
         self._prices = prices or {}
-        self._model_entries: list[object] = []
+        self._run_models: dict[str, list[object]] = {}
         self._clock = clock
         self._reset_time = reset_time
         self._watch = watch
@@ -402,13 +403,19 @@ class MuseTurnParser:
         return matches[0] if len(matches) == 1 else None
 
     def _usage(self, payload: Mapping[str, Any]) -> list[AgentSignal]:
-        self._model_entries = _models(payload.get(_MODELS_KEY))
-        self._totals = _turn_totals(self._model_entries)
+        entries = _models(payload.get(_MODELS_KEY))
+        command_id = _optional_text(payload, _COMMAND_ID_KEY)
+        key = command_id if command_id is not None else f"{_COMMAND_ID_KEY}:{len(self._run_models)}"
+        self._run_models[key] = entries
+        self._totals = _turn_totals(self._combined_entries())
         windows = _allowance_windows(payload.get(_ALLOWANCE_KEY))
         if not windows:
             return []
         self._windows = windows
         return [QuotaReported(windows)]
+
+    def _combined_entries(self) -> list[object]:
+        return [entry for entries in self._run_models.values() for entry in entries]
 
     def _reports(self) -> list[AgentSignal]:
         if self._watch.mark is None:
@@ -485,7 +492,8 @@ class MuseTurnParser:
 
     def _cumulative_usage(self, totals: _TurnTotals, progress: SessionLogProgress) -> Usage:
         base = self._initial_usage
-        progress = _matched_progress(progress, _stream_call_count(self._model_entries))
+        entries = self._combined_entries()
+        call_count = _stream_call_count(entries)
         cache_write_tokens = _cache_write_tokens(totals, progress)
         usage = Usage(
             input_tokens=base.input_tokens
@@ -517,8 +525,8 @@ class MuseTurnParser:
             )
             for completion in progress.completions
         ]
-        if not calls and len(self._model_entries) == 1:
-            entry = _mapping(self._model_entries[0])
+        if not calls and len(entries) == 1:
+            entry = _mapping(entries[0])
             name = _optional_text(entry, MODEL_KEY)
             if name is not None and entry.get(CALLS_KEY) == 1:
                 calls = [
@@ -532,11 +540,15 @@ class MuseTurnParser:
                         ),
                     )
                 ]
-        return (
-            usage
-            if self._pricer is None
-            else self._pricer(base, usage, self._prices, "meta", calls)
-        )
+        if self._pricer is None:
+            return usage
+        if (
+            progress.completions
+            and call_count is not None
+            and len(progress.completions) != call_count
+        ):
+            return usage
+        return self._pricer(base, usage, self._prices, "meta", calls)
 
 
 class MuseTurnSequence(TurnProcessSequence):
@@ -807,21 +819,6 @@ def _stream_call_count(models: Sequence[object]) -> int | None:
             return None
         total += calls
     return total
-
-
-def _matched_progress(progress: SessionLogProgress, call_count: int | None) -> SessionLogProgress:
-    if call_count is None or len(progress.completions) <= call_count:
-        return progress
-    completions = progress.completions[:call_count]
-    writes: dict[str, int] = {}
-    for completion in completions:
-        writes[completion.model] = writes.get(completion.model, 0) + completion.cache_write_tokens
-    return SessionLogProgress(
-        compactions=progress.compactions,
-        latest_prompt_tokens=progress.latest_prompt_tokens,
-        cache_write_by_model=writes,
-        completions=completions,
-    )
 
 
 def _cache_write_tokens(totals: _TurnTotals, progress: SessionLogProgress) -> int:

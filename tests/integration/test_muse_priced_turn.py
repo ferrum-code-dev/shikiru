@@ -16,6 +16,7 @@ from shikiru.engine.agents import AgentPool
 from shikiru.plugins.agents.muse.agent import create
 from shikiru.plugins.agents.muse.options import (
     CACHED_TOKENS_KEY,
+    CALLS_KEY,
     EVENT_KIND_KEY,
     INPUT_TOKENS_KEY,
     MODEL_COMPLETED_EVENT,
@@ -25,9 +26,15 @@ from shikiru.plugins.agents.muse.options import (
     PAYLOAD_EVENT_KEY,
     RECORD_PAYLOAD_KEY,
     RECORD_PAYLOAD_TYPE_KEY,
+    RECORD_STREAM_KEY,
+    RUN_TERMINAL_COMPLETED_TYPE,
+    RUN_USAGE_TYPE,
     SESSION_LOG_FILENAME,
     SESSION_PAYLOAD_TYPE,
     SESSIONS_DIRECTORY,
+    STREAM_ID_KEY,
+    STREAM_KIND_KEY,
+    STREAM_KIND_SESSION,
     USAGE_KEY,
     XDG_DATA_HOME_ENV_VAR,
 )
@@ -55,6 +62,51 @@ def _session_log_path(data_home: Path) -> Path:
         *_SESSION_LOG_DATE,
         _SESSION_ID,
         SESSION_LOG_FILENAME,
+    )
+
+
+def _usage_line(command_id: str, input_tokens: int, output_tokens: int, calls: int) -> str:
+    return json.dumps(
+        {
+            RECORD_STREAM_KEY: {STREAM_KIND_KEY: "run", STREAM_ID_KEY: command_id},
+            RECORD_PAYLOAD_TYPE_KEY: RUN_USAGE_TYPE,
+            RECORD_PAYLOAD_KEY: {
+                "command_id": command_id,
+                "models": [
+                    {
+                        MODEL_KEY: _MODEL,
+                        INPUT_TOKENS_KEY: input_tokens,
+                        CACHED_TOKENS_KEY: 0,
+                        OUTPUT_TOKENS_KEY: output_tokens,
+                        CALLS_KEY: calls,
+                    }
+                ],
+                "allowance": None,
+            },
+        }
+    )
+
+
+def _completed_line(text: str = "OK") -> str:
+    return json.dumps(
+        {
+            RECORD_STREAM_KEY: {STREAM_KIND_KEY: "run", STREAM_ID_KEY: "cmd2"},
+            RECORD_PAYLOAD_TYPE_KEY: RUN_TERMINAL_COMPLETED_TYPE,
+            RECORD_PAYLOAD_KEY: {"text": text},
+        }
+    )
+
+
+def _session_line() -> str:
+    return json.dumps(
+        {
+            RECORD_STREAM_KEY: {
+                STREAM_KIND_KEY: STREAM_KIND_SESSION,
+                STREAM_ID_KEY: _SESSION_ID,
+            },
+            RECORD_PAYLOAD_TYPE_KEY: "runtime.command.accepted",
+            RECORD_PAYLOAD_KEY: {},
+        }
     )
 
 
@@ -138,7 +190,7 @@ async def test_muse_turn_uses_saved_prices_and_runtime_model(
     assert usage.cost_usd == 32358 + 18 * 2
 
 
-async def test_muse_turn_prices_only_stream_counted_calls_with_trailing_session_completions(
+async def test_muse_turn_leaves_cost_unknown_when_session_log_has_extra_completions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install_fake_muse(tmp_path, monkeypatch)
@@ -193,5 +245,71 @@ async def test_muse_turn_prices_only_stream_counted_calls_with_trailing_session_
     turn = await agent.start_turn(spec)
     signals = [signal async for signal in turn.signals()]
     usage = next(signal.usage for signal in signals if isinstance(signal, UsageReported))
+    assert usage.cost_basis == "unknown"
+    assert usage.cost_usd is None
+
+
+async def test_muse_turn_sums_usage_across_runs_of_one_process_and_prices_all_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_muse(tmp_path, monkeypatch)
+    data_home = tmp_path / "data"
+    install_fake_exec(
+        monkeypatch,
+        session_log=_session_log_path(data_home),
+        session_lines=[
+            _model_line(100, 10),
+            _model_line(400, 40),
+        ],
+        stream_lines=[
+            _session_line(),
+            _usage_line("cmd1", 100, 10, 1),
+            _usage_line("cmd2", 400, 40, 1),
+            _completed_line(),
+        ],
+    )
+    root = tmp_path / "project"
+    run_dir = root / ".shikiru/runs/T-1"
+    turn_dir = run_dir / "turns/01"
+    turn_dir.mkdir(parents=True)
+    prices = {
+        "data": [
+            {
+                "id": "meta/muse-ember",
+                "pricing": {
+                    "prompt": "1",
+                    "completion": "2",
+                    "input_cache_read": "3",
+                    "input_cache_write": "4",
+                },
+            }
+        ]
+    }
+    (root / ".shikiru/openrouter-models.json").write_text(
+        json.dumps({"saved_at": TASK_CREATED_AT.isoformat(), "response": json.dumps(prices)}),
+        encoding="utf-8",
+    )
+    clock = FakeClock(TASK_CREATED_AT)
+    registry = AgentRegistry()
+    registry.register("muse", create)
+    settings = make_settings(agents={"muse": AgentConfig(options={})})
+    agent = AgentPool(registry.create, SubprocessRunner(), settings, clock).get("muse")
+    spec = TurnSpec(
+        rung=Rung("muse", "default"),
+        role="implementer",
+        prompt="test",
+        cwd=root,
+        run_dir=run_dir,
+        turn_dir=turn_dir,
+        add_dirs=(),
+        env={XDG_DATA_HOME_ENV_VAR: str(data_home)},
+        session_id=None,
+        usage=None,
+    )
+    turn = await agent.start_turn(spec)
+    signals = [signal async for signal in turn.signals()]
+    usage = next(signal.usage for signal in signals if isinstance(signal, UsageReported))
+    assert usage.input_tokens == 500
+    assert usage.output_tokens == 50
     assert usage.cost_basis == "api_equivalent"
-    assert usage.cost_usd == 32358 + 18 * 2
+    assert usage.cost_usd == 500 + 50 * 2
