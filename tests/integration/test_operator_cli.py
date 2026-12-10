@@ -14,11 +14,12 @@ import pytest
 from shikiru.bootstrap import build_operator
 from shikiru.clock import SystemClock
 from shikiru.config.loader import load_settings
-from shikiru.domain.commands import Submit
+from shikiru.domain.commands import Cancel, Pause, Resume, Retry, Submit
 from shikiru.domain.escalation import options_for
 from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import EscalationReason, Hold, Status, Step
 from shikiru.engine.daemon import EngineLock
+from shikiru.errors import EXIT_WAIT_TIMEOUT
 from shikiru.operator.lifecycle import PALETTE_COMMAND, ProjectLifecycle, StartResult
 from shikiru.paths import engine_lock_path, state_db_path
 from shikiru.process import SubprocessRunner
@@ -332,6 +333,15 @@ async def test_task_lists_and_shows_tasks_in_human_and_json_output(tmp_path: Pat
         pytest.param(("task", "T-1", "--status", "queued"), id="status-with-task-id"),
         pytest.param(("task", "--status", "bogus"), id="unknown-status"),
         pytest.param(("status", "T-1"), id="status-no-longer-takes-a-task"),
+        pytest.param(("task", "T-1", "--pause", "--cancel"), id="two-actions"),
+        pytest.param(("task", "--pause"), id="action-without-id"),
+        pytest.param(("task", "--wait"), id="wait-without-id"),
+        pytest.param(("task", "T-1", "--now"), id="now-without-pause"),
+        pytest.param(("task", "T-1", "--resume", "--now"), id="now-with-other-action"),
+        pytest.param(("task", "T-1", "--timeout", "5"), id="timeout-without-wait"),
+        pytest.param(("task", "T-1", "--pause", "--timeout", "5"), id="timeout-with-other-action"),
+        pytest.param(("task", "T-1", "--wait", "--timeout", "-1"), id="negative-timeout"),
+        pytest.param(("task", "T-1", "--cancel", "--status", "queued"), id="status-with-action"),
     ],
 )
 async def test_task_rejects_invalid_usage_without_output(
@@ -347,6 +357,135 @@ async def test_task_rejects_invalid_usage_without_output(
     assert code == 2
     assert stdout == ""
     assert stderr
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        pytest.param(("--pause",), (Pause, False), id="pause"),
+        pytest.param(("--pause", "--now"), (Pause, True), id="pause-now"),
+        pytest.param(("--resume",), (Resume, False), id="resume"),
+        pytest.param(("--retry",), (Retry, False), id="retry"),
+        pytest.param(("--cancel",), (Cancel, False), id="cancel"),
+    ],
+)
+async def test_task_actions_queue_their_command_for_the_task(
+    tmp_path: Path,
+    arguments: tuple[str, ...],
+    expected: tuple[type[Pause | Resume | Retry | Cancel], bool],
+) -> None:
+    await _git_project(tmp_path)
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+    assert code == 0
+    assert stderr == ""
+    connection = Database(state_db_path(tmp_path)).connect()
+    queue = CommandQueue(connection, SystemClock())
+    try:
+        code, stdout, stderr = await _cli(tmp_path, "task", "T-1", *arguments)
+
+        assert code == 0
+        assert stderr == ""
+        assert "C-1" in stdout
+        [queued] = queue.pending()
+        command_type, now = expected
+        assert isinstance(queued.command, command_type)
+        assert queued.command.task_id == "T-1"
+        assert getattr(queued.command, "now", False) is now
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "exit_code", "ack_status"),
+    [
+        pytest.param("applied", 0, "done", id="applied"),
+        pytest.param("rejected", 4, "rejected", id="rejected"),
+    ],
+)
+async def test_task_action_json_acknowledges_the_engine_outcome(
+    tmp_path: Path, outcome: str, exit_code: int, ack_status: str
+) -> None:
+    await _git_project(tmp_path)
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+    assert code == 0
+    assert stderr == ""
+    connection = Database(state_db_path(tmp_path)).connect()
+    queue = CommandQueue(connection, SystemClock())
+    lock = EngineLock(engine_lock_path(tmp_path))
+    lock.acquire()
+    try:
+        cli_task = asyncio.create_task(_cli(tmp_path, "--json", "task", "T-1", "--cancel"))
+        await wait_until(lambda: bool(queue.pending()), timeout=PROCESS_WAIT_SECONDS)
+        command = queue.pending()[0]
+        if outcome == "applied":
+            queue.mark_done(command.id, {})
+        else:
+            queue.mark_rejected(command.id, {"error": "no such task"})
+        code, stdout, stderr = await cli_task
+    finally:
+        lock.release()
+        connection.close()
+
+    assert code == exit_code
+    assert stderr == ""
+    acknowledgement = json.loads(stdout)
+    assert acknowledgement["status"] == ack_status
+    assert acknowledgement["id"] == command.id
+
+
+@pytest.mark.parametrize("status", [Status.DONE, Status.CANCELLED, Status.ESCALATED])
+async def test_task_wait_shows_a_task_that_needs_nothing_more(
+    tmp_path: Path, status: Status
+) -> None:
+    await _git_project(tmp_path)
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+    assert code == 0
+    assert stderr == ""
+    connection = Database(state_db_path(tmp_path)).connect()
+    clock = FakeClock(START)
+    task = seed_task(connection, clock, title="settled work")
+    TaskStore(connection, clock).apply_transition(
+        task.id, Transition.stay(task, step=Step.CONSULT, status=status)
+    )
+    connection.close()
+
+    code, stdout, stderr = await _cli(tmp_path, "task", task.id, "--wait")
+    assert code == 0
+    assert stderr == ""
+    assert "settled work" in stdout
+
+    code, stdout, stderr = await _cli(tmp_path, "--json", "task", task.id, "--wait")
+    assert code == 0
+    assert stderr == ""
+    assert json.loads(stdout)["task"]["status"] == status.value
+
+
+async def test_task_wait_times_out_with_its_own_exit_code(tmp_path: Path) -> None:
+    await _git_project(tmp_path)
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+    assert code == 0
+    assert stderr == ""
+    connection = Database(state_db_path(tmp_path)).connect()
+    task = seed_task(connection, FakeClock(START))
+    connection.close()
+
+    code, stdout, stderr = await _cli(tmp_path, "task", task.id, "--wait", "--timeout", "0")
+
+    assert code == EXIT_WAIT_TIMEOUT
+    assert stdout == ""
+    assert task.id in stderr
+    assert "timed out" in stderr
+
+
+async def test_task_wait_reports_an_unknown_task(tmp_path: Path) -> None:
+    await _git_project(tmp_path)
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+    assert code == 0
+    assert stderr == ""
+
+    _assert_unknown_task_status(
+        await _cli(tmp_path, "task", "T-999", "--wait", "--timeout", "0"), tmp_path, "T-999"
+    )
 
 
 @pytest.mark.parametrize("partial_state", [False, True])

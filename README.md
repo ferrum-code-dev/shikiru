@@ -123,7 +123,7 @@ Commands find the nearest `.shikiru/` above the current directory. Use `--projec
 | `restart` | Stop and start the engine so it runs installed code. `--kill-session` also replaces the tmux session. |
 | `submit "REQUEST"` | Queue work and print its task ID. |
 | `status` | Engine, queue, tasks, escalations, usage. `--watch` for updates. |
-| `task` | List tasks; `--status STATUS` filters and repeats. `task T-1` shows one task. |
+| `task` | List tasks; `--status STATUS` filters and repeats. `task T-1` shows one task. `task T-1` with `--pause [--now]`, `--resume`, `--retry`, `--cancel` or `--wait [--timeout SECONDS]` controls it. |
 | `ls` | List project sessions. |
 | `attach` | Attach to the selected project (default: current), or pick a numbered session. |
 | `doctor` | Diagnose requirements, config, plugins and state. `--probe` adds live checks. |
@@ -134,6 +134,8 @@ shikiru submit --mode implement --complexity high --priority 10 --after T-1 "Imp
 shikiru status --watch
 shikiru task --status running --status escalated
 shikiru task T-2
+shikiru task T-2 --pause --now
+shikiru task T-2 --wait --timeout 600
 shikiru --json status
 shikiru --project /path/to/project --set orchestration.max_parallel=1 start
 ```
@@ -144,6 +146,13 @@ shikiru --project /path/to/project --set orchestration.max_parallel=1 start
   stopped. Closing it disconnects every attached client and terminates the processes in its panes,
   including the dashboard. Run it from a shell outside that session, since closing the session also
   ends the command running in it. `restart` then creates a new session.
+- `task T-n` takes at most one action. Actions act at once and ask no confirmation; the engine's
+  acknowledgement is printed, and a rejected command exits 4. `--now` belongs to `--pause` and
+  `--timeout` to `--wait`. `--wait` returns once the task is done, cancelled or escalated (at once if it
+  already is) and prints it; it exits 5 when `--timeout` seconds pass first, or `[cli]
+  wait_timeout_seconds` (default 3600) without the option. Usage errors exit 2.
+- Escalation decisions, prioritize, message, rung changes, peek, take-over, hand-back, export, command history, diff, the
+  wizard and fault dismissal are available only through MCP and the dashboard.
 - A task ID means the request was recorded, not finished. Check `status`, `task T-n` or the dashboard.
 - Deleting `.shikiru/` loses its state. `init` creates new state; it does not recover old tasks.
 - One attached client per project session. Detach the first client before attaching from another terminal.

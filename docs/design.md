@@ -468,10 +468,17 @@ missing data. Export writes retained evidence as Markdown/JSON, optionally inclu
 without changing engine state. Command history and diagnostics expose delivery failures, engine
 faults and resource conditions.
 
-CLI provides setup/lifecycle/status/discovery and read-only task views: `status` shows the project,
-`task` lists tasks (`--status`, repeatable) and `task ID` shows one task's detail. Its JSON results
-(`task` lists task summaries, `task ID` returns the MCP `get_task` result) support scripts. MCP
-additionally exposes task controls, decisions, session peeks and event waiting. SSH supports
+CLI provides setup/lifecycle/status/discovery and task views and controls: `status` shows the project,
+`task` lists tasks (`--status`, repeatable) and `task ID` shows one task's detail. `task ID` with
+exactly one of `--pause [--now]`, `--resume`, `--retry`, `--cancel` or `--wait [--timeout S]` sends the
+matching operator command and prints its acknowledgement (a rejected command exits 4), without a
+confirmation prompt. `--wait` polls task state on the injected clock until the task is done, cancelled or
+escalated, then prints it; it exits 5 after `--timeout` seconds, defaulting to `[cli] wait_timeout_seconds`.
+Usage errors, such as several actions, an action without an ID or a modifier without its action, exit 2.
+JSON results (`task` lists task summaries, `task ID` returns the MCP `get_task` result, actions return the
+acknowledgement) support scripts. MCP and the dashboard additionally expose escalation decisions, prioritization,
+guidance messages, rung changes, session peeks, take-over and hand-back, export, command history, diffs, fault
+dismissal and event waiting; the CLI deliberately omits them. SSH supports
 remote discovery and attachment, not a separate distributed scheduler. Discovery isolates stale-project errors so
 healthy sessions stay usable, and offers explicit repair actions without mutating project state.
 Shikiru admits one attached client per project session; direct raw tmux use is outside that policy.

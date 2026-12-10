@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sys
@@ -31,10 +30,9 @@ from shikiru.bootstrap import (
     run_palette,
 )
 from shikiru.cli.context import CliState, project_root, selected_project_dir, state_from
-from shikiru.cli.execution import emit_value, fail
+from shikiru.cli.execution import emit_ack, emit_value, fail, run_async
 from shikiru.cli.remote import dispatch_to_host
 from shikiru.cli.render import (
-    ack_renderable,
     doctor_renderable,
     error_renderable,
     init_renderable,
@@ -54,14 +52,12 @@ from shikiru.config.settings import ComplexityName
 from shikiru.domain.levels import next_quota_reset
 from shikiru.domain.tasks import Mode
 from shikiru.errors import (
-    EXIT_COMMAND_REJECTED,
     EXIT_GENERIC_ERROR,
     EXIT_USAGE_ERROR,
     ProcessReplacementError,
     ShikiruError,
     UsageError,
 )
-from shikiru.operator.commands import Ack, AckStatus
 from shikiru.operator.lifecycle import (
     CLI_DASH_COMMAND,
     CLI_ENGINE_COMMAND,
@@ -86,7 +82,7 @@ from shikiru.ui.tokens import (
 from shikiru.view_log import CLI_VIEW_COMMAND
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Callable
     from datetime import datetime
 
     from typer._click.core import Context as ClickContext
@@ -265,9 +261,9 @@ def init(
         selected = selected_project_dir(state)
         root = selected if selected is not None else Path.cwd().resolve()
         if yes:
-            config_path = _run(build_project_detectors(root).initialize())
+            config_path = run_async(build_project_detectors(root).initialize())
         else:
-            wizard_result = _run(run_init_wizard(root))
+            wizard_result = run_async(run_init_wizard(root))
             if wizard_result is None:
                 return
             config_path = wizard_result.config_path
@@ -311,7 +307,7 @@ def start(
     try:
         state = state_from(context)
         root = project_root(state)
-        result = _run(
+        result = run_async(
             build_lifecycle().start(
                 root,
                 state.overrides,
@@ -335,7 +331,7 @@ def stop(
     try:
         state = state_from(context)
         root = project_root(state)
-        result = _run(build_lifecycle().stop(root, state.overrides, kill_session=kill_session))
+        result = run_async(build_lifecycle().stop(root, state.overrides, kill_session=kill_session))
     except ShikiruError as error:
         fail(error)
     emit_ack(state, result, stopping=True)
@@ -352,7 +348,7 @@ def restart(
     try:
         state = state_from(context)
         root = project_root(state)
-        result = _run(
+        result = run_async(
             build_lifecycle().restart(root, state.overrides, force=force, kill_session=kill_session)
         )
     except ShikiruError as error:
@@ -370,7 +366,7 @@ def list_sessions(
     try:
         state = state_from(context)
         lister, _ = build_session_tools(state.overrides)
-        listing = _run(lister.list_sessions())
+        listing = run_async(lister.list_sessions())
     except ShikiruError as error:
         fail(error)
     if state.json_output or json_output:
@@ -399,7 +395,7 @@ def attach(
         state = state_from(context)
         lister, attacher = build_session_tools(state.overrides)
         root = _attach_project_root(state)
-        _run(_attach_from_cli(lister, attacher, root))
+        run_async(_attach_from_cli(lister, attacher, root))
     except ShikiruError as error:
         fail(error)
 
@@ -518,7 +514,7 @@ def submit(
         settings = load_settings(root, state.overrides)
         services = build_operator(root, settings)
         try:
-            ack = _run(
+            ack = run_async(
                 services.commands.submit_task(
                     request,
                     mode=mode,
@@ -556,7 +552,7 @@ def status(
         clock = build_clock()
         services = build_operator(root, settings, clock=clock)
         try:
-            _run(
+            run_async(
                 status_loop(
                     services,
                     state,
@@ -582,7 +578,7 @@ def doctor(
     try:
         state = state_from(context)
         root = project_root(state)
-        report = _run(build_doctor(root).run(state.overrides, probe=probe))
+        report = run_async(build_doctor(root).run(state.overrides, probe=probe))
     except ShikiruError as error:
         fail(error)
     if state.json_output:
@@ -601,7 +597,7 @@ def engine(context: typer.Context) -> None:
         state = state_from(context)
         root = project_root(state)
         process = build_engine_process(root, load_settings(root, state.overrides))
-        _run(process.run())
+        run_async(process.run())
     except ShikiruError as error:
         fail(error)
 
@@ -620,7 +616,7 @@ def dash(
         if home == (task is not None):
             message = "dash requires exactly one of --home or --task"
             raise UsageError(message)
-        _run(run_dashboard(root, state.overrides, None if home else task))
+        run_async(run_dashboard(root, state.overrides, None if home else task))
     except ShikiruError as error:
         fail(error)
 
@@ -641,7 +637,7 @@ def palette(
         if project is None:
             project = os.environ.get(PROJECT_DIR_ENV_VAR)
         root = project_root(CliState(project, state.json_output, state.overrides))
-        _run(run_palette(root, state.overrides, origin_pane))
+        run_async(run_palette(root, state.overrides, origin_pane))
     except ShikiruError as error:
         fail(error)
 
@@ -708,22 +704,3 @@ async def _watch_status(
             continue
         last_version = version
         next_reset = render()
-
-
-def emit_ack(
-    state: CliState,
-    ack: Ack,
-    *,
-    stopping: bool = False,
-) -> None:
-    """Render an acknowledgement and map rejected commands to their exit code."""
-    if state.json_output:
-        typer.echo(ack.model_dump_json())
-    else:
-        human_console().print(ack_renderable(ack, stopping=stopping))
-    if ack.status is AckStatus.REJECTED:
-        raise typer.Exit(code=EXIT_COMMAND_REJECTED)
-
-
-def _run[T](operation: Awaitable[T]) -> T:
-    return asyncio.run(operation)
