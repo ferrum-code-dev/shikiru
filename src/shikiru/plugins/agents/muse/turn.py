@@ -494,7 +494,8 @@ class MuseTurnParser:
         base = self._initial_usage
         entries = self._combined_entries()
         call_count = _stream_call_count(entries)
-        cache_write_tokens = _cache_write_tokens(totals, progress)
+        reconciled = call_count is not None and len(progress.completions) == call_count
+        cache_write_tokens = _cache_write_tokens(totals, progress, reconciled=reconciled)
         usage = Usage(
             input_tokens=base.input_tokens
             + totals.input_tokens
@@ -525,9 +526,7 @@ class MuseTurnParser:
             )
             for completion in progress.completions
         ]
-        if self._pricer is None:
-            return usage
-        if call_count is None or len(progress.completions) != call_count:
+        if self._pricer is None or not reconciled:
             return usage
         return self._pricer(base, usage, self._prices, "meta", calls)
 
@@ -802,17 +801,17 @@ def _stream_call_count(models: Sequence[object]) -> int | None:
     return total
 
 
-def _cache_write_tokens(totals: _TurnTotals, progress: SessionLogProgress) -> int:
+def _cache_write_tokens(
+    totals: _TurnTotals, progress: SessionLogProgress, *, reconciled: bool
+) -> int:
     fully_reported = sum(
         reported
         for model, reported in totals.reported_cache_writes.items()
         if model not in totals.omitted_cache_write_models
     )
+    logged: Mapping[str, int] = progress.cache_write_by_model if reconciled else {}
     return fully_reported + sum(
-        max(
-            totals.reported_cache_writes.get(model, 0),
-            progress.cache_write_by_model.get(model, 0),
-        )
+        max(totals.reported_cache_writes.get(model, 0), logged.get(model, 0))
         for model in totals.omitted_cache_write_models
     )
 
