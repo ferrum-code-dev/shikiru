@@ -44,11 +44,11 @@ FAKE_OVERRIDES = (
 
 
 async def _status(project_root: Path, environment: dict[str, str]) -> dict[str, object] | None:
-    code, stdout, _ = await run_cli(project_root, environment, "--json", "status", TASK_ID)
+    code, stdout, _ = await run_cli(project_root, environment, "--json", "task", TASK_ID)
     if code != 0:
         return None
     value = json.loads(stdout)
-    return cast("dict[str, object]", value) if isinstance(value, dict) else None
+    return {"task": value} if isinstance(value, dict) else None
 
 
 def _task_data(status: dict[str, object]) -> dict[str, object] | None:

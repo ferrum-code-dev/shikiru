@@ -429,7 +429,7 @@ code, pre, .terminal { font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, Cons
     <div class="below">
       <h2>Status fixture</h2>
       <p>The task list is a coherent synthetic snapshot: escalated first, then all active tasks, queued tasks, and the latest completed task last. The displayed project counts describe the complete snapshot. Task, escalation, and usage groups are subsections within Details. The quota header is <code>Quota used 5h/7d</code> and the intrinsic table keeps two spaces between columns. Only recorded <code>5h</code> and <code>7d</code> windows use two unlabeled gauges; exact <code>primary</code> and <code>secondary</code> windows also use unlabeled gauges in that order, while other reported names remain visible. An unknown task ID has a concise not-found error and Repair.</p>
-      <p>The outside-terminal Task layout selector appears only for <code>status T-n</code>, with the approved Operator briefing selected by default. Current remains available to compare the existing known-task output. Task ledger keeps the project-style identity row, compact progress facts, latest report and event, branch, and full session facts; Operator briefing puts escalation or decision context first, then recorded step/hold facts when present, latest report and event, branch, and full session facts; Evidence view keeps all recorded reports, newest-first event history, branch facts, and complete session identities. The same active <code>T-42</code>, escalated <code>T-41</code>, and completed <code>T-39</code> TaskDetail-shaped fixtures feed each proposal. Latest-only rows and bounded-history counts are stated, completed sessions stay closed, and <code>T-999</code> still fails regardless of layout. These are reference comparisons; runtime selection belongs to Task 275.</p>
+      <p>The outside-terminal Task layout selector appears only for <code>task T-n</code>, with the approved Operator briefing selected by default. Current remains available to compare the existing known-task output. Task ledger keeps the project-style identity row, compact progress facts, latest report and event, branch, and full session facts; Operator briefing puts escalation or decision context first, then recorded step/hold facts when present, latest report and event, branch, and full session facts; Evidence view keeps all recorded reports, newest-first event history, branch facts, and complete session identities. The same active <code>T-42</code>, escalated <code>T-41</code>, and completed <code>T-39</code> TaskDetail-shaped fixtures feed each proposal. Latest-only rows and bounded-history counts are stated, completed sessions stay closed, and <code>T-999</code> still fails regardless of layout. These are reference comparisons; runtime selection belongs to Task 275.</p>
     </div>
   </section>
 
@@ -466,7 +466,7 @@ const EXAMPLES = [
   {id: "submit", command: "shikiru submit \"Add retry handling\" --mode implement --complexity normal --priority 2 --after T-18 --leader codex:gpt-6-luna:high --implementer claude:claude-sonnet-4-5:high", scenarios: ["Applied", "Pending", "Rejected"]},
   {id: "usage_error", command: "shikiru submit", scenarios: ["Missing request"]},
   {id: "status", command: "shikiru status", scenarios: ["Project status", "Empty project"]},
-  {id: "task_status", command: "shikiru status T-42", scenarios: ["Task detail", "Escalated task", "Completed task", "Unknown task ID"]},
+  {id: "task_status", command: "shikiru task T-42", scenarios: ["Task detail", "Escalated task", "Completed task", "Unknown task ID"]},
   {id: "watch", command: "shikiru status --watch", scenarios: ["Plain updates"]},
   {id: "doctor", command: "shikiru doctor", scenarios: ["Passed", "Unsupported model ID", "Unsupported effort", "Cache suggestions"]},
   {id: "doctor_probe", command: "shikiru doctor --probe", scenarios: ["Probe passed", "Provider unavailable"]},
@@ -790,7 +790,7 @@ function commandView(command) {
 
 function newExample(id, scenario) {
   const example = EXAMPLES.find(item => item.id === id);
-  const taskCommand = scenario === "Unknown task ID" ? "shikiru status T-999" : scenario === "Escalated task" ? "shikiru status T-41" : scenario === "Completed task" ? "shikiru status T-39" : example.command;
+  const taskCommand = scenario === "Unknown task ID" ? "shikiru task T-999" : scenario === "Escalated task" ? "shikiru task T-41" : scenario === "Completed task" ? "shikiru task T-39" : example.command;
   const command = id === "task_status" ? taskCommand : example.command;
   const view = commandView(command);
   renderCommand(id, scenario, view);
@@ -1226,11 +1226,11 @@ function renderCommand(id, scenario, view) {
     if (scenario === "Applied") {
       appendOutcome(view, "success", "Task created");
       appendDetails(view, [["Task ID", "T-42"], ["Command", "C-43"], ["Request", "Add retry handling"]]);
-      appendActions(view, "Next step", [{label: "Progress", instruction: "Follow the task after the engine schedules it.", command: "shikiru status T-42"}]);
+      appendActions(view, "Next step", [{label: "Progress", instruction: "Follow the task after the engine schedules it.", command: "shikiru task T-42"}]);
     } else if (scenario === "Pending") {
       appendOutcome(view, "pending", "Task submission remains pending");
       appendDetails(view, [["Command", "C-43"], ["Task ID", "T-42"], ["State", "The engine has not applied this request."]]);
-      appendActions(view, "Next step", [{label: "Status", instruction: "Check the command after the engine handles it.", command: "shikiru status T-42"}]);
+      appendActions(view, "Next step", [{label: "Status", instruction: "Check the command after the engine handles it.", command: "shikiru task T-42"}]);
     } else {
       appendOutcome(view, "error", "The engine rejected the task request");
       appendDetails(view, [["Command", "C-43"], ["Task ID", "T-42"], ["Cause", "Dependency T-18 does not refer to an earlier existing task."]]);
@@ -1248,7 +1248,7 @@ function renderCommand(id, scenario, view) {
     if (id === "task_status" && scenario === "Unknown task ID") {
       appendOutcome(view, "error", "Task T-999 was not found");
       appendDetails(view, [["Task ID", "T-999"], ["Cause", "No task with this ID exists in the project database."]]);
-      appendActions(view, "Repair", [{label: "Tasks", instruction: "Find an existing task ID in the project status.", command: "shikiru status"}]);
+      appendActions(view, "Repair", [{label: "Tasks", instruction: "List the project's tasks and select an existing task ID.", command: "shikiru task"}]);
       return;
     }
     if (id === "task_status") {

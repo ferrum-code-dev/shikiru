@@ -122,7 +122,9 @@ Commands find the nearest `.shikiru/` above the current directory. Use `--projec
 | `stop` | Stop orchestration, keep state and panes. `--kill-session` also closes the tmux session. |
 | `restart` | Stop and start the engine so it runs installed code. `--kill-session` also replaces the tmux session. |
 | `submit "REQUEST"` | Queue work and print its task ID. |
-| `status` | Engine, queue, tasks, escalations, usage. `status T-1` for one task; `--watch` for updates. |
+| `status` | Engine, queue, tasks, escalations, usage. `--watch` for updates. |
+| `task` | List tasks; `--status STATUS` filters and repeats. `task T-1` shows one task. `task T-1` with `--pause [--now]`, `--resume`, `--retry`, `--cancel` or `--wait [--timeout SECONDS]` controls it. |
+| `escalation` | List open escalations. `escalation E-1` shows one; with `--answer TEXT`, `--retry [--rung AGENT:MODEL[:EFFORT]]`, `--accept` or `--cancel` it resolves it; with `--wait [--timeout SECONDS]` it waits. |
 | `ls` | List project sessions. |
 | `attach` | Attach to the selected project (default: current), or pick a numbered session. |
 | `doctor` | Diagnose requirements, config, plugins and state. `--probe` adds live checks. |
@@ -130,7 +132,14 @@ Commands find the nearest `.shikiru/` above the current directory. Use `--projec
 
 ```sh
 shikiru submit --mode implement --complexity high --priority 10 --after T-1 "Implement the accepted design"
-shikiru status T-2 --watch
+shikiru status --watch
+shikiru task --status running --status escalated
+shikiru task T-2
+shikiru task T-2 --pause --now
+shikiru task T-2 --wait --timeout 600
+shikiru escalation E-1 --answer "Use the existing parser"
+shikiru escalation E-1 --retry --rung claude:opus:high
+shikiru escalation --wait
 shikiru --json status
 shikiru --project /path/to/project --set orchestration.max_parallel=1 start
 ```
@@ -141,7 +150,20 @@ shikiru --project /path/to/project --set orchestration.max_parallel=1 start
   stopped. Closing it disconnects every attached client and terminates the processes in its panes,
   including the dashboard. Run it from a shell outside that session, since closing the session also
   ends the command running in it. `restart` then creates a new session.
-- A task ID means the request was recorded, not finished. Check `status` or the dashboard.
+- `task T-n` takes at most one action. Actions act at once and ask no confirmation; the engine's
+  acknowledgement is printed, and a rejected command exits 4. `--now` belongs to `--pause` and
+  `--timeout` to `--wait`. `--wait` returns once the task is done, cancelled or escalated (at once if it
+  already is) and prints it; it exits 5 when `--timeout` seconds pass first, or `[cli]
+  wait_timeout_seconds` (default 3600) without the option. Usage errors exit 2.
+- `escalation` lists open escalations and `escalation E-n` shows one. `escalation E-n` also takes at most one
+  resolution: `--answer TEXT`, `--retry` (with `--rung AGENT:MODEL[:EFFORT]` to re-run on another rung),
+  `--accept` or `--cancel`. Like task actions it acts at once, prints the engine's acknowledgement and exits 4 when
+  the command is rejected. `--wait` without an ID returns once an escalation is open and lists them; with an ID
+  it returns once that escalation is resolved and shows it (both at once when already so). An unknown ID exits 1,
+  and `--timeout` and exit 5 work as for `task`.
+- Prioritize, message, rung changes, peek, take-over, hand-back, export, command history, diff, the wizard and
+  fault dismissal are available only through MCP and the dashboard.
+- A task ID means the request was recorded, not finished. Check `status`, `task T-n` or the dashboard.
 - Deleting `.shikiru/` loses its state. `init` creates new state; it does not recover old tasks.
 - One attached client per project session. Detach the first client before attaching from another terminal.
 
@@ -254,7 +276,7 @@ retry opens a new PR. Once all checks have settled,
 Shikiru can analyse and repair failing checks, verify and publish a fix, and wait for checks on the
 new head. It escalates demonstrated external failures and exhausted repair attempts with their
 evidence. A pending check keeps it waiting. `orchestration.pr_check_max_attempts` (default `3`, per
-project) bounds the repair rounds. The task's dashboard briefing and Results fold, its `shikiru status`
+project) bounds the repair rounds. The task's dashboard briefing and Results fold, its `shikiru task T-n`
 detail (human and `--json`) and the MCP `get_task` result show the active (or interrupted) repair
 attempt and stage, the failing checks with their detail links, and — once attempts are exhausted —
 the exhaustion reason with the exact failing checks and detail links recorded by that escalation.

@@ -12,6 +12,7 @@ EXIT_GENERIC_ERROR = 1
 EXIT_USAGE_ERROR = 2
 EXIT_NOT_INITIALISED = 3
 EXIT_COMMAND_REJECTED = 4
+EXIT_WAIT_TIMEOUT = 5
 
 
 class ShikiruError(Exception):
@@ -52,6 +53,18 @@ class CommandRejectedError(ShikiruError):
     """The engine rejected an operator command."""
 
     exit_code = EXIT_COMMAND_REJECTED
+
+
+class WaitTimeoutError(ShikiruError):
+    """A `--wait` ran out of time before the awaited state was reached."""
+
+    exit_code = EXIT_WAIT_TIMEOUT
+
+    def __init__(self, description: str, timeout_seconds: float) -> None:
+        """Record what was awaited and the timeout that elapsed."""
+        super().__init__(f"timed out after {timeout_seconds:g} seconds waiting for {description}")
+        self.description = description
+        self.timeout_seconds = timeout_seconds
 
 
 class StaleTaskBranchError(ShikiruError):

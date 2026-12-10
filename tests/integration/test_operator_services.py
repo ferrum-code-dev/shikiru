@@ -49,7 +49,7 @@ from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.escalations import seed_escalation
 from tests.support.factories import LEADER_RUNG, LEADER_RUNG_2
-from tests.support.render import plain_text
+from tests.support.render import plain_text, task_text
 from tests.support.store import seed_task
 from tests.support.waiting import wait_until
 
@@ -281,9 +281,7 @@ async def test_status_watch_redraws_when_a_quota_reset_passes_without_a_state_ch
         status_loop(
             services,
             CliState(project=str(tmp_path), json_output=False, overrides=()),
-            None,
             True,
-            project_root_path=tmp_path,
             quota_warn_pct=50,
             quota_alert_pct=90,
             clock=clock,
@@ -435,7 +433,6 @@ async def test_task_detail_contains_events_reports_branches_and_sessions(
             },
         },
     ]
-    task_view = queries.human_status(task.id)
     project_outputs = {
         width: plain_text(
             status_renderable(
@@ -449,19 +446,7 @@ async def test_task_detail_contains_events_reports_branches_and_sessions(
         )
         for width in (80, 60, 40)
     }
-    task_outputs = {
-        width: plain_text(
-            status_renderable(
-                task_view,
-                width=width,
-                uptime_seconds=None,
-                quota_warn_pct=50,
-                quota_alert_pct=90,
-            ),
-            width=width,
-        )
-        for width in (80, 60, 40)
-    }
+    task_outputs = {width: task_text(queries, task.id, width=width) for width in (80, 60, 40)}
     project_compact = {width: "".join(output.split()) for width, output in project_outputs.items()}
     task_compact = {width: "".join(output.split()) for width, output in task_outputs.items()}
 
@@ -572,17 +557,7 @@ async def test_task_detail_surfaces_a_corrupt_report(
     with pytest.raises(InvalidTurnReportError):
         queries.get_task(task.id)
 
-    view = queries.human_status(task.id)
-    output = plain_text(
-        status_renderable(
-            view,
-            width=80,
-            uptime_seconds=None,
-            quota_warn_pct=50,
-            quota_alert_pct=90,
-        ),
-        width=80,
-    )
+    output = task_text(queries, task.id, width=80)
 
     assert task.id in output
     assert "invalid JSON in report" in output

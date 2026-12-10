@@ -112,7 +112,7 @@ data = {
     "fresh_disposable_home": True,
     "runtime_isolation": ["HOME", "XDG directories", "uv cache/tools/bin", "private tmux socket"],
     "installed_package_data_and_entrypoints": "verified" if os.environ["SMOKE_EXIT_STATUS"] == "0" else "incomplete",
-    "installed_cli_flows": ["interactive init wizard and Doctor", "init --yes", "doctor", "doctor cache suggestions in a disposable project", "start", "submit", "status", "ls", "picker attach", "named attach", "installed-package Textual workspace boundary", "stop and cleanup"],
+    "installed_cli_flows": ["interactive init wizard and Doctor", "init --yes", "doctor", "doctor cache suggestions in a disposable project", "start", "submit", "status", "task", "ls", "picker attach", "named attach", "installed-package Textual workspace boundary", "stop and cleanup"],
     "wizard_terminals": ["120x38", "68x16"],
     "picker_terminal": sys.argv[9],
     "small_picker_client_size": sys.argv[10],

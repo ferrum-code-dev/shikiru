@@ -59,6 +59,12 @@ class SessionSettings(ConfigModel):
     ssh_timeout_seconds: float = Field(gt=0)
 
 
+class CliSettings(ConfigModel):
+    """`[cli]`: limits for command-line waits."""
+
+    wait_timeout_seconds: float = Field(gt=0)
+
+
 class ResourcesConfig(ConfigModel):
     """`[orchestration.resources]`."""
 
@@ -357,6 +363,7 @@ class Settings(ConfigModel):
     project: ProjectConfig
     repo: RepoConfig = Field(default_factory=RepoConfig)
     sessions: SessionSettings
+    cli: CliSettings
     orchestration: OrchestrationConfig
     escalation: EscalationConfig
     agents: dict[str, AgentConfig] = Field(default_factory=dict)

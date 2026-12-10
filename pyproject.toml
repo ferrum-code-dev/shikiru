@@ -178,6 +178,7 @@ runtime-evaluated-decorators = [
 "src/shikiru/domain/steps.py" = ["PLR0911"] # one return per step/outcome match arm (docs/design.md#task-flow-and-recovery)
 "src/shikiru/mcp/server.py" = ["TC001"] # FastMCP inspects registered tool annotations at runtime
 "src/shikiru/cli/view.py" = ["TC001"] # typer resolves the Role argument annotation at runtime
+"src/shikiru/cli/task.py" = ["TC001"] # typer resolves the Status option annotation at runtime
 "src/shikiru/agents/contracts.py" = ["PLR0917"] # HeadlessAgent.ask is the agent contract's exact signature
 "tests/fake_agent/src/fake_agent/headless.py" = ["ARG002", "PLR0917"] # HeadlessAgent.ask's exact signature; the fake ignores every argument but serves canned answers
 "src/shikiru/plugins/agents/claude/headless.py" = ["PLR0917"] # HeadlessAgent.ask's exact signature

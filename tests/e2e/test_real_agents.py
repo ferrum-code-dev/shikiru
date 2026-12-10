@@ -232,12 +232,14 @@ async def _status(
     environment: dict[str, str],
     task_id: str | None = TASK_ID,
 ) -> dict[str, object] | None:
-    arguments = ("--json", "status") if task_id is None else ("--json", "status", task_id)
+    arguments = ("--json", "status") if task_id is None else ("--json", "task", task_id)
     code, stdout, _ = await _cli(project_root, environment, *arguments)
     if code != 0:
         return None
     value = json.loads(stdout)
-    return cast("dict[str, object]", value) if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    return cast("dict[str, object]", value if task_id is None else {"task": value})
 
 
 def _task_detail(status: dict[str, object] | None) -> dict[str, object] | None:

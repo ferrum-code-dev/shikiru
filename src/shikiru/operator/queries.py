@@ -490,6 +490,15 @@ class TaskNotFoundError(OperatorQueryError):
         super().__init__(f"Task {task_id} was not found in this project.")
 
 
+class EscalationNotFoundError(OperatorQueryError):
+    """A requested escalation does not exist in the current project."""
+
+    def __init__(self, escalation_id: str, project_root: Path) -> None:
+        self.escalation_id = escalation_id
+        self.project_root = project_root
+        super().__init__(f"Escalation {escalation_id} was not found in this project.")
+
+
 class OperatorQueries:
     """Provide read-only status, task, escalation and pane views to operators."""
 

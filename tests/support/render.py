@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import io
+from typing import TYPE_CHECKING
 
 from rich.console import Console
 from rich.text import Text
+
+from shikiru.cli.render import task_renderable
+
+if TYPE_CHECKING:
+    from shikiru.operator.queries import OperatorQueries
 
 RENDER_WIDTH = 200
 
@@ -29,3 +35,10 @@ def rendered_lines(content: object, *, width: int) -> list[str]:
     )
     console.print(content)
     return [line.rstrip() for line in console.export_text().splitlines()]
+
+
+def task_text(queries: OperatorQueries, task_id: str, *, width: int = RENDER_WIDTH) -> str:
+    """Render `shikiru task TASK_ID`'s human detail as plain text."""
+    view = queries.human_status(task_id).status
+    assert view.task is not None
+    return plain_text(task_renderable(view.task, view.escalations, width=width), width=width)

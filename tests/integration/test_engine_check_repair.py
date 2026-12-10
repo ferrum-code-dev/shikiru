@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from shikiru.cli.render import status_renderable
 from shikiru.dashboard.briefing_view import Briefing, BriefingHalf, BriefingLayout
 from shikiru.dashboard.details_list_view import DetailsSection, section_headline
 from shikiru.dashboard.fold_bodies import ResultsBody
@@ -37,7 +36,7 @@ from tests.support.feedback_rounds import (
 )
 from tests.support.git_repo import COMMIT_IDENTITY_ARGS
 from tests.support.github import MergeStyle
-from tests.support.render import plain_text
+from tests.support.render import plain_text, task_text
 from tests.support.waiting import wait_until
 
 if TYPE_CHECKING:
@@ -809,15 +808,7 @@ async def _assert_active_views(
         assert "Check repair" in folded
         assert "unit tests" in folded
         assert "https://checks.test/1" in folded
-        cli = plain_text(
-            status_renderable(
-                queries.human_status(pull.task.id),
-                width=100,
-                uptime_seconds=None,
-                quota_warn_pct=50,
-                quota_alert_pct=90,
-            )
-        )
+        cli = task_text(queries, pull.task.id, width=100)
         assert "Check repair" in cli
         assert "unit tests" in cli
         assert "attempt 1" in cli
@@ -872,15 +863,7 @@ async def _assert_exhausted_views(
         assert detail is not None
         assert detail.check_repair is not None
         assert detail.check_repair.exhausted
-        cli = plain_text(
-            status_renderable(
-                queries.human_status(pull.task.id),
-                width=100,
-                uptime_seconds=None,
-                quota_warn_pct=50,
-                quota_alert_pct=90,
-            )
-        )
+        cli = task_text(queries, pull.task.id, width=100)
         assert "Check repair" in cli
         assert "exhausted" in cli
         assert "integration tests" in cli
@@ -1127,15 +1110,7 @@ async def test_interrupted_repair_is_not_active(
         assert repair.stage == CheckRepairStage.ANALYSIS.value
         detail = queries.get_task(pull.task.id)
         assert detail is not None
-        cli = plain_text(
-            status_renderable(
-                queries.human_status(pull.task.id),
-                width=100,
-                uptime_seconds=None,
-                quota_warn_pct=50,
-                quota_alert_pct=90,
-            )
-        )
+        cli = task_text(queries, pull.task.id, width=100)
         assert "Check repair" in cli
         assert "interrupted" in cli
         assert "unit tests" in cli
