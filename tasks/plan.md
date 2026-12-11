@@ -598,3 +598,7 @@ context-compaction signals, an authoritative model catalog, `doctor` checks, a s
 8. **Suite extension:** agy compacts internally with no operator knob and no retry-on-context-
    failure flow, so `AgentContractSuite.compaction_cases` is now `{THRESHOLD,
    FAILED_RECOVERY}` (checkpoint fixtures) and `live_compaction_turn` is `False`.
+
+## Priceable API-equivalent estimates (T-214)
+
+Agy and Muse estimates sum each reliably attributable, priceable call or token category once and cover only the usage Shikiru can price. A call's cache-write count comes from its own log record when logged. An unlogged count takes the stream's cache-write total left over by the logged counts only when the stream and log cover the same calls, the stream reports writes on every usage entry and exactly one call lacks a count; otherwise the aggregate stays in Usage without being assigned to a per-call price. For Muse, ordinary input potentially containing those writes is also excluded from the estimate, retaining other priceable categories and the original prompt length for tier selection. Muse reconciles anonymous stream writes against logged totals without adding possible overlap, and requires matching per-model call counts before assigning a residual. A zero-token category never makes a call priced. The shared rule lives in `agents/sdk/cache_writes.py`, and `docs/design.md` states it for both providers.

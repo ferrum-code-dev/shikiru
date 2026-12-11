@@ -346,13 +346,15 @@ def _write_transcript(home: Path, session_id: str, lines: Sequence[dict[str, obj
     path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
 
 
-def _with_stream_cache_writes(lines: Sequence[str]) -> list[str]:
+def _with_stream_cache_writes(lines: Sequence[str], cache_writes: int = 0) -> list[str]:
     records: list[str] = []
+    reported_total = False
     for line in lines:
         record = json.loads(line)
         usage = record.get("step_update", {}).get("usage")
         if usage is not None:
-            usage["cache_write_tokens"] = 0
+            usage["cache_write_tokens"] = 0 if reported_total else cache_writes
+            reported_total = True
         records.append(json.dumps(record))
     return records
 
@@ -367,7 +369,8 @@ def _parse_priced(
     initial_usage: Usage | None = None,
     transcript_lines: Sequence[dict[str, object]] = (),
     prior_lines: Sequence[dict[str, object]] = (),
-    stream_reports_cache_writes: bool = True,
+    stream_cache_writes: int | None = 0,
+    model_map: Mapping[str, str] | None = None,
 ) -> list[AgentSignal]:
     resolved_id = session_id
     if resolved_id is None:
@@ -382,10 +385,11 @@ def _parse_priced(
         home=home,
         prices=prices,
         pricer=priced_usage,
+        model_map=model_map,
     )
     stream = _fixture_lines(name)
-    if stream_reports_cache_writes:
-        stream = _with_stream_cache_writes(stream)
+    if stream_cache_writes is not None:
+        stream = _with_stream_cache_writes(stream, stream_cache_writes)
     signals: list[AgentSignal] = []
     for line in stream:
         signals.extend(parser.feed(line))
@@ -462,6 +466,42 @@ def test_a_resumed_turn_prices_only_its_own_calls(tmp_path: Path) -> None:
     assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3 + 2_313 + 76 * 2 + 7_901 * 3
 
 
+def test_resumed_unknown_prior_does_not_erase_new_priceable_calls(tmp_path: Path) -> None:
+    unknown_prior = Usage(11_989, 167, 7_756, 0, None, "unknown", None)
+    usage = _reported(
+        _parse_priced(
+            "turn_resume",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            session_id=_SESSION_FIRST,
+            initial_usage=unknown_prior,
+            transcript_lines=[_planner_line(2313, 7901, 76)],
+            prior_lines=_FIRST_TURN_RECORDS,
+        )
+    )
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 2_313 + 76 * 2 + 7_901 * 3
+
+
+def test_resumed_known_prior_preserved_when_new_calls_unpriced(tmp_path: Path) -> None:
+    known_prior = Usage(11_989, 167, 7_756, 0, 11_989 + 167 * 2 + 7_756 * 3, "api_equivalent", None)
+    usage = _reported(
+        _parse_priced(
+            "turn_resume",
+            _EXIT_OK,
+            home=tmp_path,
+            prices={},
+            session_id=_SESSION_FIRST,
+            initial_usage=known_prior,
+            transcript_lines=[_planner_line(2313, 7901, 76)],
+            prior_lines=_FIRST_TURN_RECORDS,
+        )
+    )
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3
+
+
 def test_a_missing_transcript_leaves_the_cost_unknown(tmp_path: Path) -> None:
     usage = _reported(_parse_priced("turn_first", _EXIT_OK, home=tmp_path, prices=_FIRST_PRICES))
 
@@ -469,7 +509,7 @@ def test_a_missing_transcript_leaves_the_cost_unknown(tmp_path: Path) -> None:
     assert usage.cost_usd is None
 
 
-def test_a_mismatched_transcript_leaves_the_cost_unknown(tmp_path: Path) -> None:
+def test_a_mismatched_transcript_prices_the_priceable_call(tmp_path: Path) -> None:
     usage = _reported(
         _parse_priced(
             "turn_first",
@@ -480,11 +520,13 @@ def test_a_mismatched_transcript_leaves_the_cost_unknown(tmp_path: Path) -> None
         )
     )
 
-    assert usage.cost_basis == COST_BASIS_UNKNOWN
-    assert usage.cost_usd is None
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 1 + 3 * 2 + 2 * 3
 
 
-def test_a_compaction_record_leaves_the_cost_unknown(tmp_path: Path) -> None:
+def test_a_compaction_record_prices_the_planner_calls_and_skips_the_checkpoint(
+    tmp_path: Path,
+) -> None:
     usage = _reported(
         _parse_priced(
             "turn_compacted",
@@ -507,8 +549,64 @@ def test_a_compaction_record_leaves_the_cost_unknown(tmp_path: Path) -> None:
         )
     )
 
-    assert usage.cost_basis == COST_BASIS_UNKNOWN
-    assert usage.cost_usd is None
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == (1200 + 40 * 2 + 300 * 3) + (2500 + 50 * 2 + 2000 * 3)
+
+
+def test_variant_model_falls_back_to_the_unified_base_price(tmp_path: Path) -> None:
+    base_prices = {
+        "google/gemini-4-hydrogen": {
+            "pricing": {
+                "prompt": "1",
+                "completion": "2",
+                "input_cache_read": "3",
+                "input_cache_write": "4",
+            }
+        }
+    }
+    lines = [
+        {**_planner_line(9795, 0, 113), "model": "gemini-4-hydrogen-low"},
+        {**_planner_line(2194, 7756, 54), "model": "gemini-4-hydrogen-low"},
+    ]
+    model_map = {"gemini-4-hydrogen-low": "gemini-4-hydrogen"}
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=base_prices,
+            transcript_lines=lines,
+            model_map=model_map,
+        )
+    )
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3
+    unmapped = _reported(
+        _parse_priced(
+            "turn_first", _EXIT_OK, home=tmp_path, prices=base_prices, transcript_lines=lines
+        )
+    )
+    assert unmapped.cost_basis == "unknown"
+    assert unmapped.cost_usd is None
+
+
+def test_missing_cache_write_price_prices_the_other_categories(tmp_path: Path) -> None:
+    no_write_prices = {
+        "google/gemini-4-hydrogen-medium": {
+            "pricing": {"prompt": "1", "completion": "2", "input_cache_read": "3"}
+        }
+    }
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=no_write_prices,
+            transcript_lines=_FIRST_TURN_RECORDS,
+        )
+    )
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3
 
 
 def test_a_missing_price_leaves_the_cost_unknown(tmp_path: Path) -> None:
@@ -526,7 +624,7 @@ def test_a_missing_price_leaves_the_cost_unknown(tmp_path: Path) -> None:
     assert usage.cost_usd is None
 
 
-def test_a_stream_without_cache_write_counts_leaves_the_cost_unknown(tmp_path: Path) -> None:
+def test_a_stream_without_cache_write_counts_prices_the_calls(tmp_path: Path) -> None:
     usage = _reported(
         _parse_priced(
             "turn_first",
@@ -534,15 +632,65 @@ def test_a_stream_without_cache_write_counts_leaves_the_cost_unknown(tmp_path: P
             home=tmp_path,
             prices=_FIRST_PRICES,
             transcript_lines=_FIRST_TURN_RECORDS,
-            stream_reports_cache_writes=False,
+            stream_cache_writes=None,
         )
     )
 
-    assert usage.cost_basis == COST_BASIS_UNKNOWN
-    assert usage.cost_usd is None
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3
 
 
-def test_a_transcript_call_without_cache_write_counts_leaves_the_cost_unknown(
+def test_an_unlogged_cache_write_count_is_not_priced_from_an_incomplete_transcript(
+    tmp_path: Path,
+) -> None:
+    record = {
+        key: value
+        for key, value in _planner_line(100, 20, 10).items()
+        if key != "cache_write_tokens"
+    }
+
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            transcript_lines=[record],
+            stream_cache_writes=7,
+        )
+    )
+
+    assert usage.cache_write_tokens == 7
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 100 + 10 * 2 + 20 * 3
+
+
+def test_an_unlogged_cache_write_count_is_priced_when_stream_and_transcript_cover_same_calls(
+    tmp_path: Path,
+) -> None:
+    record = {
+        key: value
+        for key, value in _planner_line(100, 20, 10).items()
+        if key != "cache_write_tokens"
+    }
+
+    usage = _reported(
+        _parse_priced(
+            "turn_resume",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            transcript_lines=[record],
+            stream_cache_writes=7,
+        )
+    )
+
+    assert usage.cache_write_tokens == 7
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 100 + 10 * 2 + 20 * 3 + 7 * 4
+
+
+def test_unlogged_cache_writes_of_several_calls_are_not_attributed_to_one_of_them(
     tmp_path: Path,
 ) -> None:
     records = [
@@ -557,16 +705,36 @@ def test_a_transcript_call_without_cache_write_counts_leaves_the_cost_unknown(
             home=tmp_path,
             prices=_FIRST_PRICES,
             transcript_lines=records,
+            stream_cache_writes=7,
         )
     )
 
-    assert usage.cost_basis == COST_BASIS_UNKNOWN
-    assert usage.cost_usd is None
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3
 
 
-@pytest.mark.parametrize("corrupt_at", ["snapshot", "finish"])
-def test_an_unreadable_transcript_keeps_the_result_and_leaves_the_cost_unknown(
-    tmp_path: Path, corrupt_at: str
+_STORED_ESTIMATE = Usage(
+    11_989, 167, 7_756, 0, 11_989 + 167 * 2 + 7_756 * 3, "api_equivalent", None
+)
+
+
+@pytest.mark.parametrize(
+    ("corrupt_at", "initial_usage", "expected_cost"),
+    [
+        ("snapshot", None, None),
+        ("finish", None, None),
+        ("snapshot", _STORED_ESTIMATE, _STORED_ESTIMATE.cost_usd),
+        ("finish", _STORED_ESTIMATE, _STORED_ESTIMATE.cost_usd),
+    ],
+    ids=(
+        "fresh-unreadable-at-start",
+        "fresh-unreadable-at-finish",
+        "resumed-unreadable-at-start-keeps-prior-estimate",
+        "resumed-unreadable-at-finish-keeps-prior-estimate",
+    ),
+)
+def test_an_unreadable_transcript_keeps_the_result_and_any_prior_estimate(
+    tmp_path: Path, corrupt_at: str, initial_usage: Usage | None, expected_cost: float | None
 ) -> None:
     path = transcript_path(tmp_path, _SESSION_FIRST)
 
@@ -578,6 +746,7 @@ def test_an_unreadable_transcript_keeps_the_result_and_leaves_the_cost_unknown(
         corrupt()
     parser = AgyTurnParser(
         FakeClock(_NOW),
+        initial_usage,
         session_id=_SESSION_FIRST,
         home=tmp_path,
         prices=_FIRST_PRICES,
@@ -591,6 +760,8 @@ def test_an_unreadable_transcript_keeps_the_result_and_leaves_the_cost_unknown(
     signals.extend(parser.finish(_EXIT_OK, _fixture_stderr("turn_first")))
 
     usage = _reported(signals)
-    assert usage.cost_basis == COST_BASIS_UNKNOWN
-    assert usage.cost_usd is None
+    assert usage.cost_usd == expected_cost
+    assert usage.cost_basis == (
+        "api_equivalent" if expected_cost is not None else COST_BASIS_UNKNOWN
+    )
     assert isinstance(signals[-1], TurnEnded)

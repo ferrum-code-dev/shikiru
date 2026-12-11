@@ -10,11 +10,44 @@ from typing import Any, cast
 from shikiru.agents.contracts import COST_BASIS_API_EQUIVALENT, TokenCounts, Usage
 
 _MUSE_VENDOR = "meta"
+_GOOGLE_VENDOR = "google"
 
 
 def token_cost(pricing: Mapping[str, Any], tokens: TokenCounts) -> float | None:
     """Calculate the listed cost, or return unknown for incomplete or invalid prices."""
+    selected = _selected_pricing(pricing, tokens)
+    if selected is None:
+        return None
     keys = ("prompt", "completion", "input_cache_read", "input_cache_write")
+    try:
+        rates = [float(selected[key]) for key in keys]
+    except KeyError, TypeError, ValueError, OverflowError:
+        return None
+    counts = (tokens.input, tokens.output, tokens.cache_read, tokens.cache_write)
+    if any(not math.isfinite(rate) or rate < 0 for rate in rates) or any(
+        count < 0 for count in counts
+    ):
+        return None
+    return sum(count * rate for count, rate in zip(counts, rates, strict=True))
+
+
+def token_cost_partial(pricing: Mapping[str, Any], tokens: TokenCounts) -> float | None:
+    """Calculate the listed cost for the priceable categories, skipping missing prices."""
+    selected = _selected_pricing(pricing, tokens)
+    if selected is None:
+        return None
+    if any(
+        count < 0 for count in (tokens.input, tokens.output, tokens.cache_read, tokens.cache_write)
+    ):
+        return None
+    keys = ("prompt", "completion", "input_cache_read", "input_cache_write")
+    counts = (tokens.input, tokens.output, tokens.cache_read, tokens.cache_write)
+    if not tokens.price_input:
+        counts = (0, *counts[1:])
+    return _price_selected(selected, keys, counts)
+
+
+def _selected_pricing(pricing: Mapping[str, Any], tokens: TokenCounts) -> dict[str, Any] | None:
     selected = dict(pricing)
     overrides = pricing.get("overrides", [])
     if not isinstance(overrides, Sequence) or isinstance(overrides, str | bytes):
@@ -32,16 +65,29 @@ def token_cost(pricing: Mapping[str, Any], tokens: TokenCounts) -> float | None:
             eligible.append((threshold, override))
     if eligible:
         selected.update(max(eligible, key=lambda item: item[0])[1])
-    try:
-        rates = [float(selected[key]) for key in keys]
-    except KeyError, TypeError, ValueError, OverflowError:
-        return None
-    counts = (tokens.input, tokens.output, tokens.cache_read, tokens.cache_write)
-    if any(not math.isfinite(rate) or rate < 0 for rate in rates) or any(
-        count < 0 for count in counts
-    ):
-        return None
-    return sum(count * rate for count, rate in zip(counts, rates, strict=True))
+    return selected
+
+
+def _price_selected(
+    selected: Mapping[str, Any], keys: tuple[str, ...], counts: tuple[int, ...]
+) -> float | None:
+    total = 0.0
+    priced = False
+    for key, count in zip(keys, counts, strict=True):
+        raw = selected.get(key)
+        if raw is None:
+            continue
+        try:
+            rate = float(raw)
+        except TypeError, ValueError, OverflowError:
+            return None
+        if not math.isfinite(rate) or rate < 0:
+            return None
+        if count == 0:
+            continue
+        total += count * rate
+        priced = True
+    return total if priced else None
 
 
 def model_price(models: Mapping[str, Any], vendor: str, name: str) -> Mapping[str, Any] | None:
@@ -60,6 +106,19 @@ def model_price(models: Mapping[str, Any], vendor: str, name: str) -> Mapping[st
 
 
 def priced_usage(
+    previous: Usage,
+    current: Usage,
+    prices: Mapping[str, Any],
+    vendor: str,
+    calls: Sequence[tuple[str, TokenCounts]],
+) -> Usage:
+    """Price calls according to the vendor's policy, keeping Codex strict and agy/Muse partial."""
+    if vendor in (_GOOGLE_VENDOR, _MUSE_VENDOR):
+        return priced_usage_partial(previous, current, prices, vendor, calls)
+    return priced_usage_strict(previous, current, prices, vendor, calls)
+
+
+def priced_usage_strict(
     previous: Usage,
     current: Usage,
     prices: Mapping[str, Any],
@@ -98,3 +157,35 @@ def priced_usage(
             return current
         cost += amount
     return replace(current, cost_usd=cost, cost_basis=COST_BASIS_API_EQUIVALENT)
+
+
+def priced_usage_partial(
+    previous: Usage,
+    current: Usage,
+    prices: Mapping[str, Any],
+    vendor: str,
+    calls: Sequence[tuple[str, TokenCounts]],
+) -> Usage:
+    """Price each reliably attributable call once, preserving prior estimates across resumes."""
+    if previous.cost_usd is not None and previous.cost_basis != COST_BASIS_API_EQUIVALENT:
+        return current
+    new_cost = 0.0
+    priced_any = False
+    for name, tokens in calls:
+        price = model_price(prices, vendor, name)
+        if price is None:
+            continue
+        amount = token_cost_partial(price, tokens)
+        if amount is None:
+            continue
+        new_cost += amount
+        priced_any = True
+    previous_known = (
+        previous.cost_usd is not None and previous.cost_basis == COST_BASIS_API_EQUIVALENT
+    )
+    if priced_any:
+        base = previous.cost_usd if previous.cost_usd is not None else 0.0
+        return replace(current, cost_usd=base + new_cost, cost_basis=COST_BASIS_API_EQUIVALENT)
+    if previous_known:
+        return replace(current, cost_usd=previous.cost_usd, cost_basis=COST_BASIS_API_EQUIVALENT)
+    return current

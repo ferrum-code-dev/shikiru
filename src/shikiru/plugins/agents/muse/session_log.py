@@ -57,28 +57,28 @@ class ModelCompletion:
     input_tokens: int
     output_tokens: int
     cached_tokens: int
-    cache_write_tokens: int
+    cache_write_tokens: int | None
     estimated_prompt_tokens: int | None
+    record_id: str | None = None
+    run_id: str | None = None
 
 
 @dataclass(frozen=True)
 class SessionLogMark:
-    """How many compactions and model calls a session log held at some point."""
+    """How many compactions a session log held when a process started."""
 
     compactions: int
-    model_calls: int
 
 
-NO_SESSION_LOG_MARK = SessionLogMark(compactions=0, model_calls=0)
+NO_SESSION_LOG_MARK = SessionLogMark(compactions=0)
 
 
 @dataclass(frozen=True)
 class SessionLogProgress:
-    """What a session log gained after a mark: its compactions and the latest prompt estimate."""
+    """What a session log gained after a mark: its compactions and this process's model calls."""
 
     compactions: list[Compacted]
     latest_prompt_tokens: int | None
-    cache_write_by_model: Mapping[str, int]
     completions: tuple[ModelCompletion, ...] = ()
 
 
@@ -114,10 +114,8 @@ def read_session_log(home: Path, session_id: str) -> list[Mapping[str, Any]] | N
 
 
 def mark_of(records: Sequence[Mapping[str, Any]]) -> SessionLogMark:
-    """Return how many compactions and model calls the records hold now."""
-    return SessionLogMark(
-        compactions=compaction_count(records), model_calls=len(model_completions(records))
-    )
+    """Return how many compactions the records hold now."""
+    return SessionLogMark(compactions=compaction_count(records))
 
 
 def start_mark(home: Path, session_id: str | None) -> SessionLogMark | None:
@@ -132,10 +130,10 @@ def start_mark(home: Path, session_id: str | None) -> SessionLogMark | None:
 
 
 def progress_since(
-    records: Sequence[Mapping[str, Any]], mark: SessionLogMark
+    records: Sequence[Mapping[str, Any]], mark: SessionLogMark, commands: frozenset[str]
 ) -> SessionLogProgress:
-    """Return the compactions and the latest known prompt estimate recorded after `mark`."""
-    completions = model_completions(records)[mark.model_calls :]
+    """Return the compactions after `mark` and the model calls made by `commands`."""
+    completions = attributable_completions(records, commands)
     estimates = [
         completion.estimated_prompt_tokens
         for completion in completions
@@ -144,16 +142,27 @@ def progress_since(
     return SessionLogProgress(
         compactions=compactions_after(records, mark.compactions),
         latest_prompt_tokens=estimates[-1] if estimates else None,
-        cache_write_by_model=_cache_writes_by_model(completions),
         completions=tuple(completions),
     )
 
 
-def _cache_writes_by_model(completions: Sequence[ModelCompletion]) -> dict[str, int]:
-    writes: dict[str, int] = {}
-    for completion in completions:
-        writes[completion.model] = writes.get(completion.model, 0) + completion.cache_write_tokens
-    return writes
+def attributable_completions(
+    records: Sequence[Mapping[str, Any]], commands: frozenset[str]
+) -> list[ModelCompletion]:
+    """Return the model calls whose run is one of `commands`, each record id counted once.
+
+    A call without a record id cannot be deduplicated and is left out, as is a call of any other
+    run: a prior turn, a takeover, or work another process wrote to the same session.
+    """
+    seen: set[str] = set()
+    attributable: list[ModelCompletion] = []
+    for completion in model_completions(records):
+        record_id = completion.record_id
+        if record_id is None or completion.run_id not in commands or record_id in seen:
+            continue
+        seen.add(record_id)
+        attributable.append(completion)
+    return attributable
 
 
 def session_records(lines: Iterable[str]) -> list[Mapping[str, Any]]:
@@ -177,17 +186,26 @@ def compactions_after(records: Sequence[Mapping[str, Any]], previous_count: int)
 
 def model_completions(records: Sequence[Mapping[str, Any]]) -> list[ModelCompletion]:
     """Return the usage of every model call the session log recorded, in order."""
-    return [_completion(event) for event in _events(records, MODEL_COMPLETED_EVENT)]
+    return [
+        _completion(record, event) for record, event in _event_pairs(records, MODEL_COMPLETED_EVENT)
+    ]
 
 
 def _events(records: Iterable[Mapping[str, Any]], kind: str) -> Iterator[Mapping[str, Any]]:
+    for _record, event in _event_pairs(records, kind):
+        yield event
+
+
+def _event_pairs(
+    records: Iterable[Mapping[str, Any]], kind: str
+) -> Iterator[tuple[Mapping[str, Any], Mapping[str, Any]]]:
     for record in records:
         if record.get(RECORD_PAYLOAD_TYPE_KEY) != SESSION_PAYLOAD_TYPE:
             continue
         payload = _optional_mapping(record.get(RECORD_PAYLOAD_KEY))
         event = None if payload is None else _optional_mapping(payload.get(PAYLOAD_EVENT_KEY))
         if event is not None and event.get(EVENT_KIND_KEY) == kind:
-            yield event
+            yield record, event
 
 
 def _compaction(event: Mapping[str, Any]) -> Compacted:
@@ -201,8 +219,11 @@ def _compaction(event: Mapping[str, Any]) -> Compacted:
     )
 
 
-def _completion(event: Mapping[str, Any]) -> ModelCompletion:
+def _completion(record: Mapping[str, Any], event: Mapping[str, Any]) -> ModelCompletion:
     usage = _mapping(event.get(USAGE_KEY))
+    payload = _optional_mapping(record.get(RECORD_PAYLOAD_KEY))
+    record_id = record.get("id")
+    run_id = None if payload is None else payload.get("run_id")
     return ModelCompletion(
         model=_text(event, MODEL_KEY),
         input_tokens=_count(usage, INPUT_TOKENS_KEY),
@@ -214,6 +235,8 @@ def _completion(event: Mapping[str, Any]) -> ModelCompletion:
         ),
         cache_write_tokens=_optional_count(usage, CACHE_WRITE_TOKENS_KEY),
         estimated_prompt_tokens=_reported_count(event, ESTIMATED_PROMPT_TOKENS_KEY),
+        record_id=record_id if isinstance(record_id, str) else None,
+        run_id=run_id if isinstance(run_id, str) else None,
     )
 
 
@@ -262,8 +285,10 @@ def _count(record: Mapping[str, Any], key: str) -> int:
     return value
 
 
-def _optional_count(record: Mapping[str, Any], key: str) -> int:
-    value = record.get(key, 0)
+def _optional_count(record: Mapping[str, Any], key: str) -> int | None:
+    value = record.get(key)
+    if value is None:
+        return None
     if type(value) is not int:
         raise SessionLogError(_MALFORMED_RECORD_MESSAGE)
     return value

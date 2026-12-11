@@ -18,6 +18,7 @@ from shikiru.agents.contracts import (
     FailureKind,
     Message,
     SessionStarted,
+    TokenCounts,
     ToolFinished,
     ToolKind,
     ToolOutcome,
@@ -27,6 +28,7 @@ from shikiru.agents.contracts import (
     Usage,
     UsageReported,
 )
+from shikiru.agents.sdk.cache_writes import resolve_cache_writes
 from shikiru.agents.sdk.turn import (
     EMPTY_OUTPUT,
     TurnProcess,
@@ -156,6 +158,7 @@ class AgyTurnParser:
         home: Path | None = None,
         prices: Mapping[str, Any] | None = None,
         pricer: PriceUsage | None = None,
+        model_map: Mapping[str, str] | None = None,
     ) -> None:
         self._clock = clock
         self._initial_usage = initial_usage or Usage(0, 0, 0, 0, None, COST_BASIS_UNKNOWN, None)
@@ -163,6 +166,7 @@ class AgyTurnParser:
         self._prices = prices or {}
         self._home = home or agy_home()
         self._session_id = session_id
+        self._model_map = model_map or {}
         self._initial_record_count = self._snapshot_record_count()
         self._input_tokens = 0
         self._output_tokens = 0
@@ -382,15 +386,44 @@ class AgyTurnParser:
         return [UsageReported(self._price_usage(usage))]
 
     def _price_usage(self, usage: Usage) -> Usage:
-        if self._pricer is None or self._initial_record_count is None:
+        if self._pricer is None:
             return usage
-        if self._cache_write_steps != self._usage_steps:
-            return usage
+        return self._pricer(
+            self._initial_usage, usage, self._prices, AGY_VENDOR, self._attributable_calls()
+        )
+
+    def _attributable_calls(self) -> list[tuple[str, TokenCounts]]:
+        if self._initial_record_count is None:
+            return []
         records = transcript_records(self._home, self._session_id)
         if records is None:
-            return usage
+            return []
         calls = priced_calls(records, self._initial_record_count)
-        return self._pricer(self._initial_usage, usage, self._prices, AGY_VENDOR, calls)
+        reported_cache_writes = self._reported_cache_writes()
+        writes = resolve_cache_writes(
+            reported_cache_writes if len(calls) == self._usage_steps else None,
+            [call.cache_write_tokens for call in calls],
+        )
+        return [
+            self._effective_model(
+                call.model,
+                TokenCounts(call.input_tokens, call.output_tokens, call.cache_read_tokens, written),
+            )
+            for call, written in zip(calls, writes, strict=True)
+        ]
+
+    def _reported_cache_writes(self) -> int | None:
+        if not self._usage_seen or self._cache_write_steps != self._usage_steps:
+            return None
+        return self._cache_write_tokens
+
+    def _effective_model(self, model: str, tokens: TokenCounts) -> tuple[str, TokenCounts]:
+        if f"{AGY_VENDOR}/{model}" in self._prices:
+            return model, tokens
+        base = self._model_map.get(model)
+        if base is not None and f"{AGY_VENDOR}/{base}" in self._prices:
+            return base, tokens
+        return model, tokens
 
     def _terminal_signals(
         self, exit_code: int, stderr: str, *, interrupted: bool
@@ -427,6 +460,7 @@ class AgyTurnSequence(TurnProcessSequence):
         home: Path | None = None,
         prices: Mapping[str, Any] | None = None,
         pricer: PriceUsage | None = None,
+        model_map: Mapping[str, str] | None = None,
     ) -> None:
         self._args = tuple(args)
         self._base_environment = base_environment
@@ -435,6 +469,7 @@ class AgyTurnSequence(TurnProcessSequence):
         self._home = home or agy_home()
         self._prices = prices or {}
         self._pricer = pricer
+        self._model_map = model_map or {}
         self._session_id: str | None = None
         self._usage: Usage | None = None
 
@@ -463,6 +498,7 @@ class AgyTurnSequence(TurnProcessSequence):
             home=self._home,
             prices=self._prices,
             pricer=self._pricer,
+            model_map=self._model_map,
         )
         return TurnProcess(
             argv=self._argv(spec, anchored),

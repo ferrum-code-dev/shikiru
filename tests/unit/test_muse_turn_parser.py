@@ -61,7 +61,7 @@ from shikiru.view_log import VIEW_RUNG_KEY, VIEW_SIGNAL_KEY, VIEW_TURN_KEY
 from tests.support.clock import LONG_AGO, FakeClock
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from shikiru.agents.contracts import AgentSignal
 
@@ -73,6 +73,7 @@ _EXIT_FAILED = 1
 _EXIT_SIGTERM = 143
 _BASH = "bash"
 _FIRST_SESSION_ID = "00000000-0000-7000-9000-000000000002"
+_FIRST_COMMAND_ID = "00000000-0000-7000-9000-000000000003"
 _TOOL_SESSION_ID = "00000000-0000-7000-9000-00000000005e"
 _TURN_NAME = "03-implement-i1"
 _RUNG = {"agent": "muse", "model": "default", "effort": None}
@@ -82,6 +83,20 @@ _CONTEXT_WINDOW = 1000
 _FIVE_HOUR_RESET_MS = 1794514840000
 _SEVEN_DAY_RESET_MS = 1794787200000
 _PRIOR_USAGE = Usage(1_000, 5, 7, 3, None, COST_BASIS_UNKNOWN, 40.0)
+
+
+def _completion_record(index: int, command_id: str, event: Mapping[str, object]) -> str:
+    return json.dumps(
+        {
+            "id": f"rec-{index}",
+            "payload_type": "runtime.session",
+            "payload": {
+                "kind": "run",
+                "run_id": command_id,
+                "event": {"kind": "model_completed", **event},
+            },
+        }
+    )
 
 
 def _fixture_lines(name: str) -> list[str]:
@@ -679,22 +694,18 @@ def test_turn_usage_uses_stream_or_session_cache_writes_without_double_counting(
     session_log = tmp_path / "sessions" / "2026" / "11" / "12" / session_id / "session.jsonl"
     session_log.parent.mkdir(parents=True)
     session_log.write_text(
-        json.dumps(
+        _completion_record(
+            0,
+            _FIRST_COMMAND_ID,
             {
-                "payload_type": "runtime.session",
-                "payload": {
-                    "event": {
-                        "kind": "model_completed",
-                        "model": "muse-ember-1.0",
-                        "usage": {
-                            "input_tokens": 100,
-                            "cache_read_tokens": 20,
-                            "cache_write_tokens": 7,
-                            "output_tokens": 10,
-                        },
-                    }
+                "model": "muse-ember-1.0",
+                "usage": {
+                    "input_tokens": 100,
+                    "cache_read_tokens": 20,
+                    "cache_write_tokens": 7,
+                    "output_tokens": 10,
                 },
-            }
+            },
         ),
         encoding="utf-8",
     )
@@ -706,7 +717,7 @@ def test_turn_usage_uses_stream_or_session_cache_writes_without_double_counting(
             tmp_path,
             session_id,
             ContextWindow(tokens=_CONTEXT_WINDOW),
-            SessionLogMark(compactions=0, model_calls=0),
+            SessionLogMark(compactions=0),
         ),
     )
     lines = _rewrite(
@@ -772,13 +783,8 @@ def test_session_log_fills_cache_writes_only_for_models_the_stream_omits(tmp_pat
     ]
     session_log.write_text(
         "\n".join(
-            json.dumps(
-                {
-                    "payload_type": "runtime.session",
-                    "payload": {"event": {"kind": "model_completed", **completion}},
-                }
-            )
-            for completion in completions
+            _completion_record(index, _FIRST_COMMAND_ID, completion)
+            for index, completion in enumerate(completions)
         ),
         encoding="utf-8",
     )
@@ -790,7 +796,7 @@ def test_session_log_fills_cache_writes_only_for_models_the_stream_omits(tmp_pat
             tmp_path,
             session_id,
             ContextWindow(tokens=_CONTEXT_WINDOW),
-            SessionLogMark(compactions=0, model_calls=0),
+            SessionLogMark(compactions=0),
         ),
         Usage(1_000, 50, 30, 11, None, COST_BASIS_UNKNOWN, 40.0),
     )
@@ -823,13 +829,13 @@ def test_session_log_fills_cache_writes_only_for_models_the_stream_omits(tmp_pat
     ]
 
 
-def _run_usage_line(command_id: str, cache_write_tokens: int | None) -> str:
+def _run_usage_line(command_id: str, cache_write_tokens: int | None, calls: int = 1) -> str:
     model: dict[str, object] = {
         "model": "muse-ember-1.0",
         "input_tokens": 100,
         "cached_tokens": 20,
         "output_tokens": 10,
-        "calls": 1,
+        "calls": calls,
     }
     if cache_write_tokens is not None:
         model["cache_write_tokens"] = cache_write_tokens
@@ -846,29 +852,29 @@ def _run_usage_line(command_id: str, cache_write_tokens: int | None) -> str:
     )
 
 
-def _parser_over_session_log(tmp_path: Path, completion_cache_writes: list[int]) -> MuseTurnParser:
+def _logged_usage(cache_writes: int | None) -> dict[str, int]:
+    usage = {"input_tokens": 100, "cache_read_tokens": 20, "output_tokens": 10}
+    if cache_writes is not None:
+        usage["cache_write_tokens"] = cache_writes
+    return usage
+
+
+def _parser_over_session_log(
+    tmp_path: Path, completions: Sequence[tuple[str, int | None]]
+) -> MuseTurnParser:
     session_log = tmp_path / "sessions" / "2026" / "11" / "12" / _FIRST_SESSION_ID / "session.jsonl"
     session_log.parent.mkdir(parents=True)
     session_log.write_text(
         "\n".join(
-            json.dumps(
+            _completion_record(
+                index,
+                command_id,
                 {
-                    "payload_type": "runtime.session",
-                    "payload": {
-                        "event": {
-                            "kind": "model_completed",
-                            "model": "muse-ember-1.0",
-                            "usage": {
-                                "input_tokens": 100,
-                                "cache_read_tokens": 20,
-                                "cache_write_tokens": cache_writes,
-                                "output_tokens": 10,
-                            },
-                        }
-                    },
-                }
+                    "model": "muse-ember-1.0",
+                    "usage": _logged_usage(cache_writes),
+                },
             )
-            for cache_writes in completion_cache_writes
+            for index, (command_id, cache_writes) in enumerate(completions)
         ),
         encoding="utf-8",
     )
@@ -880,7 +886,7 @@ def _parser_over_session_log(tmp_path: Path, completion_cache_writes: list[int])
             tmp_path,
             _FIRST_SESSION_ID,
             ContextWindow(tokens=_CONTEXT_WINDOW),
-            SessionLogMark(compactions=0, model_calls=0),
+            SessionLogMark(compactions=0),
         ),
         prices={
             "meta/muse-ember": {
@@ -897,12 +903,14 @@ def _parser_over_session_log(tmp_path: Path, completion_cache_writes: list[int])
 
 
 def _signals_with_runs(
-    parser: MuseTurnParser, runs: Sequence[tuple[str, int | None]]
+    parser: MuseTurnParser, runs: Sequence[tuple[str, int | None, int]]
 ) -> list[AgentSignal]:
     lines: list[str] = []
     for line in _fixture_lines("turn_first"):
         if json.loads(line).get(RECORD_PAYLOAD_TYPE_KEY) == RUN_USAGE_TYPE:
-            lines.extend(_run_usage_line(command_id, writes) for command_id, writes in runs)
+            lines.extend(
+                _run_usage_line(command_id, writes, calls) for command_id, writes, calls in runs
+            )
         else:
             lines.append(line)
     signals = [signal for line in lines for signal in parser.feed(line)]
@@ -913,9 +921,9 @@ def _signals_with_runs(
 def test_cache_writes_of_one_model_are_counted_once_across_runs_of_one_process(
     tmp_path: Path,
 ) -> None:
-    parser = _parser_over_session_log(tmp_path, [7, 5])
+    parser = _parser_over_session_log(tmp_path, [("run-1", 7), ("run-2", 5)])
 
-    signals = _signals_with_runs(parser, [("run-1", 7), ("run-2", None)])
+    signals = _signals_with_runs(parser, [("run-1", 7, 1), ("run-2", None, 1)])
 
     assert _of_type(signals, UsageReported) == [
         UsageReported(Usage(148, 20, 40, 12, 356.0, "api_equivalent", None))
@@ -923,41 +931,81 @@ def test_cache_writes_of_one_model_are_counted_once_across_runs_of_one_process(
 
 
 @pytest.mark.parametrize(
-    ("runs", "completion_cache_writes", "expected"),
+    ("runs", "completions", "expected"),
     [
         (
+            [("run-1", None, 1)],
+            [("run-1", 5), ("run-1", 9)],
+            Usage(146, 20, 40, 14, 362.0, "api_equivalent", None),
+        ),
+        (
+            [("run-1", None, 1), ("run-2", 7, 1)],
+            [("run-2", 7)],
+            Usage(153, 20, 40, 7, 181.0, "api_equivalent", None),
+        ),
+        (
+            [("run-1", 7, 1)],
+            [("run-1", 7), ("run-9", 9)],
+            Usage(73, 10, 20, 7, 181.0, "api_equivalent", None),
+        ),
+        (
+            [("run-1", 7, 1)],
             [("run-1", None)],
-            [5, 160],
-            Usage(80, 10, 20, 0, None, COST_BASIS_UNKNOWN, None),
+            Usage(73, 10, 20, 7, 181.0, "api_equivalent", None),
         ),
         (
-            [("run-1", None), ("run-2", 7)],
-            [7],
-            Usage(153, 20, 40, 7, None, COST_BASIS_UNKNOWN, None),
+            [("run-1", 7, 2)],
+            [("run-1", None), ("run-1", None)],
+            Usage(153, 20, 40, 7, 160.0, "api_equivalent", None),
         ),
         (
-            [("run-1", 7)],
-            [7, 9],
-            Usage(73, 10, 20, 7, None, COST_BASIS_UNKNOWN, None),
+            [("run-1", None, 2)],
+            [("run-1", 5)],
+            Usage(75, 10, 20, 5, 175.0, "api_equivalent", None),
+        ),
+        (
+            [("run-1", 7, 2)],
+            [("run-1", None)],
+            Usage(73, 10, 20, 7, 80.0, "api_equivalent", None),
         ),
     ],
     ids=(
-        "extra-completion-after-stream",
-        "missing-completion-for-stream-call",
-        "final-run-without-usage",
+        "extra-completions-of-a-run-are-counted",
+        "run-without-logged-calls-keeps-stream-tokens",
+        "completion-of-another-run-is-not-counted",
+        "stream-with-more-calls-than-logged-keeps-stream-tokens",
+        "unlogged-cache-writes-take-the-stream-total-left-over",
+        "aggregate-cache-writes-survive-ambiguous-per-call-attribution",
+        "incomplete-session-log-does-not-take-stream-cache-write-residual",
     ),
 )
-def test_cache_writes_use_session_log_only_when_completions_match_stream_calls(
+def test_turn_tokens_come_from_the_more_complete_source_of_each_run_once(
     tmp_path: Path,
-    runs: list[tuple[str, int | None]],
-    completion_cache_writes: list[int],
+    runs: list[tuple[str, int | None, int]],
+    completions: list[tuple[str, int | None]],
     expected: Usage,
 ) -> None:
-    parser = _parser_over_session_log(tmp_path, completion_cache_writes)
+    parser = _parser_over_session_log(tmp_path, completions)
 
     signals = _signals_with_runs(parser, runs)
 
     assert _of_type(signals, UsageReported) == [UsageReported(expected)]
+
+
+def test_completions_of_a_run_known_only_from_its_records_are_priced(tmp_path: Path) -> None:
+    parser = _parser_over_session_log(tmp_path, [(_FIRST_COMMAND_ID, 7)])
+    lines = [
+        line
+        for line in _fixture_lines("turn_first")
+        if json.loads(line).get(RECORD_PAYLOAD_TYPE_KEY) != RUN_USAGE_TYPE
+    ]
+
+    signals = [signal for line in lines for signal in parser.feed(line)]
+    signals.extend(parser.finish(_EXIT_OK, ""))
+
+    assert _of_type(signals, UsageReported) == [
+        UsageReported(Usage(73, 10, 20, 7, 181.0, "api_equivalent", None))
+    ]
 
 
 def test_resumed_turn_adds_cache_writes_to_prior_usage_and_excludes_them_from_input() -> None:
@@ -1196,21 +1244,17 @@ def test_prices_runtime_model_from_recorded_usage(tmp_path: Path) -> None:
     log_path = tmp_path / "sessions" / "2026" / "11" / "12" / session_id / "session.jsonl"
     log_path.parent.mkdir(parents=True)
     log_path.write_text(
-        json.dumps(
+        _completion_record(
+            0,
+            _FIRST_COMMAND_ID,
             {
-                "payload_type": "runtime.session",
-                "payload": {
-                    "event": {
-                        "kind": "model_completed",
-                        "model": "muse-ember-1.0",
-                        "usage": {
-                            "input_tokens": 32358,
-                            "cached_tokens": 0,
-                            "output_tokens": 18,
-                        },
-                    }
+                "model": "muse-ember-1.0",
+                "usage": {
+                    "input_tokens": 32358,
+                    "cached_tokens": 0,
+                    "output_tokens": 18,
                 },
-            }
+            },
         )
         + "\n",
         encoding="utf-8",
@@ -1240,7 +1284,7 @@ def test_prices_runtime_model_from_recorded_usage(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("models", "session_lines"),
+    ("models", "session_lines", "expected"),
     [
         (
             [
@@ -1253,6 +1297,7 @@ def test_prices_runtime_model_from_recorded_usage(tmp_path: Path) -> None:
                 }
             ],
             [],
+            None,
         ),
         (
             [
@@ -1274,20 +1319,24 @@ def test_prices_runtime_model_from_recorded_usage(tmp_path: Path) -> None:
                     },
                 }
             ],
+            120.0,
         ),
     ],
     ids=("zero-completions-vs-one-call", "unknown-stream-call-count"),
 )
-def test_prices_leaves_cost_unknown_without_exact_count_match(
-    tmp_path: Path, models: list[dict[str, object]], session_lines: list[dict[str, object]]
+def test_prices_leave_cost_unknown_only_without_logged_calls(
+    tmp_path: Path,
+    models: list[dict[str, object]],
+    session_lines: list[dict[str, object]],
+    expected: float | None,
 ) -> None:
     clock = FakeClock(_NOW)
     session_id = _FIRST_SESSION_ID
     log_path = tmp_path / "sessions" / "2026" / "11" / "12" / session_id / "session.jsonl"
     log_path.parent.mkdir(parents=True)
     lines = "\n".join(
-        json.dumps({"payload_type": "runtime.session", "payload": {"event": event}})
-        for event in session_lines
+        _completion_record(index, _FIRST_COMMAND_ID, event)
+        for index, event in enumerate(session_lines)
     )
     log_path.write_text(lines + ("\n" if lines else ""), encoding="utf-8")
     watch = SessionWatch(tmp_path, None, ContextWindow(None), NO_SESSION_LOG_MARK)
@@ -1313,5 +1362,9 @@ def test_prices_leaves_cost_unknown_without_exact_count_match(
             feed_line = _with_fields(line, models=models, allowance=None)
         parser.feed(feed_line)
     usages = [signal.usage for signal in parser.finish(0, "") if isinstance(signal, UsageReported)]
-    assert usages[0].cost_usd is None
-    assert usages[0].cost_basis == COST_BASIS_UNKNOWN
+    if expected is None:
+        assert usages[0].cost_usd is None
+        assert usages[0].cost_basis == COST_BASIS_UNKNOWN
+    else:
+        assert usages[0].cost_usd == expected
+        assert usages[0].cost_basis == "api_equivalent"

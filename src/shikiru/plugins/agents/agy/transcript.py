@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, cast
-
-from shikiru.agents.contracts import TokenCounts
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -21,6 +19,16 @@ _INPUT_TOKENS_FIELD = "input_tokens"
 _OUTPUT_TOKENS_FIELD = "output_tokens"
 _CACHE_READ_TOKENS_FIELD = "cache_read_tokens"
 _CACHE_WRITE_TOKENS_FIELD = "cache_write_tokens"
+
+
+class TranscriptCall(NamedTuple):
+    """One priceable model call, with a cache write count only when the transcript recorded one."""
+
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int | None
 
 
 def transcript_path(home: Path, session_id: str) -> Path:
@@ -69,17 +77,15 @@ def usage_record_count(records: Sequence[Mapping[str, Any]]) -> int:
     return sum(1 for record in records if record.get(_INPUT_TOKENS_FIELD) is not None)
 
 
-def priced_calls(
-    records: Sequence[Mapping[str, Any]], initial_count: int
-) -> list[tuple[str, TokenCounts]]:
-    """Return the turn's per-call records, empty when any record's evidence is incomplete.
+def priced_calls(records: Sequence[Mapping[str, Any]], initial_count: int) -> list[TranscriptCall]:
+    """Return the turn's priceable per-call records, each with its cache write count if logged.
 
-    Records without usage fields (tool calls, user input) are not model calls and are skipped.
-    A usage-bearing record must name its model and carry non-negative input, output, cache read
-    and cache write counts; a compaction record without a model makes the evidence incomplete.
-    Observed transcripts omit cache writes, so such a record is incomplete rather than zero.
+    Records without usage fields are not model calls and are skipped. A usage-bearing record
+    must name its model and carry non-negative input, output and cache read counts; a missing
+    cache write count is kept as unknown rather than erasing the call, and a compaction record
+    without a model can not be priced but does not wipe out the other calls.
     """
-    calls: list[tuple[str, TokenCounts]] = []
+    calls: list[TranscriptCall] = []
     seen = 0
     for record in records:
         if not _bears_usage(record):
@@ -88,9 +94,8 @@ def priced_calls(
             seen += 1
             continue
         counts = _call(record)
-        if counts is None:
-            return []
-        calls.append(counts)
+        if counts is not None:
+            calls.append(counts)
         seen += 1
     return calls
 
@@ -99,17 +104,19 @@ def _bears_usage(record: Mapping[str, Any]) -> bool:
     return record.get(_INPUT_TOKENS_FIELD) is not None
 
 
-def _call(record: Mapping[str, Any]) -> tuple[str, TokenCounts] | None:
+def _call(record: Mapping[str, Any]) -> TranscriptCall | None:
     model = record.get(_MODEL_FIELD)
     if not isinstance(model, str) or not model.strip():
         return None
     input_tokens = _token_count(record, _INPUT_TOKENS_FIELD)
     output_tokens = _token_count(record, _OUTPUT_TOKENS_FIELD)
     cache_read = _token_count(record, _CACHE_READ_TOKENS_FIELD)
-    cache_write = _token_count(record, _CACHE_WRITE_TOKENS_FIELD)
-    if input_tokens is None or output_tokens is None or cache_read is None or cache_write is None:
+    if input_tokens is None or output_tokens is None or cache_read is None:
         return None
-    return model, TokenCounts(input_tokens, output_tokens, cache_read, cache_write)
+    cache_write = _token_count(record, _CACHE_WRITE_TOKENS_FIELD)
+    if cache_write is None and record.get(_CACHE_WRITE_TOKENS_FIELD) is not None:
+        return None
+    return TranscriptCall(model, input_tokens, output_tokens, cache_read, cache_write)
 
 
 def _token_count(record: Mapping[str, Any], field: str) -> int | None:

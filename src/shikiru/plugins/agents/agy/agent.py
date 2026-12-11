@@ -21,7 +21,7 @@ from shikiru.agents.contracts import (
 from shikiru.agents.sdk.model_prices import model_prices
 from shikiru.agents.sdk.turn import StreamingTurn
 from shikiru.errors import ShikiruError
-from shikiru.plugins.agents.agy.catalog import read_model_catalog
+from shikiru.plugins.agents.agy.catalog import read_model_catalog, variant_to_base_map
 from shikiru.plugins.agents.agy.headless import AgyHeadless
 from shikiru.plugins.agents.agy.home import agy_home
 from shikiru.plugins.agents.agy.options import (
@@ -114,11 +114,17 @@ class AgyAgent:
             if self._pricer is not None
             else {}
         )
-        sequence = self.process_sequence(spec, prices=prices)
+        catalog = await self.model_catalog()
+        model_map = variant_to_base_map(catalog)
+        sequence = self.process_sequence(spec, prices=prices, model_map=model_map)
         return await StreamingTurn.start(spec, self._runner, sequence)
 
     def process_sequence(
-        self, spec: TurnSpec, *, prices: Mapping[str, object] | None = None
+        self,
+        spec: TurnSpec,
+        *,
+        prices: Mapping[str, object] | None = None,
+        model_map: Mapping[str, str] | None = None,
     ) -> AgyTurnSequence:
         """Build the process sequence that runs one Antigravity CLI turn for `spec`."""
         del spec
@@ -130,6 +136,7 @@ class AgyAgent:
             home=self._home,
             prices=prices,
             pricer=self._pricer,
+            model_map=model_map,
         )
 
     def interactive_command(self, session_id: str, run_dir: Path, rung: Rung) -> Sequence[str]:

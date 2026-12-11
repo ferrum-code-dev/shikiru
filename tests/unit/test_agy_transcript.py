@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from shikiru.agents.contracts import TokenCounts
 from shikiru.plugins.agents.agy.transcript import (
+    TranscriptCall,
     priced_calls,
     transcript_path,
     transcript_records,
@@ -100,20 +100,24 @@ def test_complete_records_become_priced_calls_and_non_usage_records_are_skipped(
     records = [_planner(9795, 0, 113), _tool_call(), _planner(2194, 7756, 54)]
 
     assert priced_calls(records, 0) == [
-        (_MODEL, TokenCounts(9795, 113, 0, 0)),
-        (_MODEL, TokenCounts(2194, 54, 7756, 0)),
+        TranscriptCall(_MODEL, 9795, 113, 0, 0),
+        TranscriptCall(_MODEL, 2194, 54, 7756, 0),
     ]
 
 
 def test_records_before_the_snapshot_are_not_repeated() -> None:
     first, second = _planner(1, 2, 3), _planner(4, 5, 6)
 
-    assert priced_calls([first, second], 1) == [(_MODEL, TokenCounts(4, 6, 5, 0))]
+    assert priced_calls([first, second], 1) == [TranscriptCall(_MODEL, 4, 6, 5, 0)]
     assert priced_calls([first], 1) == []
 
 
-def test_a_model_less_usage_record_makes_the_evidence_incomplete() -> None:
-    assert priced_calls([_planner(1, 2, 3), _checkpoint()], 0) == []
+def test_a_model_less_usage_record_is_unpriceable_but_does_not_wipe_out_priceable_calls() -> None:
+    assert priced_calls([_planner(1, 2, 3), _checkpoint(), _planner(4, 5, 6)], 0) == [
+        TranscriptCall(_MODEL, 1, 3, 2, 0),
+        TranscriptCall(_MODEL, 4, 6, 5, 0),
+    ]
+    assert priced_calls([_checkpoint()], 0) == []
 
 
 def test_bad_counts_make_the_evidence_incomplete() -> None:
@@ -125,16 +129,21 @@ def test_bad_counts_make_the_evidence_incomplete() -> None:
     boolean["cache_read_tokens"] = True
     blank = _planner(1, 2, 3)
     blank["model"] = "  "
-    missing_write = _planner(1, 2, 3)
-    del missing_write["cache_write_tokens"]
     negative_write = _planner(1, 2, 3, cache_write_tokens=-1)
 
-    for record in (missing, negative, boolean, blank, missing_write, negative_write):
+    for record in (missing, negative, boolean, blank, negative_write):
         assert priced_calls([record], 0) == []
+
+
+def test_a_missing_cache_write_count_is_kept_unknown_rather_than_erasing_the_call() -> None:
+    missing_write = _planner(1, 2, 3)
+    del missing_write["cache_write_tokens"]
+
+    assert priced_calls([missing_write], 0) == [TranscriptCall(_MODEL, 1, 3, 2, None)]
 
 
 def test_a_reported_cache_write_count_is_carried_into_the_call() -> None:
     record = _planner(1, 2, 3)
     record["cache_write_tokens"] = 7
 
-    assert priced_calls([record], 0) == [(_MODEL, TokenCounts(1, 3, 2, 7))]
+    assert priced_calls([record], 0) == [TranscriptCall(_MODEL, 1, 3, 2, 7)]
