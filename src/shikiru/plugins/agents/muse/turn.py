@@ -38,6 +38,7 @@ from shikiru.agents.contracts import (
     UsageReported,
     is_exhausted,
 )
+from shikiru.agents.sdk.cache_writes import resolve_cache_writes
 from shikiru.agents.sdk.turn import (
     EMPTY_OUTPUT,
     TurnProcess,
@@ -81,6 +82,7 @@ from shikiru.plugins.agents.muse.options import (
     TOOL_TASK_KIND_PREFIX,
 )
 from shikiru.plugins.agents.muse.session_log import (
+    ModelCompletion,
     SessionLogError,
     SessionLogProgress,
     mark_of,
@@ -91,7 +93,7 @@ from shikiru.plugins.agents.muse.session_log import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
     from pathlib import Path
 
     from shikiru.agents.contracts import TurnSpec
@@ -101,9 +103,7 @@ if TYPE_CHECKING:
 
 _MISSING_LOG_MESSAGE = "Muse session log is missing; compactions and context usage are unknown"
 _UNAVAILABLE_AT_START_MESSAGE = "Muse session log was missing or unreadable before the turn started"
-_NO_PROGRESS = SessionLogProgress(
-    compactions=[], latest_prompt_tokens=None, cache_write_by_model={}
-)
+_NO_PROGRESS = SessionLogProgress(compactions=[], latest_prompt_tokens=None)
 _TEXT_KEY = "text"
 _REASON_KEY = "reason"
 _EVENT_KEY = "event"
@@ -163,12 +163,29 @@ class _MalformedRecordError(Exception):
     pass
 
 
-class _TurnTotals(NamedTuple):
+class _CommandTotals(NamedTuple):
     input_tokens: int
     output_tokens: int
     cached_tokens: int
+    calls: int | None
     reported_cache_writes: Mapping[str | None, int]
     omitted_cache_write_models: frozenset[str]
+
+
+class _Tokens(NamedTuple):
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+    cache_write_tokens: int
+
+
+class _LoggedCall(NamedTuple):
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+    cache_write_tokens: int
+    price_input: bool
 
 
 class _FailedRun(NamedTuple):
@@ -224,13 +241,13 @@ class MuseTurnParser:
     ) -> None:
         self._pricer = pricer
         self._prices = prices or {}
-        self._run_models: dict[str, list[object]] = {}
+        self._run_usage: dict[str, _CommandTotals] = {}
+        self._commands: set[str] = set()
         self._clock = clock
         self._reset_time = reset_time
         self._watch = watch
         self._initial_usage = initial_usage or Usage(0, 0, 0, 0, None, COST_BASIS_UNKNOWN, None)
         self._session_id: str | None = None
-        self._totals: _TurnTotals | None = None
         self._pending_tools: list[_PendingTool] = []
         self._windows: tuple[QuotaWindow, ...] = ()
         self._terminal: TurnEnded | _FailedRun | None = None
@@ -256,6 +273,7 @@ class MuseTurnParser:
         except json.JSONDecodeError, _MalformedRecordError:
             self._malformed = True
             return []
+        self._learn_command(record)
         try:
             payload = self._payload_signals(record)
         except _MalformedRecordError:
@@ -283,6 +301,14 @@ class MuseTurnParser:
             *self._reports(),
             *self._terminal_signals(exit_code, stderr, interrupted=interrupted),
         ]
+
+    def _learn_command(self, record: Mapping[str, Any]) -> None:
+        payload = record.get(RECORD_PAYLOAD_KEY)
+        if not isinstance(payload, Mapping):
+            return
+        command_id = cast("Mapping[str, Any]", payload).get(_COMMAND_ID_KEY)
+        if isinstance(command_id, str):
+            self._commands.add(command_id)
 
     def _session_signals(self, record: Mapping[str, Any]) -> list[AgentSignal]:
         stream = _mapping(record.get(RECORD_STREAM_KEY))
@@ -403,19 +429,15 @@ class MuseTurnParser:
         return matches[0] if len(matches) == 1 else None
 
     def _usage(self, payload: Mapping[str, Any]) -> list[AgentSignal]:
-        entries = _models(payload.get(_MODELS_KEY))
+        totals = _command_totals(_models(payload.get(_MODELS_KEY)))
         command_id = _optional_text(payload, _COMMAND_ID_KEY)
-        key = command_id if command_id is not None else f"{_COMMAND_ID_KEY}:{len(self._run_models)}"
-        self._run_models[key] = entries
-        self._totals = _turn_totals(self._combined_entries())
+        key = command_id if command_id is not None else f"{_COMMAND_ID_KEY}:{len(self._run_usage)}"
+        self._run_usage[key] = totals
         windows = _allowance_windows(payload.get(_ALLOWANCE_KEY))
         if not windows:
             return []
         self._windows = windows
         return [QuotaReported(windows)]
-
-    def _combined_entries(self) -> list[object]:
-        return [entry for entries in self._run_models.values() for entry in entries]
 
     def _reports(self) -> list[AgentSignal]:
         if self._watch.mark is None:
@@ -440,9 +462,9 @@ class MuseTurnParser:
         return [*recovered, *progress.compactions, *self._usage_reports(progress)]
 
     def _usage_reports(self, progress: SessionLogProgress) -> list[AgentSignal]:
-        if self._totals is None:
+        if not self._run_usage and not progress.completions:
             return []
-        usage = self._cumulative_usage(self._totals, progress)
+        usage = self._cumulative_usage(progress)
         return [*self._window_faults(), UsageReported(usage)]
 
     def _window_faults(self) -> list[AgentSignal]:
@@ -458,7 +480,7 @@ class MuseTurnParser:
         records = read_session_log(self._watch.home, self._session_id)
         if records is None:
             raise SessionLogError(_MISSING_LOG_MESSAGE)
-        return progress_since(records, mark)
+        return progress_since(records, mark, frozenset(self._commands))
 
     def _completed(self, payload: Mapping[str, Any]) -> list[AgentSignal]:
         self._terminal = TurnEnded(_text(payload, _TEXT_KEY))
@@ -490,20 +512,18 @@ class MuseTurnParser:
     def _classify(self, reason: str) -> TurnFailed:
         return classify_failure(reason, self._windows, self._clock.now(), self._reset_time)
 
-    def _cumulative_usage(self, totals: _TurnTotals, progress: SessionLogProgress) -> Usage:
+    def _cumulative_usage(self, progress: SessionLogProgress) -> Usage:
         base = self._initial_usage
-        entries = self._combined_entries()
-        call_count = _stream_call_count(entries)
-        reconciled = call_count is not None and len(progress.completions) == call_count
-        cache_write_tokens = _cache_write_tokens(totals, progress, reconciled=reconciled)
+        calls_by_command = self._logged_calls(progress.completions)
+        tokens = self._turn_tokens(calls_by_command)
         usage = Usage(
             input_tokens=base.input_tokens
-            + totals.input_tokens
-            - totals.cached_tokens
-            - cache_write_tokens,
-            output_tokens=base.output_tokens + totals.output_tokens,
-            cache_read_tokens=base.cache_read_tokens + totals.cached_tokens,
-            cache_write_tokens=base.cache_write_tokens + cache_write_tokens,
+            + tokens.input_tokens
+            - tokens.cached_tokens
+            - tokens.cache_write_tokens,
+            output_tokens=base.output_tokens + tokens.output_tokens,
+            cache_read_tokens=base.cache_read_tokens + tokens.cached_tokens,
+            cache_write_tokens=base.cache_write_tokens + tokens.cache_write_tokens,
             cost_usd=None,
             cost_basis=COST_BASIS_UNKNOWN,
             context_used_pct=context_pct(
@@ -512,23 +532,69 @@ class MuseTurnParser:
                 base.context_used_pct,
             ),
         )
+        if self._pricer is None:
+            return usage
         calls = [
             (
-                completion.model,
+                call.model,
                 TokenCounts(
-                    completion.input_tokens
-                    - completion.cached_tokens
-                    - completion.cache_write_tokens,
-                    completion.output_tokens,
-                    completion.cached_tokens,
-                    completion.cache_write_tokens,
+                    call.input_tokens - call.cached_tokens - call.cache_write_tokens,
+                    call.output_tokens,
+                    call.cached_tokens,
+                    call.cache_write_tokens,
+                    price_input=call.price_input,
                 ),
             )
-            for completion in progress.completions
+            for logged in calls_by_command.values()
+            for call in logged
         ]
-        if self._pricer is None or not reconciled:
-            return usage
         return self._pricer(base, usage, self._prices, "meta", calls)
+
+    def _logged_calls(self, completions: Sequence[ModelCompletion]) -> dict[str, list[_LoggedCall]]:
+        grouped: dict[str, list[ModelCompletion]] = {}
+        for completion in completions:
+            if completion.run_id is not None:
+                grouped.setdefault(completion.run_id, []).append(completion)
+        return {
+            command_id: [
+                _LoggedCall(
+                    completion.model,
+                    completion.input_tokens,
+                    completion.output_tokens,
+                    completion.cached_tokens,
+                    written,
+                    completion.cache_write_tokens is not None
+                    or written > 0
+                    or not _unattributed_writes(
+                        self._run_usage.get(command_id), group, completion.model
+                    ),
+                )
+                for completion, written in zip(
+                    group,
+                    _cache_writes_per_call(self._run_usage.get(command_id), group),
+                    strict=True,
+                )
+            ]
+            for command_id, group in grouped.items()
+        }
+
+    def _turn_tokens(self, calls_by_command: Mapping[str, list[_LoggedCall]]) -> _Tokens:
+        parts: list[_Tokens] = []
+        for command_id, totals in self._run_usage.items():
+            command_calls = calls_by_command.get(command_id, [])
+            if command_calls and totals.calls is not None and len(command_calls) >= totals.calls:
+                tokens = _logged_tokens(command_calls)
+            else:
+                tokens = _stream_tokens(totals, command_calls)
+            parts.append(
+                tokens._replace(cache_write_tokens=_cache_write_tokens(totals, command_calls))
+            )
+        parts.extend(
+            _logged_tokens(command_calls)
+            for command_id, command_calls in calls_by_command.items()
+            if command_id not in self._run_usage
+        )
+        return _sum_tokens(parts)
 
 
 class MuseTurnSequence(TurnProcessSequence):
@@ -766,8 +832,9 @@ def _from_milliseconds(value: int) -> datetime:
         raise _MalformedRecordError from error
 
 
-def _turn_totals(models: Sequence[object]) -> _TurnTotals:
+def _command_totals(models: Sequence[object]) -> _CommandTotals:
     input_tokens = output_tokens = cached_tokens = 0
+    calls: int | None = 0
     reported_cache_writes: dict[str | None, int] = {}
     omitted_models: set[str] = set()
     for model in models:
@@ -775,6 +842,7 @@ def _turn_totals(models: Sequence[object]) -> _TurnTotals:
         input_tokens += _count(entry, _INPUT_TOKENS_KEY)
         output_tokens += _count(entry, _OUTPUT_TOKENS_KEY)
         cached_tokens += _count(entry, _CACHED_TOKENS_KEY)
+        calls = _call_count(entry, calls)
         name = _optional_text(entry, MODEL_KEY)
         if CACHE_WRITE_TOKENS_KEY in entry:
             reported_cache_writes[name] = reported_cache_writes.get(name, 0) + _count(
@@ -782,38 +850,104 @@ def _turn_totals(models: Sequence[object]) -> _TurnTotals:
             )
         elif name is not None:
             omitted_models.add(name)
-    return _TurnTotals(
+    return _CommandTotals(
         input_tokens,
         output_tokens,
         cached_tokens,
+        calls,
         reported_cache_writes,
         frozenset(omitted_models),
     )
 
 
-def _stream_call_count(models: Sequence[object]) -> int | None:
-    total = 0
-    for model in models:
-        calls = _mapping(model).get(CALLS_KEY)
-        if type(calls) is not int or calls < 0:
-            return None
-        total += calls
-    return total
+def _call_count(entry: Mapping[str, Any], total: int | None) -> int | None:
+    calls = entry.get(CALLS_KEY)
+    if total is None or type(calls) is not int or calls < 0:
+        return None
+    return total + calls
 
 
-def _cache_write_tokens(
-    totals: _TurnTotals, progress: SessionLogProgress, *, reconciled: bool
-) -> int:
-    fully_reported = sum(
-        reported
-        for model, reported in totals.reported_cache_writes.items()
-        if model not in totals.omitted_cache_write_models
+def _cache_writes_per_call(
+    totals: _CommandTotals | None, completions: Sequence[ModelCompletion]
+) -> list[int]:
+    """Return each call's cache write tokens, filling unlogged counts from the stream's totals.
+
+    The stream's per-model total is assigned only when the stream and session log cover the same
+    command calls and the stream reports writes on every usage entry; otherwise an unlogged count
+    stays zero.
+    """
+    resolved = [completion.cache_write_tokens or 0 for completion in completions]
+    if totals is None or totals.calls != len(completions):
+        return resolved
+    for model in {completion.model for completion in completions}:
+        if model not in totals.reported_cache_writes or model in totals.omitted_cache_write_models:
+            continue
+        indices = [index for index, call in enumerate(completions) if call.model == model]
+        filled = resolve_cache_writes(
+            totals.reported_cache_writes[model],
+            [completions[index].cache_write_tokens for index in indices],
+        )
+        for index, written in zip(indices, filled, strict=True):
+            resolved[index] = written
+    return resolved
+
+
+def _unattributed_writes(
+    totals: _CommandTotals | None, completions: Sequence[ModelCompletion], model: str
+) -> bool:
+    if totals is None:
+        return False
+    reported = totals.reported_cache_writes.get(model, 0) + totals.reported_cache_writes.get(
+        None, 0
     )
-    logged: Mapping[str, int] = progress.cache_write_by_model if reconciled else {}
-    return fully_reported + sum(
-        max(totals.reported_cache_writes.get(model, 0), logged.get(model, 0))
-        for model in totals.omitted_cache_write_models
+    logged = sum(call.cache_write_tokens or 0 for call in completions if call.model == model)
+    return reported > logged
+
+
+def _logged_tokens(calls: Sequence[_LoggedCall]) -> _Tokens:
+    return _Tokens(
+        sum(call.input_tokens for call in calls),
+        sum(call.output_tokens for call in calls),
+        sum(call.cached_tokens for call in calls),
+        sum(call.cache_write_tokens for call in calls),
     )
+
+
+def _stream_tokens(totals: _CommandTotals, calls: Sequence[_LoggedCall]) -> _Tokens:
+    return _Tokens(
+        totals.input_tokens,
+        totals.output_tokens,
+        totals.cached_tokens,
+        _cache_write_tokens(totals, calls),
+    )
+
+
+def _cache_writes_by_model(calls: Sequence[_LoggedCall]) -> dict[str, int]:
+    writes: dict[str, int] = {}
+    for call in calls:
+        writes[call.model] = writes.get(call.model, 0) + call.cache_write_tokens
+    return writes
+
+
+def _cache_write_tokens(totals: _CommandTotals, calls: Sequence[_LoggedCall]) -> int:
+    logged_writes = _cache_writes_by_model(calls)
+    models = (
+        {model for model in totals.reported_cache_writes if model is not None}
+        | totals.omitted_cache_write_models
+        | set(logged_writes)
+    )
+    return totals.reported_cache_writes.get(None, 0) + sum(
+        max(totals.reported_cache_writes.get(model, 0), logged_writes.get(model, 0))
+        for model in models
+    )
+
+
+def _sum_tokens(parts: Iterable[_Tokens]) -> _Tokens:
+    totals = [0, 0, 0, 0]
+    for part in parts:
+        for index, value in enumerate(part):
+            totals[index] += value
+    return _Tokens(*totals)
 
 
 def _allowance_windows(allowance: object) -> tuple[QuotaWindow, ...]:

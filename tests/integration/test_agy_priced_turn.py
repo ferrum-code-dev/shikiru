@@ -138,15 +138,15 @@ async def test_agy_turn_prices_saved_openrouter_cost(
     assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3
 
 
-async def test_agy_turn_leaves_cost_unknown_when_records_overrun_the_stream(
+async def test_agy_turn_prices_records_even_when_they_overrun_the_stream(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lines = [*_FIRST_TURN_RECORDS, _planner_line(99_999, 0, 99_999)]
 
     usage = await _run_turn(tmp_path, monkeypatch, lines)
 
-    assert usage.cost_basis == "unknown"
-    assert usage.cost_usd is None
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3 + 99_999 + 99_999 * 2
 
 
 async def test_agy_turn_leaves_cost_unknown_without_a_transcript(
@@ -158,12 +158,12 @@ async def test_agy_turn_leaves_cost_unknown_without_a_transcript(
     assert usage.cost_usd is None
 
 
-async def test_agy_turn_leaves_cost_unknown_when_the_stream_omits_cache_writes(
+async def test_agy_turn_prices_cost_when_the_stream_omits_cache_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     usage = await _run_turn(
         tmp_path, monkeypatch, _FIRST_TURN_RECORDS, stream_reports_cache_writes=False
     )
 
-    assert usage.cost_basis == "unknown"
-    assert usage.cost_usd is None
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3

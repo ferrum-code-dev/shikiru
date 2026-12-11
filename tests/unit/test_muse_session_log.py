@@ -18,8 +18,10 @@ from shikiru.plugins.agents.muse.options import (
     XDG_DATA_HOME_ENV_VAR,
 )
 from shikiru.plugins.agents.muse.session_log import (
+    NO_SESSION_LOG_MARK,
     ModelCompletion,
     SessionLogError,
+    attributable_completions,
     compaction_count,
     compactions_after,
     mark_of,
@@ -109,6 +111,79 @@ def test_model_completed_events_carry_exact_call_usage() -> None:
     ]
 
 
+def _model_line_without_id(run_id: str) -> str:
+    return json.dumps(
+        {
+            "payload_type": "runtime.session",
+            "payload": {
+                "kind": "run",
+                "run_id": run_id,
+                "event": {
+                    "kind": "model_completed",
+                    "model": "muse-ember-1.0",
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 10,
+                        "cached_tokens": 0,
+                        "cache_write_tokens": 0,
+                    },
+                },
+            },
+        }
+    )
+
+
+def _model_line_with_id(
+    record_id: str, run_id: str, input_tokens: int = 100, write: int = 5
+) -> str:
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "id": record_id,
+            "stream": {"kind": "session", "id": "sess-1"},
+            "sequence": 1,
+            "recorded_at": 123,
+            "record_type": "event",
+            "payload_type": "runtime.session",
+            "payload": {
+                "kind": "run",
+                "run_id": run_id,
+                "event": {
+                    "kind": "model_completed",
+                    "model": "muse-ember-1.0",
+                    "usage": {
+                        "input_tokens": input_tokens,
+                        "output_tokens": 10,
+                        "cached_tokens": 0,
+                        "cache_write_tokens": write,
+                    },
+                    "estimated_prompt_tokens": input_tokens,
+                },
+            },
+        }
+    )
+
+
+def test_attributable_completions_are_this_processes_calls_counted_once() -> None:
+    records = session_records(
+        [
+            _model_line_with_id("rec-0", "run-0"),
+            _model_line_with_id("rec-1", "run-1"),
+            _model_line_with_id("rec-1", "run-1"),
+            _model_line_with_id("rec-2", "run-1", input_tokens=200),
+            _model_line_with_id("rec-3", "run-9"),
+            _model_line_without_id("run-1"),
+        ]
+    )
+
+    completions = attributable_completions(records, frozenset({"run-1"}))
+
+    assert [(completion.record_id, completion.input_tokens) for completion in completions] == [
+        ("rec-1", 100),
+        ("rec-2", 200),
+    ]
+
+
 def test_progress_since_a_mark_reports_only_new_compactions_and_prompt_estimates() -> None:
     original_records = session_records(_fixture_lines())
     mark = mark_of(original_records)
@@ -116,14 +191,25 @@ def test_progress_since_a_mark_reports_only_new_compactions_and_prompt_estimates
     new_compaction["payload"]["event"][EVENT_KIND_KEY] = COMPACTION_INSTALLED_EVENT
     new_compaction["payload"]["event"][BUDGET_BEFORE_KEY] = {ESTIMATED_PROMPT_TOKENS_KEY: 40000}
     new_compaction["payload"]["event"][BUDGET_AFTER_KEY] = {ESTIMATED_PROMPT_TOKENS_KEY: 20000}
-    new_completion = json.loads(_MODEL_COMPLETED_LINE)
+    new_completion = json.loads(_model_line_with_id("rec-new", "run-1", input_tokens=22000))
     new_completion["payload"]["event"][ESTIMATED_PROMPT_TOKENS_KEY] = 22000
 
-    progress = progress_since([*original_records, new_compaction, new_completion], mark)
+    progress = progress_since(
+        [*original_records, new_compaction, new_completion], mark, frozenset({"run-1"})
+    )
 
     assert progress.compactions == [Compacted(pre_tokens=40000, post_tokens=20000)]
     assert progress.latest_prompt_tokens == 22000
-    assert progress.cache_write_by_model == {"muse-ember-1.0": 15}
+    assert [completion.cache_write_tokens for completion in progress.completions] == [5]
+
+
+def test_a_fresh_mark_reports_every_compaction_and_no_calls_without_commands() -> None:
+    records = session_records(_fixture_lines())
+
+    progress = progress_since(records, NO_SESSION_LOG_MARK, frozenset())
+
+    assert progress.compactions == [Compacted(pre_tokens=44662, post_tokens=25159)]
+    assert progress.completions == ()
 
 
 @pytest.mark.parametrize("line", ["not json", "[1, 2]"])

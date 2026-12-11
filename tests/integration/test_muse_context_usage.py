@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -60,11 +61,16 @@ _PRIOR_CONTEXT_PCT = 40.0
 _AMBIGUOUS_CATALOG_ARGS = ("--model", _LISTED_MODEL)
 
 
+_COMMAND_ID = "00000000-0000-7000-9000-000000000003"
+_RECORD_IDS = itertools.count()
+
+
 def _session_event(event: dict[str, Any]) -> str:
     return json.dumps(
         {
+            "id": f"rec-{next(_RECORD_IDS)}",
             RECORD_PAYLOAD_TYPE_KEY: SESSION_PAYLOAD_TYPE,
-            RECORD_PAYLOAD_KEY: {PAYLOAD_EVENT_KEY: event},
+            RECORD_PAYLOAD_KEY: {"run_id": _COMMAND_ID, PAYLOAD_EVENT_KEY: event},
         }
     )
 

@@ -134,14 +134,15 @@ class TokenCounts:
     output: int
     cache_read: int
     cache_write: int
+    price_input: bool = True
 
 
-"""Price newly reported usage from per-call token counts.
+"""Price each reliably attributable call once from its token counts.
 
-The `calls` sequence must account for exactly the token delta the usage reports (current minus
-previous) or the cost is left unknown. Calls are priced individually at their prompt-length tier,
-and `vendor` is the OpenRouter namespace used to look up the price. Unknown cost is the outcome
-of any mismatch, never a guess.
+Calls are priced individually at their prompt-length tier, and `vendor` is the OpenRouter
+namespace used to look up the price. The estimate covers only the usage that can be priced;
+missing counts or missing prices for one category do not erase the priceable categories. The
+cost stays unknown only when no call is priceable, and historical usage is not re-priced.
 """
 
 type PriceUsage = Callable[

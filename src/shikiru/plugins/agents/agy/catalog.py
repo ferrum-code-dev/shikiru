@@ -117,3 +117,16 @@ def _split_variant(identifier: str) -> tuple[str, str] | None:
             if base:
                 return base, effort
     return None
+
+
+def variant_to_base_map(catalog: ModelCatalog) -> dict[str, str]:
+    """Return the verified variant to base mapping for the catalog's grouped models."""
+    mapping: dict[str, str] = {}
+    if catalog.error is not None:
+        return mapping
+    for choice in catalog.models:
+        if choice.efforts is None:
+            continue
+        for effort in choice.efforts:
+            mapping[f"{choice.model}{_EFFORT_SUFFIX_SEPARATOR}{effort}"] = choice.model
+    return mapping
