@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 _WAIT_SECONDS = LONG_WAIT_SECONDS
 _TICKS_AFTER_FAILURE = 200
 _EVIDENCE = "evidence that survives the failure"
+_PACKET_FIELD = "packet"
 
 
 class _World:
@@ -81,7 +82,8 @@ class _World:
         await wait_until_advancing(self.clock, reached, _WAIT_SECONDS)
 
     def fault_events(self, task_id: str) -> int:
-        return len(self.events.since(0, kinds=[EventKind.ENGINE_FAULT], task_id=task_id))
+        faults = self.events.since(0, kinds=[EventKind.ENGINE_FAULT], task_id=task_id)
+        return sum(1 for fault in faults if _PACKET_FIELD in fault.data)
 
     def status(self, task_id: str) -> Status:
         task = self.tasks.get(task_id)
