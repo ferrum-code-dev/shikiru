@@ -1,5 +1,5 @@
 """The CI gate fails a run unless every failure is a macOS job that never got
-a runner or was skipped on main."""
+a runner or was not scheduled on main."""
 
 from __future__ import annotations
 
