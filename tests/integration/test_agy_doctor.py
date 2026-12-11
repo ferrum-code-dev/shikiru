@@ -13,7 +13,9 @@ from tests.support.clock import LONG_AGO, FakeClock
 
 _FIXTURES = Path(__file__).parents[1] / "fixtures" / "agents" / "agy"
 _LOGGED_IN_VERSION = (_FIXTURES / "agy_version.txt").read_text(encoding="utf-8")
-_UNTESTED_VERSION = "1.4.0\n"
+_OLDER_VERSION = "1.5.27\n"
+_NEWER_VERSION = "1.6.0\n"
+_UNPARSEABLE_VERSION = "not a version\n"
 _LISTED_MODEL = "gemini-4-hydrogen-medium"
 _UNLISTED_MODEL = "gemini-4-hydrogen-ultra"
 
@@ -47,7 +49,7 @@ async def test_doctor_reports_every_check_unavailable_when_the_binary_is_missing
     ("version_output", "warns"),
     [
         (_LOGGED_IN_VERSION, False),
-        (_UNTESTED_VERSION, True),
+        (_NEWER_VERSION, True),
     ],
 )
 async def test_version_check_passes_and_warns_only_off_the_tested_version(
@@ -60,6 +62,26 @@ async def test_version_check_passes_and_warns_only_off_the_tested_version(
 
     assert version.ok
     assert ("warning" in version.detail) is warns
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("version_output", "detail_fragment"),
+    [
+        (_OLDER_VERSION, "requires at least 1.5.28"),
+        (_UNPARSEABLE_VERSION, "not a version"),
+    ],
+)
+async def test_version_check_fails_below_the_minimum_or_when_unparseable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version_output: str, detail_fragment: str
+) -> None:
+    install_fake_agy(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_AGY_VERSION", version_output)
+
+    version = _check(await _agent().doctor(()), "version")
+
+    assert not version.ok
+    assert detail_fragment in version.detail
 
 
 @pytest.mark.asyncio

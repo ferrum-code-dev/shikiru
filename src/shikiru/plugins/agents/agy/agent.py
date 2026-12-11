@@ -28,6 +28,7 @@ from shikiru.plugins.agents.agy.options import (
     CONVERSATION_FLAG,
     EFFORT_FLAG,
     LOGIN_STATUS_ARGV,
+    MINIMUM_AGY_VERSION,
     MODEL_CATALOG_ARGS_DETAIL,
     MODEL_CATALOG_SELECTOR_FLAGS,
     MODEL_FLAG,
@@ -53,13 +54,14 @@ if TYPE_CHECKING:
     from shikiru.clock import Clock
     from shikiru.process import SubprocessRunner
 
-_VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+")
+_VERSION_PATTERN = re.compile(r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
 _FLAG_VALUE_SEPARATOR = "="
 _UNAVAILABLE_DETAIL = "binary unavailable"
 _AUTHENTICATED_DETAIL = "authenticated"
 _NOT_AUTHENTICATED_DETAIL = "not authenticated"
 _NO_DIAGNOSTIC_DETAIL = "no diagnostic output"
 _UNTESTED_VERSION_DETAIL = "{version} (warning: verified with {tested})"
+_OUTDATED_VERSION_DETAIL = "{version} (error: requires at least {minimum})"
 _MODEL_CHECK = "model"
 _LOGIN_MARKERS = ("signed in", "authenticated")
 
@@ -181,10 +183,21 @@ class AgyAgent:
             )
         except (FileNotFoundError, ShikiruError) as error:
             return CheckResult("version", False, str(error))
-        detail = result.stdout.strip() or result.stderr.strip()
-        if result.returncode == 0 and not _is_tested_version(detail):
+        detail = result.stdout.strip() or result.stderr.strip() or _NO_DIAGNOSTIC_DETAIL
+        version = _parsed_version(detail)
+        minimum = _parsed_version(MINIMUM_AGY_VERSION)
+        tested = _parsed_version(TESTED_AGY_VERSION)
+        if result.returncode != 0 or version is None or minimum is None or tested is None:
+            return CheckResult("version", False, detail)
+        if version < minimum:
+            return CheckResult(
+                "version",
+                False,
+                _OUTDATED_VERSION_DETAIL.format(version=detail, minimum=MINIMUM_AGY_VERSION),
+            )
+        if version != tested:
             detail = _UNTESTED_VERSION_DETAIL.format(version=detail, tested=TESTED_AGY_VERSION)
-        return CheckResult("version", result.returncode == 0, detail)
+        return CheckResult("version", True, detail)
 
     async def _check_login(self) -> CheckResult:
         try:
@@ -204,9 +217,11 @@ class AgyAgent:
         return CheckResult("login", False, detail or _NOT_AUTHENTICATED_DETAIL)
 
 
-def _is_tested_version(output: str) -> bool:
+def _parsed_version(output: str) -> tuple[int, int, int] | None:
     match = _VERSION_PATTERN.search(output)
-    return match is not None and match.group() == TESTED_AGY_VERSION
+    if match is None:
+        return None
+    return int(match.group("major")), int(match.group("minor")), int(match.group("patch"))
 
 
 def _model_catalog_args_are_ambiguous(args: Sequence[str]) -> bool:
