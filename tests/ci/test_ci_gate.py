@@ -1,4 +1,5 @@
-"""The CI gate fails a run unless every failure is a macOS job that never got a runner."""
+"""The CI gate fails a run unless every failure is a macOS job that never got
+a runner or was skipped on main."""
 
 from __future__ import annotations
 
@@ -80,6 +81,14 @@ def _macos_without_runners() -> list[Job]:
     return _macos(None, None, None, check="failure")
 
 
+def _macos_skipped() -> list[Job]:
+    return [
+        *(_job(f"tests ({MACOS}, shard {shard})", "skipped") for shard in SHARDS),
+        _job(MACOS, "skipped"),
+        _job(f"smoke ({MACOS})", "skipped"),
+    ]
+
+
 SCENARIOS = {
     "everything passed": ([*_platform_jobs(UBUNTU), *_platform_jobs(MACOS)], True),
     "macOS jobs never got a runner": (
@@ -119,6 +128,26 @@ SCENARIOS = {
     ),
     "an Ubuntu shard failed": (
         [*_platform_jobs(UBUNTU, tests="failure"), *_platform_jobs(MACOS)],
+        False,
+    ),
+    "macOS jobs skipped on main": (
+        [*_platform_jobs(UBUNTU), *_macos_skipped()],
+        True,
+    ),
+    "macOS jobs absent on main": (
+        [*_platform_jobs(UBUNTU)],
+        True,
+    ),
+    "macOS skipped on main but Ubuntu failed": (
+        [*_platform_jobs(UBUNTU, tests="failure"), *_macos_skipped()],
+        False,
+    ),
+    "a macOS shard failed on main": (
+        [
+            *_platform_jobs(UBUNTU),
+            _job(f"tests ({MACOS}, shard 1)", "failure"),
+            *_macos_skipped()[1:],
+        ],
         False,
     ),
 }

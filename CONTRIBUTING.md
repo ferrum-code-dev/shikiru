@@ -9,7 +9,7 @@ Thank you for helping. Before you start:
   commit.
 - Before you open a pull request, make sure the quality gate is green. Its result goes in the pull
   request template.
-- CI runs the same gate on Ubuntu and macOS. The `gate` job is the single verdict: it fails if any job failed, except that macOS jobs GitHub cancelled without ever assigning a runner are reported as warnings, not failures. Ubuntu jobs and `static` must always pass.
+- CI runs the same gate on Ubuntu, and on macOS for pull requests only; pushes to `main` skip the macOS jobs. The `gate` job is the single verdict: it fails if any job failed, except that macOS jobs GitHub cancelled without ever assigning a runner are reported as warnings, not failures, and macOS jobs skipped on `main` pass. A real macOS test or smoke failure on a pull request still fails the gate. Ubuntu jobs and `static` must always pass.
   The rule lives in `.github/scripts/ci-gate.sh`; its tests are marked `ci_scripts`, stay out of `poe test`, and run with `poe ci-scripts` (needs `jq`) in the `static` job.
 
 ## Validate a checkout and a real project

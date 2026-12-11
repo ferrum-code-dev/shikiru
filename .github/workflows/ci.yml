@@ -42,6 +42,7 @@ jobs:
 
   tests:
     name: tests (${{ matrix.os }}, shard ${{ matrix.shard }})
+    if: ${{ github.event_name == 'pull_request' || matrix.os != 'macos-15' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -80,7 +81,7 @@ jobs:
   check:
     name: ${{ matrix.os }}
     needs: tests
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name == 'pull_request' || matrix.os != 'macos-15') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -115,6 +116,7 @@ jobs:
 
   smoke:
     name: smoke (${{ matrix.os }})
+    if: ${{ github.event_name == 'pull_request' || matrix.os != 'macos-15' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:

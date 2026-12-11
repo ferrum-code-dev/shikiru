@@ -85,7 +85,7 @@ uv tool install shikiru-cli==<version>
 shikiru restart
 ```
 
-Develop from a checkout: see [CONTRIBUTING.md](CONTRIBUTING.md). CI runs on Ubuntu 24.04 and macOS 15.
+Develop from a checkout: see [CONTRIBUTING.md](CONTRIBUTING.md). CI runs on Ubuntu 24.04, and on macOS 15 for pull requests only.
 
 ## Quick start
 
