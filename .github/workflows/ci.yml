@@ -21,6 +21,23 @@ env:
   TERM: xterm-256color
 
 jobs:
+  platforms:
+    name: platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.set.outputs.os }}
+
+    steps:
+      - name: Set the matrix
+        id: set
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo 'os=["ubuntu-24.04","macos-15"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'os=["ubuntu-24.04"]' >> "$GITHUB_OUTPUT"
+          fi
+
   static:
     name: static
     runs-on: ubuntu-24.04
@@ -42,12 +59,13 @@ jobs:
 
   tests:
     name: tests (${{ matrix.os }}, shard ${{ matrix.shard }})
+    needs: platforms
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: ${{ fromJSON(needs.platforms.outputs.os) }}
         shard: [1, 2, 3]
 
     steps:
@@ -79,14 +97,14 @@ jobs:
 
   check:
     name: ${{ matrix.os }}
-    needs: tests
+    needs: [platforms, tests]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: ${{ fromJSON(needs.platforms.outputs.os) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,13 +133,14 @@ jobs:
 
   smoke:
     name: smoke (${{ matrix.os }})
+    needs: platforms
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: ${{ fromJSON(needs.platforms.outputs.os) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
