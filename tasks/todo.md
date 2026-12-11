@@ -485,9 +485,29 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
     and an unreadable transcript at snapshot and at finish; transcript unit tests cover absent,
     negative and malformed counts and undecodable bytes; the pool-level test leaves the cost
     unknown for a stream that omits cache writes.
-- [ ] Run the authenticated live checks (leader/implementer reports, linked-worktree Git and
+- [x] Run the authenticated live checks (leader/implementer reports, linked-worktree Git and
   plans writes, helper schema, same-ID resume with model/effort change, report-triggered stop
   and resume, usage reconciliation).
-  - Acceptance: `SHIKIRU_E2E=1` live contract checks pass. Blocked until 2026-12-18 (weekly
-    quota at 0% after a large-context probe); the interactive take-over was verified in tmux
-    before the quota ran out.
+  - Acceptance: `SHIKIRU_E2E=1` live contract checks pass. Done in T-213 on 2026-12-11 once the
+    weekly quota had recovered: the agy live contract checks passed, and a disposable project completed triage,
+    implementation, a rework and a resumed review through merge.
+
+### Antigravity CLI repairs (T-213)
+
+- [x] Emit `SessionStarted` from the first valid `agy` init event of every process, so resumed
+  turns start their session; the streaming turn still rejects a mismatched conversation ID.
+  - Acceptance: a resumed turn through `AgentPool` and the real streaming turn starts its session,
+    and a turn that starts another session fails; the parser test fails on the old init handling.
+- [x] Recognise a report invocation before its display detail is shortened, keeping the valid
+  written report requirement.
+  - Acceptance: a long `cd ... && shikiru report` invocation passes with a valid report and fails
+    without one; `doctor --probe` passes in a disposable project under a long path.
+- [x] Accept only the unified `agy:<base model>:<effort>` rung; reject legacy effort-suffixed names
+  with the replacement at engine start and in doctor, and keep native IDs whose suffix is part of
+  the name.
+  - Acceptance: doctor and the start check name `agy:gemini-4-hydrogen:low`; the wizard writes and
+    reloads the unified notation for Leader, Implementer and Helper.
+- [x] Apply `compact_at_pct` through `AGY_CLI_AUTO_COMPACT_OVERRIDE` to turns, resumes, Helper
+  calls and interactive take-over.
+  - Acceptance: argv and environment are asserted for turns, resumes and Helper calls; the live
+    contract check compacts at 5% with the native override.

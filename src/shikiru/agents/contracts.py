@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shlex
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import get_close_matches
 from enum import StrEnum, auto
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, cast
@@ -275,12 +275,14 @@ class ToolStarted:
     """A named agent tool started with a short description.
 
     `kind` classifies the tool for timeline verbs; `None` means the tool has no
-    known verb and the timeline shows its raw name.
+    known verb and the timeline shows its raw name. `invocation` is the full command a shell
+    tool ran, before `detail` was shortened for display; operators recognise commands in it.
     """
 
     name: str
     detail: str
     kind: ToolKind | None = None
+    invocation: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)

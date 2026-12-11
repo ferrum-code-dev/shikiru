@@ -6,7 +6,10 @@ from typing import Any
 import pytest
 
 from shikiru.agents.contracts import RUNTIME_DEFAULT_MODEL, AgentContext, CheckResult
+from shikiru.agents.registry import AgentRegistry
+from shikiru.operator.plugin_checks import PluginChecks
 from shikiru.plugins.agents.agy.agent import AgyAgent, create
+from shikiru.plugins.agents.agy.options import AGY_COMMAND
 from shikiru.process import SubprocessRunner
 from tests.integration.fake_agy import install_fake_agy, remove_agy_from_path
 from tests.support.clock import LONG_AGO, FakeClock
@@ -16,7 +19,9 @@ _LOGGED_IN_VERSION = (_FIXTURES / "agy_version.txt").read_text(encoding="utf-8")
 _OLDER_VERSION = "1.5.27\n"
 _NEWER_VERSION = "1.6.0\n"
 _UNPARSEABLE_VERSION = "not a version\n"
-_LISTED_MODEL = "gemini-4-hydrogen-medium"
+_LISTED_MODEL = "gemini-4-hydrogen"
+_LEGACY_MODEL = "gemini-4-hydrogen-low"
+_LEGACY_REPLACEMENT = "agy:gemini-4-hydrogen:low"
 _UNLISTED_MODEL = "gemini-4-hydrogen-ultra"
 
 
@@ -154,3 +159,43 @@ async def test_models_the_catalog_cannot_verify_are_not_reported_as_failures(
 
     assert model.ok
     assert "model catalog unavailable" in model.detail
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_effort_suffixed_model_fails_and_names_the_unified_rung(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_agy(tmp_path, monkeypatch)
+
+    checks = await _agent().doctor((_LEGACY_MODEL,))
+
+    model = _check(checks, "model")
+
+    assert not model.ok
+    assert _LEGACY_REPLACEMENT in model.detail
+
+
+@pytest.mark.asyncio
+async def test_a_native_model_id_whose_suffix_is_part_of_the_name_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_agy(tmp_path, monkeypatch, models_text="gemini-x\tX\ngemini-x-max\tX (Max)\n")
+
+    checks = await _agent().doctor(("gemini-x-max",))
+
+    assert _check(checks, "model").ok
+
+
+@pytest.mark.asyncio
+async def test_the_engine_start_check_refuses_a_legacy_rung_and_names_its_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_agy(tmp_path, monkeypatch)
+    registry = AgentRegistry()
+    registry.register(AGY_COMMAND, create)
+    checks = PluginChecks(registry, SubprocessRunner(), FakeClock(LONG_AGO))
+
+    result = await checks.check(AGY_COMMAND, {}, (_LEGACY_MODEL,))
+
+    assert not result.ok
+    assert _LEGACY_REPLACEMENT in result.detail

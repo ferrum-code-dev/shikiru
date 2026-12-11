@@ -13,6 +13,8 @@ from shikiru.plugins.agents.agy.options import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from shikiru.process import SubprocessRunner
 
 _FIELD_SEPARATOR = "\t"
@@ -21,6 +23,10 @@ _UNREADABLE_OUTPUT_MESSAGE = f"{AGY_COMMAND} models printed an unreadable model 
 _EMPTY_CATALOG_MESSAGE = (
     f"{AGY_COMMAND} models returned no models; the catalog is not authoritative"
 )
+KNOWN_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+_EFFORT_RANK = {effort: rank for rank, effort in enumerate(KNOWN_EFFORTS)}
+_EFFORT_SUFFIX_SEPARATOR = "-"
+_MIN_VARIANTS_TO_GROUP = 2
 
 
 async def read_model_catalog(runner: SubprocessRunner) -> ModelCatalog:
@@ -44,7 +50,7 @@ async def read_model_catalog(runner: SubprocessRunner) -> ModelCatalog:
 
 
 def parse_model_catalog(output: str) -> ModelCatalog:
-    """Return the choices in `agy models`' tab-separated output; per-model efforts are unknown."""
+    """Return the base-model choices in `agy models`' output, grouping effort variants."""
     models: list[str] = []
     for line in output.splitlines():
         if not line.strip():
@@ -55,8 +61,64 @@ def parse_model_catalog(output: str) -> ModelCatalog:
         models.append(identifier)
     if not models:
         raise ShikiruError(_EMPTY_CATALOG_MESSAGE)
+    grouped = _grouped_bases(models)
+    choices: dict[str, ModelChoice] = {}
+    for identifier in models:
+        key = _choice_key(identifier, grouped)
+        choices.setdefault(key, ModelChoice(model=key, efforts=grouped.get(key)))
     return ModelCatalog(
-        models=tuple(ModelChoice(model=model, efforts=None) for model in models),
+        models=tuple(choices.values()),
         complete=True,
         supports_runtime_default=True,
     )
+
+
+def _choice_key(identifier: str, grouped: Mapping[str, tuple[str, ...]]) -> str:
+    if identifier in grouped:
+        return identifier
+    variant = _split_variant(identifier)
+    if variant is not None and variant[0] in grouped:
+        return variant[0]
+    return identifier
+
+
+def _grouped_bases(models: list[str]) -> dict[str, tuple[str, ...]]:
+    variants: dict[str, list[str]] = {}
+    for identifier in models:
+        variant = _split_variant(identifier)
+        if variant is None:
+            continue
+        base, effort = variant
+        variants.setdefault(base, []).append(effort)
+    return {
+        base: tuple(sorted(efforts, key=lambda effort: _EFFORT_RANK[effort]))
+        for base, efforts in variants.items()
+        if len(efforts) >= _MIN_VARIANTS_TO_GROUP
+    }
+
+
+def _split_variant(identifier: str) -> tuple[str, str] | None:
+    for effort in KNOWN_EFFORTS:
+        suffix = f"{_EFFORT_SUFFIX_SEPARATOR}{effort}"
+        if identifier.endswith(suffix):
+            base = identifier[: -len(suffix)]
+            if base:
+                return base, effort
+    return None
+
+
+def legacy_rung(model: str, catalog: ModelCatalog) -> str | None:
+    """Return the unified rung replacing a legacy `base-effort` model name, or `None`.
+
+    A name the catalog lists as its own model is a native model ID and is never legacy.
+    """
+    if any(choice.model == model for choice in catalog.models):
+        return None
+    variant = _split_variant(model)
+    if variant is None:
+        return None
+    base, effort = variant
+    for choice in catalog.models:
+        if choice.model == base and choice.efforts is not None and effort in choice.efforts:
+            return f"agy:{base}:{effort}"
+    return None

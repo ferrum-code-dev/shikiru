@@ -282,10 +282,11 @@ def _report_problem(turn_dir: Path) -> str | None:
 
 
 def _is_report_command(signal: AgentSignal) -> bool:
-    return isinstance(signal, ToolStarted) and (
-        signal.name == REPORT_TOOL_NAME
-        or (REPORT_COMMAND in signal.detail and REPORT_INPUT_FILENAME in signal.detail)
-    )
+    if not isinstance(signal, ToolStarted):
+        return False
+    if signal.name == REPORT_TOOL_NAME:
+        return True
+    return REPORT_COMMAND in (signal.invocation or signal.detail)
 
 
 def _prepare_report_turn(spec: TurnSpec) -> None:

@@ -170,7 +170,7 @@ _FULL_SETTING_KEYS = {"compact_at_pct", "billing_mode", "args"}
         (
             "agy",
             ["--dangerously-skip-permissions", "--settings", SESSION_SETTINGS_JSON],
-            {"billing_mode", "args"},
+            {"compact_at_pct", "billing_mode", "args"},
         ),
         ("claude", ["--permission-mode", "bypassPermissions"], _FULL_SETTING_KEYS),
         ("codex", [], _FULL_SETTING_KEYS),

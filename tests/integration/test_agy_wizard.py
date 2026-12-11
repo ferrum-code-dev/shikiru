@@ -39,6 +39,9 @@ pytestmark = pytest.mark.asyncio
 
 _AGY = "agy"
 _AGY_DEFAULT_TEXT = f"{_AGY}:{RUNTIME_DEFAULT_MODEL}"
+_MODEL = "gemini-4-hydrogen"
+_EFFORT = "low"
+_AGY_LOW_TEXT = f"{_AGY}:{_MODEL}:{_EFFORT}"
 _CONFIG_DIRECTORY = ".shikiru"
 _CONFIG_FILENAME = "config.toml"
 _CATALOG_ERROR_PREFIX = "Model discovery unavailable for agy"
@@ -84,6 +87,41 @@ async def test_agy_is_selectable_for_every_ladder_and_the_written_config_uses_it
     agy_checks = [check for check in result.doctor_report.checks if _AGY in check.name]
     assert agy_checks
     assert all(check.ok for check in agy_checks)
+
+
+async def test_a_unified_model_and_effort_rung_is_written_and_reloaded(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    await git_project(tmp_path)
+    private_doctor_runtime(monkeypatch, tmp_path)
+    install_fake_agy(tmp_path, monkeypatch)
+    app = await app_with_agents(tmp_path, {_AGY: create_agy})
+    typed = {
+        LADDER_SCOPES[0]: _AGY_LOW_TEXT,
+        LADDER_SCOPES[1]: _AGY_LOW_TEXT,
+        LADDER_SCOPES[-1]: _AGY_LOW_TEXT,
+    }
+
+    async with app.run_test(size=WIZARD_SIZE) as pilot:
+        await click_next(pilot, "#wizard-page-1")
+        for scope in LADDER_SCOPES:
+            await set_scope_text(pilot, scope, typed.get(scope, _AGY_DEFAULT_TEXT))
+        await click_next(pilot, "#wizard-page-2")
+        await click_next(pilot, "#wizard-page-3")
+        await click_next(pilot, "#wizard-page-4")
+        await advance_orchestration_to_finish(pilot)
+        await click_button(pilot, "#wizard-finish")
+        config_path = tmp_path / _CONFIG_DIRECTORY / _CONFIG_FILENAME
+        await wait_until(config_path.is_file, timeout=UI_WAIT_SECONDS)
+        await wait_for_finish_then_exit(pilot)
+
+    config_text = (tmp_path / _CONFIG_DIRECTORY / _CONFIG_FILENAME).read_text(encoding="utf-8")
+    assert config_text.count(f'"{_AGY_LOW_TEXT}"') == len(typed)
+    settings = load_settings(tmp_path)
+    low_rung = Rung(agent=_AGY, model=_MODEL, effort=_EFFORT)
+    assert settings.roles.leader.ladder == [low_rung]
+    assert settings.roles.helper.ladder == [low_rung]
+    assert settings.roles.implementer.ladder == [low_rung]
 
 
 async def test_a_failing_models_command_shows_the_catalog_error(

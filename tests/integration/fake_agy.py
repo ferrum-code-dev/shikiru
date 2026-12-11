@@ -26,11 +26,17 @@ _MODELS_TEXT_ENV = "FAKE_AGY_MODELS_TEXT"
 _MODELS_EXIT_ENV = "FAKE_AGY_MODELS_EXIT"
 _STREAM_ENV = "FAKE_AGY_STREAM"
 _STREAM_EXIT_ENV = "FAKE_AGY_STREAM_EXIT"
+ARGV_LOG_ENV = "FAKE_AGY_ARGV_LOG"
 _FAKE_AGY = """
+import json
 import os
 import sys
 
 argv = sys.argv[1:]
+if os.environ.get("FAKE_AGY_ARGV_LOG"):
+    with open(os.environ["FAKE_AGY_ARGV_LOG"], "a", encoding="utf-8") as log:
+        record = {"argv": argv, "compact": os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE")}
+        log.write(json.dumps(record) + "\\n")
 if argv == ["--version"]:
     sys.stdout.write(os.environ["FAKE_AGY_VERSION"])
     sys.exit(0)
@@ -68,6 +74,11 @@ def install_fake_agy(
     monkeypatch.setenv(_MODELS_EXIT_ENV, "0")
     monkeypatch.setenv(_STREAM_ENV, "")
     monkeypatch.setenv(_STREAM_EXIT_ENV, "0")
+
+
+def record_invocations(monkeypatch: pytest.MonkeyPatch, log: Path) -> None:
+    """Append each fake `agy` invocation's argv and compaction override to `log` as JSON lines."""
+    monkeypatch.setenv(ARGV_LOG_ENV, str(log))
 
 
 def install_fake_stream(
