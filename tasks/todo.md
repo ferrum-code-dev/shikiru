@@ -523,3 +523,13 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: a stopped turn resumes its conversation, and a takeover command for that
     conversation is followed by a resumed turn on the same ID; live, a takeover recalled a planted
     word and the next resumed turn recalled it too.
+
+### Priceable API-equivalent estimates for agy and Muse (T-214)
+
+- [x] Price each reliably attributable agy call once, keeping a call's available categories when its cache-write count is not logged.
+  - Acceptance: an agy parser test prices stream cache writes of 7 only when stream and transcript cover the same calls; an incomplete transcript keeps the aggregate in Usage without assigning it to the logged call; a test with several unlogged calls leaves writes unattributed and still prices the rest; a unit table covers `resolve_cache_writes`.
+- [x] Price Muse session-log completions whose stream totals are incomplete, reconciling each token category once, and keep an unlogged cache-write count from becoming a fabricated zero.
+  - Acceptance: a `MuseTurnParser` boundary test with one stream call of 7 cache writes and a logged completion without the field expects 73 input, 10 output, 20 cache read, 7 writes and cost 181; two unlogged calls keep the 7 aggregate writes in Usage, subtract them from ordinary input, and leave the writes out of per-call cost; an incomplete log cannot take a residual from the stream. The replay table covers the logged-versus-stream token source.
+- [x] Do not count a zero-token category as priced, so a call whose only priced category has no usage stays unknown.
+  - Acceptance: a pricing table covers a prompt-only price with output-only usage (unknown) and a prompt price with zero output (priced).
+- [x] Document that estimates cover only the usage Shikiru can price, and state the cache-write reconciliation rule in `docs/design.md`.
