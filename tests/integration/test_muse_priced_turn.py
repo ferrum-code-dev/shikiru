@@ -534,3 +534,95 @@ async def test_muse_ambiguous_cache_writes_do_not_price_input(
     ) == (153, 20, 40, 7)
     assert usage.cost_basis == "api_equivalent"
     assert usage.cost_usd == expected_cost
+
+
+def _reconciliation_case(case: str) -> tuple[str, list[str], tuple[int, int, int, int], int]:
+    stream = json.loads(_usage_line(_COMMAND_ID, 100, 10, 1))
+    models = stream[RECORD_PAYLOAD_KEY]["models"]
+    models[0][CACHED_TOKENS_KEY] = 20
+    models[0][CACHE_WRITE_TOKENS_KEY] = 7
+    first = json.loads(_model_line("rec-1", _COMMAND_ID, 100, 10))
+    first_usage = first[RECORD_PAYLOAD_KEY][PAYLOAD_EVENT_KEY][USAGE_KEY]
+    first_usage[CACHED_TOKENS_KEY] = 20
+    if case.startswith("anonymous"):
+        del models[0][MODEL_KEY]
+        first_usage[CACHE_WRITE_TOKENS_KEY] = 7
+        lines = [json.dumps(first)]
+        expected_usage = (73, 10, 20, 7)
+        expected_cost = 181
+        if case == "anonymous-ambiguous":
+            models[0][INPUT_TOKENS_KEY] = 200
+            models[0][OUTPUT_TOKENS_KEY] = 20
+            models[0][CACHED_TOKENS_KEY] = 40
+            models[0][CALLS_KEY] = 2
+            second = json.loads(_model_line("rec-2", _COMMAND_ID, 100, 10))
+            second[RECORD_PAYLOAD_KEY][PAYLOAD_EVENT_KEY][USAGE_KEY][CACHED_TOKENS_KEY] = 20
+            lines.append(json.dumps(second))
+            expected_usage = (153, 20, 40, 7)
+            expected_cost = 261
+    else:
+        first_usage[CACHE_WRITE_TOKENS_KEY] = 2
+        second = json.loads(_model_line("rec-2", _COMMAND_ID, 100, 10))
+        second[RECORD_PAYLOAD_KEY][PAYLOAD_EVENT_KEY][USAGE_KEY][CACHED_TOKENS_KEY] = 20
+        other_model = dict(models[0])
+        other_model[MODEL_KEY] = "muse-other"
+        other_model[CACHE_WRITE_TOKENS_KEY] = 0
+        models.append(other_model)
+        lines = [json.dumps(first), json.dumps(second)]
+        expected_usage = (153, 20, 40, 7)
+        expected_cost = 246
+    return json.dumps(stream), lines, expected_usage, expected_cost
+
+
+@pytest.mark.parametrize(
+    "case", ["anonymous-model", "anonymous-ambiguous", "mismatched-model-calls"]
+)
+async def test_muse_reconciles_cache_writes_only_with_model_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    install_fake_muse(tmp_path, monkeypatch)
+    data_home = tmp_path / "data"
+    stream, lines, expected_usage, expected_cost = _reconciliation_case(case)
+    install_fake_exec(
+        monkeypatch,
+        session_log=_session_log_path(data_home),
+        session_lines=lines,
+        stream_lines=[_session_line(), stream, _completed_line()],
+    )
+    root = tmp_path / "project"
+    run_dir = root / ".shikiru/runs/T-1"
+    turn_dir = run_dir / "turns/01"
+    turn_dir.mkdir(parents=True)
+    _write_muse_prices(root)
+    clock = FakeClock(TASK_CREATED_AT)
+    registry = AgentRegistry()
+    registry.register("muse", create)
+    agent = AgentPool(
+        registry.create,
+        SubprocessRunner(),
+        make_settings(agents={"muse": AgentConfig(options={})}),
+        clock,
+    ).get("muse")
+    spec = TurnSpec(
+        rung=Rung("muse", "default"),
+        role="implementer",
+        prompt="test",
+        cwd=root,
+        run_dir=run_dir,
+        turn_dir=turn_dir,
+        add_dirs=(),
+        env={XDG_DATA_HOME_ENV_VAR: str(data_home)},
+        session_id=None,
+        usage=None,
+    )
+    turn = await agent.start_turn(spec)
+    signals = [signal async for signal in turn.signals()]
+    usage = next(signal.usage for signal in signals if isinstance(signal, UsageReported))
+    assert (
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
+    ) == expected_usage
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == expected_cost

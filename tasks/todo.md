@@ -532,4 +532,6 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: a `MuseTurnParser` boundary test with one stream call of 7 cache writes and a logged completion without the field expects 73 input, 10 output, 20 cache read, 7 writes and cost 181; two unlogged calls keep the 7 aggregate writes in Usage, subtract them from ordinary input, and exclude ambiguous ordinary input and writes from per-call cost while retaining output and cache-read cost; an incomplete log cannot take a residual from the stream. The replay table covers the logged-versus-stream token source.
 - [x] Do not count a zero-token category as priced, so a call whose only priced category has no usage stays unknown.
   - Acceptance: a pricing table covers a prompt-only price with output-only usage (unknown) and a prompt price with zero output (priced).
+- [x] Reconcile anonymous stream writes without double-counting logged writes, and require matching per-model call counts before assigning a residual.
+  - Acceptance: process-boundary cases cover overlapping anonymous writes, anonymous writes with an unlogged call, and equal command totals with mismatched model calls.
 - [x] Document that estimates cover only the usage Shikiru can price, and state the cache-write reconciliation rule in `docs/design.md`.

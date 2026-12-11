@@ -168,6 +168,7 @@ class _CommandTotals(NamedTuple):
     output_tokens: int
     cached_tokens: int
     calls: int | None
+    calls_by_model: Mapping[str | None, int | None]
     reported_cache_writes: Mapping[str | None, int]
     omitted_cache_write_models: frozenset[str]
 
@@ -836,6 +837,7 @@ def _command_totals(models: Sequence[object]) -> _CommandTotals:
     input_tokens = output_tokens = cached_tokens = 0
     calls: int | None = 0
     reported_cache_writes: dict[str | None, int] = {}
+    calls_by_model: dict[str | None, int | None] = {}
     omitted_models: set[str] = set()
     for model in models:
         entry = _mapping(model)
@@ -844,6 +846,7 @@ def _command_totals(models: Sequence[object]) -> _CommandTotals:
         cached_tokens += _count(entry, _CACHED_TOKENS_KEY)
         calls = _call_count(entry, calls)
         name = _optional_text(entry, MODEL_KEY)
+        calls_by_model[name] = _call_count(entry, calls_by_model.get(name, 0))
         if CACHE_WRITE_TOKENS_KEY in entry:
             reported_cache_writes[name] = reported_cache_writes.get(name, 0) + _count(
                 entry, CACHE_WRITE_TOKENS_KEY
@@ -855,6 +858,7 @@ def _command_totals(models: Sequence[object]) -> _CommandTotals:
         output_tokens,
         cached_tokens,
         calls,
+        calls_by_model,
         reported_cache_writes,
         frozenset(omitted_models),
     )
@@ -873,8 +877,8 @@ def _cache_writes_per_call(
     """Return each call's cache write tokens, filling unlogged counts from the stream's totals.
 
     The stream's per-model total is assigned only when the stream and session log cover the same
-    command calls and the stream reports writes on every usage entry; otherwise an unlogged count
-    stays zero.
+    command and model calls and the stream reports writes on every usage entry for the model;
+    otherwise an unlogged count stays zero.
     """
     resolved = [completion.cache_write_tokens or 0 for completion in completions]
     if totals is None or totals.calls != len(completions):
@@ -883,6 +887,8 @@ def _cache_writes_per_call(
         if model not in totals.reported_cache_writes or model in totals.omitted_cache_write_models:
             continue
         indices = [index for index, call in enumerate(completions) if call.model == model]
+        if totals.calls_by_model.get(model) != len(indices):
+            continue
         filled = resolve_cache_writes(
             totals.reported_cache_writes[model],
             [completions[index].cache_write_tokens for index in indices],
@@ -897,9 +903,9 @@ def _unattributed_writes(
 ) -> bool:
     if totals is None:
         return False
-    reported = totals.reported_cache_writes.get(model, 0) + totals.reported_cache_writes.get(
-        None, 0
-    )
+    if totals.reported_cache_writes.get(None, 0) > 0:
+        return True
+    reported = totals.reported_cache_writes.get(model, 0)
     logged = sum(call.cache_write_tokens or 0 for call in completions if call.model == model)
     return reported > logged
 
@@ -936,10 +942,11 @@ def _cache_write_tokens(totals: _CommandTotals, calls: Sequence[_LoggedCall]) ->
         | totals.omitted_cache_write_models
         | set(logged_writes)
     )
-    return totals.reported_cache_writes.get(None, 0) + sum(
+    per_model = sum(
         max(totals.reported_cache_writes.get(model, 0), logged_writes.get(model, 0))
         for model in models
     )
+    return max(per_model, sum(totals.reported_cache_writes.values()), sum(logged_writes.values()))
 
 
 def _sum_tokens(parts: Iterable[_Tokens]) -> _Tokens:
