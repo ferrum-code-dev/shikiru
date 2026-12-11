@@ -57,8 +57,9 @@ For automated adapter verification, choose model IDs supported by your account f
 - Antigravity CLI contract tests use the runtime default model for the first turn and
   `_LIVE_CHANGE_MODEL` (`gemini-4-hydrogen`) for model-change/resume checks, in
   [their test module](tests/integration/test_agy_headless_contract.py). The live compaction check
-  is disabled (`live_compaction_turn`); use a large-context turn and look for `checkpoint` steps
-  instead. `agy` must be installed and signed in with `agy login`.
+  runs with `_LIVE_COMPACT_AT_PCT` (`5.0`) through the native `AGY_CLI_AUTO_COMPACT_OVERRIDE`; it
+  consumes Gemini quota, so lower the threshold only if the model reports checkpoints. `agy` must be
+  installed and signed in with `agy login`.
 
 Enable live checks only for the invocation below. Include only the test files for agents you have
 configured:

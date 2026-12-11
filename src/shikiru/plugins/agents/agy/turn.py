@@ -38,6 +38,7 @@ from shikiru.plugins.agents.agy.home import agy_home
 from shikiru.plugins.agents.agy.options import (
     AGY_COMMAND,
     AGY_VENDOR,
+    AUTO_COMPACT_OVERRIDE_ENV_VAR,
     CONVERSATION_FLAG,
     EFFORT_FLAG,
     MODEL_FLAG,
@@ -45,6 +46,7 @@ from shikiru.plugins.agents.agy.options import (
     PRINT_FLAG,
     PROMPT_FILENAME,
     STREAM_JSON_VALUE,
+    auto_compact_override,
 )
 from shikiru.plugins.agents.agy.transcript import (
     priced_calls,
@@ -122,7 +124,8 @@ _RESETS_IN_PATTERN = re.compile(
 )
 _EXIT_CODE_PATTERN = re.compile(r"Command exited with code (?P<code>-?\d+)\.")
 _COMMAND_OUTPUT_HEADER = "Command output:"
-_DETAIL_KEYS = ("CommandLine", "Path", "Query")
+_COMMAND_LINE_KEY = "CommandLine"
+_DETAIL_KEYS = (_COMMAND_LINE_KEY, "Path", "Query")
 
 
 class _MalformedRecordError(Exception):
@@ -172,6 +175,7 @@ class AgyTurnParser:
         self._compacted_steps: set[int] = set()
         self._terminal: TurnEnded | _FailedRun | None = None
         self._malformed = False
+        self._init_seen = False
 
     def feed(self, line: str) -> list[AgentSignal]:
         if not line.strip():
@@ -225,10 +229,12 @@ class AgyTurnParser:
         ]
 
     def _init_signals(self, record: Mapping[str, Any]) -> list[AgentSignal]:
-        if self._session_id is not None:
+        if self._init_seen:
             return []
-        self._session_id = _text(record, _CONVERSATION_ID_KEY)
-        return [SessionStarted(self._session_id)]
+        session_id = _text(record, _CONVERSATION_ID_KEY)
+        self._init_seen = True
+        self._session_id = session_id
+        return [SessionStarted(session_id)]
 
     def _snapshot_record_count(self) -> int | None:
         if self._pricer is None or self._session_id is None:
@@ -269,7 +275,7 @@ class AgyTurnParser:
         pending = self._pending_tools.pop(step_index, None)
         signals: list[AgentSignal] = []
         if pending is None:
-            signals.append(ToolStarted(name, self._tool_detail_from_step(step), tool_kind(name)))
+            signals.append(self._started(name, step))
         if state == _STATE_ERROR:
             signals.append(ToolFinished(name, ToolOutcome.FAILURE, None, self._tool_error(step)))
         elif state == _STATE_DONE:
@@ -283,16 +289,20 @@ class AgyTurnParser:
     ) -> list[AgentSignal]:
         if step_index in self._pending_tools:
             return []
-        detail = self._tool_detail_from_step(step)
-        self._pending_tools[step_index] = _PendingTool(name, detail)
-        return [ToolStarted(name, detail, tool_kind(name))]
+        signal = self._started(name, step)
+        self._pending_tools[step_index] = _PendingTool(name, signal.detail)
+        return [signal]
+
+    def _started(self, name: str, step: Mapping[str, Any]) -> ToolStarted:
+        return ToolStarted(
+            name,
+            self._tool_detail_from_step(step),
+            tool_kind(name),
+            _tool_invocation(step),
+        )
 
     def _tool_detail_from_step(self, step: Mapping[str, Any]) -> str:
-        info = _mapping(step.get(_TOOL_INFO_KEY, {}))
-        parameters = info.get(_TOOL_PARAMETERS_KEY)
-        if not isinstance(parameters, Mapping):
-            return ""
-        typed = cast("Mapping[str, Any]", parameters)
+        typed = _tool_parameters(step)
         for key in _DETAIL_KEYS:
             value = typed.get(key)
             if isinstance(value, str) and value:
@@ -413,6 +423,7 @@ class AgyTurnSequence(TurnProcessSequence):
         args: Sequence[str],
         base_environment: Mapping[str, str],
         clock: Clock,
+        compact_at_pct: float,
         home: Path | None = None,
         prices: Mapping[str, Any] | None = None,
         pricer: PriceUsage | None = None,
@@ -420,6 +431,7 @@ class AgyTurnSequence(TurnProcessSequence):
         self._args = tuple(args)
         self._base_environment = base_environment
         self._clock = clock
+        self._compact_at_pct = compact_at_pct
         self._home = home or agy_home()
         self._prices = prices or {}
         self._pricer = pricer
@@ -439,7 +451,11 @@ class AgyTurnSequence(TurnProcessSequence):
     def _process(self, spec: TurnSpec) -> TurnProcess:
         anchored = anchored_prompt(spec.cwd, spec.prompt)
         write_prompt_if_missing(spec.turn_dir / PROMPT_FILENAME, spec.prompt)
-        environment = {**self._base_environment, **spec.env}
+        environment = {
+            **self._base_environment,
+            **spec.env,
+            AUTO_COMPACT_OVERRIDE_ENV_VAR: auto_compact_override(self._compact_at_pct),
+        }
         parser = AgyTurnParser(
             self._clock,
             self._usage,
@@ -519,6 +535,19 @@ def _quota_reset(reason: str, now: datetime) -> datetime | None:
 
 def _contains(value: str, fragments: Sequence[str]) -> bool:
     return any(fragment in value for fragment in fragments)
+
+
+def _tool_parameters(step: Mapping[str, Any]) -> Mapping[str, Any]:
+    info = _mapping(step.get(_TOOL_INFO_KEY, {}))
+    parameters = info.get(_TOOL_PARAMETERS_KEY)
+    if not isinstance(parameters, Mapping):
+        return {}
+    return cast("Mapping[str, Any]", parameters)
+
+
+def _tool_invocation(step: Mapping[str, Any]) -> str:
+    command = _tool_parameters(step).get(_COMMAND_LINE_KEY)
+    return command if isinstance(command, str) else ""
 
 
 def _mapping(value: object) -> Mapping[str, Any]:

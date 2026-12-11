@@ -11,6 +11,7 @@ import pytest
 
 from shikiru.agents.contracts import (
     COST_BASIS_UNKNOWN,
+    TOOL_DETAIL_MAX_CHARS,
     Compacted,
     FailureKind,
     Message,
@@ -265,6 +266,46 @@ def test_failure_classification(reason: str, kind: FailureKind) -> None:
 )
 def test_tool_kinds(name: str, kind: ToolKind | None) -> None:
     assert tool_kind(name) is kind
+
+
+def test_a_resumed_process_starts_its_session_from_the_first_init_event() -> None:
+    parser = AgyTurnParser(FakeClock(_NOW), session_id=_SESSION_FIRST)
+
+    signals = [signal for line in _fixture_lines("turn_resume") for signal in parser.feed(line)]
+
+    assert signals[0] == SessionStarted(_SESSION_FIRST)
+    assert [signal for signal in signals if isinstance(signal, SessionStarted)] == [
+        SessionStarted(_SESSION_FIRST)
+    ]
+
+
+def test_a_shell_tool_keeps_its_full_invocation_beyond_the_display_detail() -> None:
+    command = "cd " + "/work/a-long-project-directory/" * 8 + " && git status"
+    record = {
+        "event": "step_update",
+        "step_update": {
+            "step_index": 3,
+            "state": "ACTIVE",
+            "step_type": "tool",
+            "tool_name": "run_command",
+            "tool_info": {"parameters": {"CommandLine": command}},
+        },
+    }
+    parser = AgyTurnParser(FakeClock(_NOW), session_id=_SESSION_FIRST)
+
+    signals = parser.feed(json.dumps(record))
+
+    assert signals == [
+        ToolStarted(
+            "run_command",
+            command[:TOOL_DETAIL_MAX_CHARS],
+            ToolKind.RAN,
+            command,
+        )
+    ]
+    started = signals[0]
+    assert isinstance(started, ToolStarted)
+    assert started.invocation == command
 
 
 def test_anchored_prompt_names_the_absolute_worktree() -> None:

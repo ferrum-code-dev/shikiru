@@ -27,6 +27,7 @@ from shikiru.plugins.agents.agy.home import agy_home
 from shikiru.plugins.agents.agy.options import (
     AGY_COMMAND,
     AGY_SETTINGS,
+    AUTO_COMPACT_OVERRIDE_ENV_VAR,
     CONVERSATION_FLAG,
     EFFORT_FLAG,
     LOGIN_STATUS_ARGV,
@@ -37,6 +38,7 @@ from shikiru.plugins.agents.agy.options import (
     TESTED_AGY_VERSION,
     VERSION_ARGV,
     AgyOptions,
+    auto_compact_override,
 )
 from shikiru.plugins.agents.agy.turn import AgyTurnSequence
 from shikiru.plugins.agents.shared_settings import options_error
@@ -67,6 +69,7 @@ _UNTESTED_VERSION_DETAIL = "{version} (warning: verified with {tested})"
 _OUTDATED_VERSION_DETAIL = "{version} (error: requires at least {minimum})"
 _MODEL_CHECK = "model"
 _LOGIN_MARKERS = ("signed in", "authenticated")
+_ENV_COMMAND = "env"
 
 
 class AgyAgent:
@@ -123,6 +126,7 @@ class AgyAgent:
             args=self._options.args,
             base_environment=dict(os.environ),
             clock=self._clock,
+            compact_at_pct=self._options.compact_at_pct,
             home=self._home,
             prices=prices,
             pricer=self._pricer,
@@ -131,7 +135,13 @@ class AgyAgent:
     def interactive_command(self, session_id: str, run_dir: Path, rung: Rung) -> Sequence[str]:
         """Return Antigravity CLI's interactive resume command for a session and rung."""
         del run_dir
-        argv: list[str] = [AGY_COMMAND, CONVERSATION_FLAG, session_id]
+        argv: list[str] = [
+            _ENV_COMMAND,
+            f"{AUTO_COMPACT_OVERRIDE_ENV_VAR}={self._compact_override()}",
+            AGY_COMMAND,
+            CONVERSATION_FLAG,
+            session_id,
+        ]
         if rung.model != RUNTIME_DEFAULT_MODEL:
             argv.extend((MODEL_FLAG, rung.model))
         if rung.effort is not None:
@@ -159,10 +169,17 @@ class AgyAgent:
 
     def headless(self) -> HeadlessAgent | None:
         """Return Antigravity CLI's schema-constrained headless client."""
-        return AgyHeadless(self._runner, self._subprocess_environment())
+        environment = {**self._subprocess_environment(), **self._compact_environment()}
+        return AgyHeadless(self._runner, environment)
 
     def _subprocess_environment(self) -> dict[str, str]:
         return dict(os.environ)
+
+    def _compact_environment(self) -> dict[str, str]:
+        return {AUTO_COMPACT_OVERRIDE_ENV_VAR: self._compact_override()}
+
+    def _compact_override(self) -> str:
+        return auto_compact_override(self._options.compact_at_pct)
 
     async def _read_model_catalog(self) -> ModelCatalog:
         if _model_catalog_args_are_ambiguous(self._options.args):

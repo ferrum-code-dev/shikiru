@@ -7,10 +7,11 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from shikiru.agents.contracts import BillingMode
+from shikiru.agents.contracts import PERCENT, BillingMode
 from shikiru.plugins.agents.shared_settings import (
     billing_declaration_setting,
     cli_args_setting,
+    compact_threshold_setting,
 )
 
 if TYPE_CHECKING:
@@ -38,6 +39,9 @@ MODELS_ARGV = (AGY_COMMAND, "models")
 TESTED_AGY_VERSION = "1.5.28"
 MINIMUM_AGY_VERSION = "1.5.28"
 AGY_VENDOR = "google"
+AUTO_COMPACT_OVERRIDE_ENV_VAR = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
+AUTO_COMPACT_PERCENT_SUFFIX = "%"
+DEFAULT_COMPACT_AT_PCT = 80.0
 MODEL_CATALOG_TIMEOUT_SECONDS = 10.0
 MODEL_CATALOG_SELECTOR_FLAGS = (MODEL_FLAG, EFFORT_FLAG)
 MODEL_CATALOG_ARGS_DETAIL = (
@@ -52,10 +56,17 @@ class AgyOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     args: list[str] = Field(default_factory=lambda: list(DEFAULT_ARGS))
+    compact_at_pct: float = Field(default=DEFAULT_COMPACT_AT_PCT, ge=0, le=PERCENT)
     billing_mode: BillingMode | None = None
 
 
 AGY_SETTINGS: tuple[AgentSetting, ...] = (
+    compact_threshold_setting(DEFAULT_COMPACT_AT_PCT),
     billing_declaration_setting(),
     cli_args_setting(DEFAULT_ARGS),
 )
+
+
+def auto_compact_override(compact_at_pct: float) -> str:
+    """Return `compact_at_pct` as the native percentage override value."""
+    return f"{compact_at_pct:g}{AUTO_COMPACT_PERCENT_SUFFIX}"

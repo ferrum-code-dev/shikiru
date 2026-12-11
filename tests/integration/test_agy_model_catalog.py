@@ -22,18 +22,46 @@ gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)
 """
 
 
-def test_model_catalog_parses_the_models_listing() -> None:
+def test_model_catalog_groups_effort_variants_into_one_base_model() -> None:
     catalog = parse_model_catalog(_MODELS_TEXT)
 
     assert catalog.error is None
     assert catalog.complete
     assert catalog.supports_runtime_default
     assert catalog.models == (
-        ModelChoice(model="gemini-4-hydrogen-high", efforts=None),
-        ModelChoice(model="gemini-4-hydrogen-xhigh", efforts=None),
-        ModelChoice(model="gemini-4-hydrogen-medium", efforts=None),
-        ModelChoice(model="gemini-4-hydrogen-low", efforts=None),
+        ModelChoice(model="gemini-4-hydrogen", efforts=("low", "medium", "high", "xhigh")),
     )
+
+
+@pytest.mark.parametrize(
+    ("listing", "expected"),
+    [
+        (
+            "gemini-4-flash-low\tFlash (Low)\n",
+            (ModelChoice(model="gemini-4-flash-low", efforts=None),),
+        ),
+        (
+            "gemini-x\tX\ngemini-x-max\tX (Max)\n",
+            (
+                ModelChoice(model="gemini-x", efforts=None),
+                ModelChoice(model="gemini-x-max", efforts=None),
+            ),
+        ),
+        (
+            "gemini-4-hydrogen-low\tLow\ngemini-4-hydrogen-high\tHigh\n",
+            (ModelChoice(model="gemini-4-hydrogen", efforts=("low", "high")),),
+        ),
+    ],
+    ids=(
+        "lone-suffixed-name-stays-native",
+        "suffix-on-a-listed-model-stays-native",
+        "two-variants-group",
+    ),
+)
+def test_model_catalog_keeps_native_model_ids_whose_suffix_is_part_of_the_name(
+    listing: str, expected: tuple[ModelChoice, ...]
+) -> None:
+    assert parse_model_catalog(listing).models == expected
 
 
 @pytest.mark.parametrize(
@@ -60,12 +88,9 @@ async def test_model_catalog_is_read_through_the_runner(
     catalog = await agent.model_catalog()
 
     assert catalog.error is None
-    assert [choice.model for choice in catalog.models] == [
-        "gemini-4-hydrogen-high",
-        "gemini-4-hydrogen-xhigh",
-        "gemini-4-hydrogen-medium",
-        "gemini-4-hydrogen-low",
-    ]
+    assert catalog.models == (
+        ModelChoice(model="gemini-4-hydrogen", efforts=("low", "medium", "high", "xhigh")),
+    )
 
 
 @pytest.mark.asyncio
@@ -80,3 +105,14 @@ async def test_model_catalog_reports_discovery_failure_when_models_fail(
 
     assert catalog.error is not None
     assert catalog.models == ()
+
+
+def test_model_catalog_maps_each_legacy_variant_name_to_its_unified_rung() -> None:
+    catalog = parse_model_catalog(_MODELS_TEXT)
+
+    assert catalog.replacements == (
+        ("gemini-4-hydrogen-low", "agy:gemini-4-hydrogen:low"),
+        ("gemini-4-hydrogen-medium", "agy:gemini-4-hydrogen:medium"),
+        ("gemini-4-hydrogen-high", "agy:gemini-4-hydrogen:high"),
+        ("gemini-4-hydrogen-xhigh", "agy:gemini-4-hydrogen:xhigh"),
+    )

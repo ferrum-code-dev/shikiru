@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shlex
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import get_close_matches
 from enum import StrEnum, auto
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, cast
@@ -231,12 +231,17 @@ class ModelChoice:
 
 @dataclass(frozen=True)
 class ModelCatalog:
-    """Authoritative agent model choices, or the reason discovery is unavailable."""
+    """Authoritative agent model choices, or the reason discovery is unavailable.
+
+    `replacements` maps each model name the agent no longer accepts to the rung text that replaces
+    it, so an unsupported choice can name its replacement.
+    """
 
     models: tuple[ModelChoice, ...] = ()
     error: str | None = None
     complete: bool = False
     supports_runtime_default: bool = False
+    replacements: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -275,12 +280,14 @@ class ToolStarted:
     """A named agent tool started with a short description.
 
     `kind` classifies the tool for timeline verbs; `None` means the tool has no
-    known verb and the timeline shows its raw name.
+    known verb and the timeline shows its raw name. `invocation` is the full command a shell
+    tool ran, before `detail` was shortened for display; operators recognise commands in it.
     """
 
     name: str
     detail: str
     kind: ToolKind | None = None
+    invocation: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -580,20 +587,7 @@ def assess_model_choice(
     else:
         model_choice = next((choice for choice in catalog.models if choice.model == model), None)
         if model_choice is None:
-            if not catalog.complete:
-                supported = None
-                detail = f"model {model!r} could not be verified because the catalog is incomplete"
-            else:
-                names = tuple(choice.model for choice in catalog.models)
-                suggestion = _choice_suggestion(model, names)
-                supported = False
-                if suggestion is not None:
-                    detail = f"unsupported model {model!r}; use {suggestion!r}"
-                else:
-                    detail = (
-                        f"unsupported model {model!r}; available model identifiers: "
-                        f"{', '.join(names) or 'none'}"
-                    )
+            supported, detail = _unlisted_model_assessment(model, catalog)
         elif effort is None:
             supported = True
             detail = f"model {model_choice.model!r} is listed; native effort default is selected"
@@ -613,6 +607,21 @@ def assess_model_choice(
             supported = issue is None
             detail = issue or f"model {model_choice.model!r} supports effort {effort!r}"
     return ModelChoiceAssessment(supported, detail)
+
+
+def _unlisted_model_assessment(model: str, catalog: ModelCatalog) -> tuple[bool | None, str]:
+    if not catalog.complete:
+        return None, f"model {model!r} could not be verified because the catalog is incomplete"
+    replacement = dict(catalog.replacements).get(model)
+    if replacement is not None:
+        return False, f"unsupported model {model!r}; use {replacement!r}"
+    names = tuple(choice.model for choice in catalog.models)
+    suggestion = _choice_suggestion(model, names)
+    if suggestion is not None:
+        return False, f"unsupported model {model!r}; use {suggestion!r}"
+    return False, (
+        f"unsupported model {model!r}; available model identifiers: {', '.join(names) or 'none'}"
+    )
 
 
 def _runtime_default_assessment(effort: str | None, declared: bool) -> tuple[bool | None, str]:

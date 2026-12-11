@@ -237,6 +237,34 @@ ladder = ["codex:gpt-6.1-sol:high", { agent = "claude", model = "claude-sonnet-5
 
 Use the table form when a model or effort contains `:` or effort is empty.
 
+### Google Antigravity CLI (`agy`)
+
+Install and sign in to `agy` (`agy login`); `shikiru init` and `shikiru doctor` check the binary,
+version (1.5.28 or newer) and login. Its models come from `agy models`, grouped into base models with
+their supported efforts, so the wizard offers the same model and effort choices as other agents:
+
+```toml
+[roles.leader]
+ladder = ["agy:gemini-4-hydrogen:low"]   # model gemini-4-hydrogen, effort low
+```
+
+`agy:default` selects the runtime default model without an effort. Native model IDs keep any
+suffix that is part of their name. `[agents.agy.options]` accepts:
+
+- `compact_at_pct` (default `80`): the context use at which Antigravity CLI compacts, applied to
+  every `agy` process through `AGY_CLI_AUTO_COMPACT_OVERRIDE`, including resumed turns, Helper calls
+  and `agy` takeovers.
+- `billing_mode` and `args`, as for the other agents.
+
+Google documents this native compaction override in the [Antigravity CLI 1.5.15 release
+notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.15).
+
+**Migration (breaking configuration):** earlier builds accepted effort-suffixed model names such as
+`agy:gemini-4-hydrogen-low`. The engine refuses to start with such a rung and names its replacement;
+`doctor` reports it as unsupported with the same replacement. Rewrite each one as `agy:<base model>:<effort>`, for example
+`agy:gemini-4-hydrogen:low`, in `.shikiru/config.toml`, and use the same form in `--rung`, `--leader`
+and `--implementer` values. The wizard writes the new form when you save a ladder.
+
 Recovery, in short:
 
 - **Rejected work:** another review iteration, possibly on a stronger rung.

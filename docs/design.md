@@ -161,7 +161,11 @@ compaction behavior. Muse performs compaction internally using its context thres
 log records installed compactions, which the plugin maps to the shared `Compacted` signal after a
 turn. The JSON stream itself has no compaction record. Antigravity CLI also compacts internally;
 its `stream-json` carries `checkpoint` steps, which the plugin maps to `Compacted` and whose usage
-counts toward the turn. Its usage delta is priced as API-equivalent only when every step reports
+counts toward the turn. The configured `compact_at_pct` is passed to every Antigravity CLI process
+as the native `AGY_CLI_AUTO_COMPACT_OVERRIDE` percentage (`80%`), including resumed turns, Helper
+calls and interactive take-over. Antigravity CLI models are base models with efforts: a rung's
+`model` is the base ID and its `effort` is passed separately as `--effort`; a legacy
+effort-suffixed name is rejected with its unified replacement. Its usage delta is priced as API-equivalent only when every step reports
 cache-write counts, every per-call session-transcript record carries them, the records reconcile
 with the delta, and listed prices exist. A missing, unreadable or malformed transcript, or any
 missing count, leaves the cost unknown. The observed `stream-json` and transcripts carry no

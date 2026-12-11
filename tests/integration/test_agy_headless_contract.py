@@ -42,6 +42,7 @@ from shikiru.agents.testing import (
 from shikiru.plugins.agents.agy.agent import AgyAgent, create
 from shikiru.plugins.agents.agy.options import (
     AGY_COMMAND,
+    AUTO_COMPACT_OVERRIDE_ENV_VAR,
     CONVERSATION_FLAG,
     DEFAULT_ARGS,
     EFFORT_FLAG,
@@ -73,7 +74,11 @@ _ASK_PROMPT = "Answer with the word OK as JSON."
 _OTHER_MODEL = "gemini-4-hydrogen"
 _EFFORT = "high"
 _LIVE_CHANGE_MODEL = "gemini-4-hydrogen"
-_HEADLESS_MODEL = "gemini-4-hydrogen-medium"
+_HEADLESS_MODEL = "gemini-4-hydrogen"
+_COMPACT_OVERRIDE = "80%"
+_LIVE_COMPACT_AT_PCT_OPTION = "compact_at_pct"
+_LIVE_COMPACT_AT_PCT = 5.0
+_ENV_COMMAND = "env"
 _TOOL_COMMAND = "git status"
 
 
@@ -128,7 +133,13 @@ def _turn_argv(
 def _interactive_argv(
     session_id: str, *, model: str | None = None, effort: str | None = None
 ) -> tuple[str, ...]:
-    argv: list[str] = [AGY_COMMAND, CONVERSATION_FLAG, session_id]
+    argv: list[str] = [
+        _ENV_COMMAND,
+        f"{AUTO_COMPACT_OVERRIDE_ENV_VAR}={_COMPACT_OVERRIDE}",
+        AGY_COMMAND,
+        CONVERSATION_FLAG,
+        session_id,
+    ]
     if model is not None:
         argv.extend((MODEL_FLAG, model))
     if effort is not None:
@@ -142,7 +153,7 @@ class TestAgyHeadlessContract(AgentContractSuite):
 
     runs_live_checks_in_default_gate = False
     compaction_cases = frozenset({CompactionCase.THRESHOLD, CompactionCase.FAILED_RECOVERY})
-    live_compaction_turn = False
+    live_compaction_turn = True
 
     def agent_factory(self) -> AgentFactory:
         return create
@@ -300,7 +311,11 @@ class TestAgyHeadlessContract(AgentContractSuite):
         environment = self.build_spec(tmp_path / "environment", resume_session_id=None)
 
         def turn_env(spec: TurnSpec) -> dict[str, str]:
-            return {RUN_DIR_ENV_VAR: str(spec.run_dir), ROLE_ENV_VAR: _ROLE}
+            return {
+                RUN_DIR_ENV_VAR: str(spec.run_dir),
+                ROLE_ENV_VAR: _ROLE,
+                AUTO_COMPACT_OVERRIDE_ENV_VAR: _COMPACT_OVERRIDE,
+            }
 
         return [
             InvocationCase(
@@ -400,7 +415,7 @@ class TestAgyHeadlessContract(AgentContractSuite):
         ]
 
     def live_compaction_options(self) -> Mapping[str, Any]:
-        return {}
+        return {_LIVE_COMPACT_AT_PCT_OPTION: _LIVE_COMPACT_AT_PCT}
 
     def live_change_model(self, first_model: str) -> str:
         del first_model
