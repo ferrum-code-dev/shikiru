@@ -21,7 +21,6 @@ _INPUT_TOKENS_FIELD = "input_tokens"
 _OUTPUT_TOKENS_FIELD = "output_tokens"
 _CACHE_READ_TOKENS_FIELD = "cache_read_tokens"
 _CACHE_WRITE_TOKENS_FIELD = "cache_write_tokens"
-_USAGE_FIELDS = (_INPUT_TOKENS_FIELD, _OUTPUT_TOKENS_FIELD, _CACHE_READ_TOKENS_FIELD)
 
 
 def transcript_path(home: Path, session_id: str) -> Path:
@@ -36,21 +35,32 @@ def transcript_path(home: Path, session_id: str) -> Path:
     )
 
 
-def transcript_records(home: Path, session_id: str | None) -> list[Mapping[str, Any]]:
-    """Read the conversation transcript, skipping malformed lines like rollout reading does."""
+def transcript_records(home: Path, session_id: str | None) -> list[Mapping[str, Any]] | None:
+    """Return the conversation's records, empty when absent and None when unreadable or malformed.
+
+    A partly unreadable transcript is incomplete evidence, so it cannot support any per-call
+    reconciliation. Blank lines are ignored.
+    """
     if session_id is None:
         return []
     path = transcript_path(home, session_id)
-    if not path.is_file():
-        return []
+    try:
+        if not path.is_file():
+            return []
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError, UnicodeDecodeError:
+        return None
     records: list[Mapping[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in lines:
+        if not line.strip():
+            continue
         try:
             raw = json.loads(line)
         except json.JSONDecodeError:
-            continue
-        if isinstance(raw, Mapping):
-            records.append(cast("Mapping[str, Any]", raw))
+            return None
+        if not isinstance(raw, Mapping):
+            return None
+        records.append(cast("Mapping[str, Any]", raw))
     return records
 
 
@@ -65,10 +75,9 @@ def priced_calls(
     """Return the turn's per-call records, empty when any record's evidence is incomplete.
 
     Records without usage fields (tool calls, user input) are not model calls and are skipped.
-    A usage-bearing record must name its model and carry non-negative input, output and cache
-    read counts; a compaction record without a model makes the evidence incomplete. Cache-write
-    counts are absent from observed transcripts and default to zero, which the reconciliation
-    against the reported delta can still falsify if writes ever appear.
+    A usage-bearing record must name its model and carry non-negative input, output, cache read
+    and cache write counts; a compaction record without a model makes the evidence incomplete.
+    Observed transcripts omit cache writes, so such a record is incomplete rather than zero.
     """
     calls: list[tuple[str, TokenCounts]] = []
     seen = 0
@@ -94,11 +103,12 @@ def _call(record: Mapping[str, Any]) -> tuple[str, TokenCounts] | None:
     model = record.get(_MODEL_FIELD)
     if not isinstance(model, str) or not model.strip():
         return None
-    counts = [_token_count(record, field) for field in _USAGE_FIELDS]
-    if any(count is None for count in counts):
+    input_tokens = _token_count(record, _INPUT_TOKENS_FIELD)
+    output_tokens = _token_count(record, _OUTPUT_TOKENS_FIELD)
+    cache_read = _token_count(record, _CACHE_READ_TOKENS_FIELD)
+    cache_write = _token_count(record, _CACHE_WRITE_TOKENS_FIELD)
+    if input_tokens is None or output_tokens is None or cache_read is None or cache_write is None:
         return None
-    cache_write = _token_count(record, _CACHE_WRITE_TOKENS_FIELD) or 0
-    input_tokens, output_tokens, cache_read = (count or 0 for count in counts)
     return model, TokenCounts(input_tokens, output_tokens, cache_read, cache_write)
 
 

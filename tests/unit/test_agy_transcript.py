@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from shikiru.agents.contracts import TokenCounts
 from shikiru.plugins.agents.agy.transcript import (
     priced_calls,
@@ -19,7 +21,9 @@ if TYPE_CHECKING:
 _MODEL = "gemini-4-hydrogen-medium"
 
 
-def _planner(input_tokens: int, cache_read_tokens: int, output_tokens: int) -> dict[str, Any]:
+def _planner(
+    input_tokens: int, cache_read_tokens: int, output_tokens: int, cache_write_tokens: int = 0
+) -> dict[str, Any]:
     return {
         "step_index": 1,
         "source": "MODEL",
@@ -29,6 +33,7 @@ def _planner(input_tokens: int, cache_read_tokens: int, output_tokens: int) -> d
         "input_tokens": input_tokens,
         "cache_read_tokens": cache_read_tokens,
         "output_tokens": output_tokens,
+        "cache_write_tokens": cache_write_tokens,
     }
 
 
@@ -56,14 +61,33 @@ def test_transcript_path_lives_under_the_conversation_brain_directory(tmp_path: 
     )
 
 
-def test_records_skip_malformed_and_non_object_lines(tmp_path: Path) -> None:
+def test_records_ignore_blank_lines_and_an_absent_transcript(tmp_path: Path) -> None:
     path = transcript_path(tmp_path, "conv-1")
     path.parent.mkdir(parents=True)
-    path.write_text("not json\n" + json.dumps(_planner(3, 4, 5)) + "\n\n42\n", encoding="utf-8")
+    path.write_text(json.dumps(_planner(3, 4, 5)) + "\n\n", encoding="utf-8")
 
     assert transcript_records(tmp_path, "conv-1") == [_planner(3, 4, 5)]
     assert transcript_records(tmp_path, "conv-missing") == []
     assert transcript_records(tmp_path, None) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"not json\n",
+        b'{"type": "PLANNER_RESPONSE"}\n42\n',
+        b"\xff\xfe not utf-8\n",
+    ],
+    ids=["malformed-json", "non-object", "undecodable-bytes"],
+)
+def test_unreadable_or_malformed_transcript_is_unknown_evidence(
+    tmp_path: Path, content: bytes
+) -> None:
+    path = transcript_path(tmp_path, "conv-1")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+
+    assert transcript_records(tmp_path, "conv-1") is None
 
 
 def test_usage_record_count_counts_only_usage_bearing_records() -> None:
@@ -101,8 +125,11 @@ def test_bad_counts_make_the_evidence_incomplete() -> None:
     boolean["cache_read_tokens"] = True
     blank = _planner(1, 2, 3)
     blank["model"] = "  "
+    missing_write = _planner(1, 2, 3)
+    del missing_write["cache_write_tokens"]
+    negative_write = _planner(1, 2, 3, cache_write_tokens=-1)
 
-    for record in (missing, negative, boolean, blank):
+    for record in (missing, negative, boolean, blank, missing_write, negative_write):
         assert priced_calls([record], 0) == []
 
 

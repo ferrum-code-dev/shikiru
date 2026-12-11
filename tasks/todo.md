@@ -478,6 +478,13 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
     missing transcript, a mismatched transcript, a model-less compaction record and a missing
     price; a pool-level integration test prices a real fake-agy turn and leaves the cost
     unknown when the records overrun the stream.
+- [x] Keep agy cost unknown unless cache-write counts are established: the stream and every
+  transcript record must report them, and an unreadable or malformed transcript is incomplete
+  evidence on both the snapshot and finish paths, keeping the terminal result.
+  - Acceptance: parser tests cover a stream without cache writes, a transcript call without them,
+    and an unreadable transcript at snapshot and at finish; transcript unit tests cover absent,
+    negative and malformed counts and undecodable bytes; the pool-level test leaves the cost
+    unknown for a stream that omits cache writes.
 - [ ] Run the authenticated live checks (leader/implementer reports, linked-worktree Git and
   plans writes, helper schema, same-ID resume with model/effort change, report-triggered stop
   and resume, usage reconciliation).

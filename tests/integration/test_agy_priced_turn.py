@@ -37,6 +37,7 @@ def _planner_line(
         "input_tokens": input_tokens,
         "cache_read_tokens": cache_read_tokens,
         "output_tokens": output_tokens,
+        "cache_write_tokens": 0,
     }
 
 
@@ -74,11 +75,29 @@ def _write_prices(root: Path) -> None:
     )
 
 
+def _stream_with_cache_writes(text: str) -> str:
+    records: list[str] = []
+    for line in text.splitlines():
+        record = json.loads(line)
+        usage = record.get("step_update", {}).get("usage")
+        if usage is not None:
+            usage["cache_write_tokens"] = 0
+        records.append(json.dumps(record))
+    return "\n".join(records) + "\n"
+
+
 async def _run_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lines: list[dict[str, object]] | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lines: list[dict[str, object]] | None,
+    *,
+    stream_reports_cache_writes: bool = True,
 ):
     install_fake_agy(tmp_path, monkeypatch)
-    install_fake_stream(monkeypatch, stream=_FIXTURE.read_text(encoding="utf-8"))
+    stream = _FIXTURE.read_text(encoding="utf-8")
+    if stream_reports_cache_writes:
+        stream = _stream_with_cache_writes(stream)
+    install_fake_stream(monkeypatch, stream=stream)
     home = tmp_path / "agy-home"
     monkeypatch.setenv("GEMINI_HOME", str(home))
     _write_transcript(home, lines)
@@ -134,6 +153,17 @@ async def test_agy_turn_leaves_cost_unknown_without_a_transcript(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     usage = await _run_turn(tmp_path, monkeypatch, None)
+
+    assert usage.cost_basis == "unknown"
+    assert usage.cost_usd is None
+
+
+async def test_agy_turn_leaves_cost_unknown_when_the_stream_omits_cache_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usage = await _run_turn(
+        tmp_path, monkeypatch, _FIRST_TURN_RECORDS, stream_reports_cache_writes=False
+    )
 
     assert usage.cost_basis == "unknown"
     assert usage.cost_usd is None

@@ -94,6 +94,7 @@ _USAGE_KEY = "usage"
 _INPUT_TOKENS_KEY = "input_tokens"
 _OUTPUT_TOKENS_KEY = "output_tokens"
 _CACHE_READ_TOKENS_KEY = "cache_read_tokens"
+_CACHE_WRITE_TOKENS_KEY = "cache_write_tokens"
 _INTERRUPTED_TEXT = "interrupted"
 _MALFORMED_MESSAGE = "Antigravity CLI emitted malformed JSONL"
 _NO_TERMINAL_MESSAGE = "Antigravity CLI turn ended without a terminal record"
@@ -163,6 +164,9 @@ class AgyTurnParser:
         self._input_tokens = 0
         self._output_tokens = 0
         self._cache_read_tokens = 0
+        self._cache_write_tokens = 0
+        self._usage_steps = 0
+        self._cache_write_steps = 0
         self._usage_seen = False
         self._pending_tools: dict[int, _PendingTool] = {}
         self._compacted_steps: set[int] = set()
@@ -226,10 +230,11 @@ class AgyTurnParser:
         self._session_id = _text(record, _CONVERSATION_ID_KEY)
         return [SessionStarted(self._session_id)]
 
-    def _snapshot_record_count(self) -> int:
+    def _snapshot_record_count(self) -> int | None:
         if self._pricer is None or self._session_id is None:
             return 0
-        return usage_record_count(transcript_records(self._home, self._session_id))
+        records = transcript_records(self._home, self._session_id)
+        return None if records is None else usage_record_count(records)
 
     def _step_signals(self, record: Mapping[str, Any]) -> list[AgentSignal]:
         step = _mapping(record.get(_STEP_UPDATE_KEY))
@@ -344,6 +349,11 @@ class AgyTurnParser:
         self._input_tokens += _count(values, _INPUT_TOKENS_KEY)
         self._output_tokens += _count(values, _OUTPUT_TOKENS_KEY)
         self._cache_read_tokens += _count(values, _CACHE_READ_TOKENS_KEY)
+        self._usage_steps += 1
+        cache_write = values.get(_CACHE_WRITE_TOKENS_KEY)
+        if type(cache_write) is int and cache_write >= 0:
+            self._cache_write_tokens += cache_write
+            self._cache_write_steps += 1
         self._usage_seen = True
 
     def _usage_reports(self) -> list[AgentSignal]:
@@ -354,7 +364,7 @@ class AgyTurnParser:
             base.input_tokens + self._input_tokens,
             base.output_tokens + self._output_tokens,
             base.cache_read_tokens + self._cache_read_tokens,
-            base.cache_write_tokens,
+            base.cache_write_tokens + self._cache_write_tokens,
             None,
             COST_BASIS_UNKNOWN,
             None,
@@ -362,11 +372,14 @@ class AgyTurnParser:
         return [UsageReported(self._price_usage(usage))]
 
     def _price_usage(self, usage: Usage) -> Usage:
-        if self._pricer is None:
+        if self._pricer is None or self._initial_record_count is None:
             return usage
-        calls = priced_calls(
-            transcript_records(self._home, self._session_id), self._initial_record_count
-        )
+        if self._cache_write_steps != self._usage_steps:
+            return usage
+        records = transcript_records(self._home, self._session_id)
+        if records is None:
+            return usage
+        calls = priced_calls(records, self._initial_record_count)
         return self._pricer(self._initial_usage, usage, self._prices, AGY_VENDOR, calls)
 
     def _terminal_signals(

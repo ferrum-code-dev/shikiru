@@ -25,6 +25,7 @@ from shikiru.agents.contracts import (
     UsageReported,
 )
 from shikiru.domain.model_pricing import priced_usage
+from shikiru.plugins.agents.agy.transcript import transcript_path
 from shikiru.plugins.agents.agy.turn import (
     AgyTurnParser,
     anchored_prompt,
@@ -304,6 +305,17 @@ def _write_transcript(home: Path, session_id: str, lines: Sequence[dict[str, obj
     path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
 
 
+def _with_stream_cache_writes(lines: Sequence[str]) -> list[str]:
+    records: list[str] = []
+    for line in lines:
+        record = json.loads(line)
+        usage = record.get("step_update", {}).get("usage")
+        if usage is not None:
+            usage["cache_write_tokens"] = 0
+        records.append(json.dumps(record))
+    return records
+
+
 def _parse_priced(
     name: str,
     exit_code: int,
@@ -314,6 +326,7 @@ def _parse_priced(
     initial_usage: Usage | None = None,
     transcript_lines: Sequence[dict[str, object]] = (),
     prior_lines: Sequence[dict[str, object]] = (),
+    stream_reports_cache_writes: bool = True,
 ) -> list[AgentSignal]:
     resolved_id = session_id
     if resolved_id is None:
@@ -329,8 +342,11 @@ def _parse_priced(
         prices=prices,
         pricer=priced_usage,
     )
+    stream = _fixture_lines(name)
+    if stream_reports_cache_writes:
+        stream = _with_stream_cache_writes(stream)
     signals: list[AgentSignal] = []
-    for line in _fixture_lines(name):
+    for line in stream:
         signals.extend(parser.feed(line))
     if transcript_lines:
         _write_transcript(home, resolved_id, [*prior_lines, *transcript_lines])
@@ -356,6 +372,7 @@ def _planner_line(
         "input_tokens": input_tokens,
         "cache_read_tokens": cache_read_tokens,
         "output_tokens": output_tokens,
+        "cache_write_tokens": 0,
     }
 
 
@@ -466,3 +483,73 @@ def test_a_missing_price_leaves_the_cost_unknown(tmp_path: Path) -> None:
 
     assert usage.cost_basis == COST_BASIS_UNKNOWN
     assert usage.cost_usd is None
+
+
+def test_a_stream_without_cache_write_counts_leaves_the_cost_unknown(tmp_path: Path) -> None:
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            transcript_lines=_FIRST_TURN_RECORDS,
+            stream_reports_cache_writes=False,
+        )
+    )
+
+    assert usage.cost_basis == COST_BASIS_UNKNOWN
+    assert usage.cost_usd is None
+
+
+def test_a_transcript_call_without_cache_write_counts_leaves_the_cost_unknown(
+    tmp_path: Path,
+) -> None:
+    records = [
+        {key: value for key, value in record.items() if key != "cache_write_tokens"}
+        for record in _FIRST_TURN_RECORDS
+    ]
+
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            transcript_lines=records,
+        )
+    )
+
+    assert usage.cost_basis == COST_BASIS_UNKNOWN
+    assert usage.cost_usd is None
+
+
+@pytest.mark.parametrize("corrupt_at", ["snapshot", "finish"])
+def test_an_unreadable_transcript_keeps_the_result_and_leaves_the_cost_unknown(
+    tmp_path: Path, corrupt_at: str
+) -> None:
+    path = transcript_path(tmp_path, _SESSION_FIRST)
+
+    def corrupt() -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xfe not utf-8\n")
+
+    if corrupt_at == "snapshot":
+        corrupt()
+    parser = AgyTurnParser(
+        FakeClock(_NOW),
+        session_id=_SESSION_FIRST,
+        home=tmp_path,
+        prices=_FIRST_PRICES,
+        pricer=priced_usage,
+    )
+    signals: list[AgentSignal] = []
+    for line in _with_stream_cache_writes(_fixture_lines("turn_first")):
+        signals.extend(parser.feed(line))
+    if corrupt_at == "finish":
+        corrupt()
+    signals.extend(parser.finish(_EXIT_OK, _fixture_stderr("turn_first")))
+
+    usage = _reported(signals)
+    assert usage.cost_basis == COST_BASIS_UNKNOWN
+    assert usage.cost_usd is None
+    assert isinstance(signals[-1], TurnEnded)
