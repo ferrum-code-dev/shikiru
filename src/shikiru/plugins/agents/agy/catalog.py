@@ -70,6 +70,18 @@ def parse_model_catalog(output: str) -> ModelCatalog:
         models=tuple(choices.values()),
         complete=True,
         supports_runtime_default=True,
+        replacements=_legacy_replacements(grouped),
+    )
+
+
+def _legacy_replacements(grouped: Mapping[str, tuple[str, ...]]) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (
+            f"{base}{_EFFORT_SUFFIX_SEPARATOR}{effort}",
+            f"{AGY_COMMAND}:{base}:{effort}",
+        )
+        for base, efforts in grouped.items()
+        for effort in efforts
     )
 
 
@@ -104,21 +116,4 @@ def _split_variant(identifier: str) -> tuple[str, str] | None:
             base = identifier[: -len(suffix)]
             if base:
                 return base, effort
-    return None
-
-
-def legacy_rung(model: str, catalog: ModelCatalog) -> str | None:
-    """Return the unified rung replacing a legacy `base-effort` model name, or `None`.
-
-    A name the catalog lists as its own model is a native model ID and is never legacy.
-    """
-    if any(choice.model == model for choice in catalog.models):
-        return None
-    variant = _split_variant(model)
-    if variant is None:
-        return None
-    base, effort = variant
-    for choice in catalog.models:
-        if choice.model == base and choice.efforts is not None and effort in choice.efforts:
-            return f"agy:{base}:{effort}"
     return None

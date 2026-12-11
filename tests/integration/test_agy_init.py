@@ -41,6 +41,8 @@ _FAKE = "fake"
 _CONFIG_DIRECTORY = ".shikiru"
 _CONFIG_FILENAME = "config.toml"
 _AGY_TABLE = "[agents.agy]"
+_LEGACY_RUNG = "agy:gemini-4-hydrogen-low"
+_LEGACY_REPLACEMENT = "agy:gemini-4-hydrogen:low"
 
 
 @pytest.fixture(autouse=True)
@@ -136,3 +138,22 @@ async def test_doctor_accepts_the_runtime_default_for_agy(
     assert all(check.ok for check in agy_checks), [
         (check.name, check.detail) for check in agy_checks if not check.ok
     ]
+
+
+async def test_normal_doctor_names_the_unified_rung_for_a_legacy_rung(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await git_project(tmp_path)
+    install_fake_agy(tmp_path, monkeypatch)
+    config_path = await _detectors(tmp_path, {_AGY: create_agy}).initialize()
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace('"agy:default"', f'"{_LEGACY_RUNG}"'),
+        encoding="utf-8",
+    )
+    private_doctor_runtime(monkeypatch, tmp_path)
+
+    report = await _doctor(tmp_path, {_AGY: create_agy}).run()
+
+    choice_checks = [check for check in report.checks if _LEGACY_REPLACEMENT in check.detail]
+    assert choice_checks
+    assert all(not check.ok for check in choice_checks)

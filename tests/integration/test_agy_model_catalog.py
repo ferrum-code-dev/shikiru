@@ -105,3 +105,14 @@ async def test_model_catalog_reports_discovery_failure_when_models_fail(
 
     assert catalog.error is not None
     assert catalog.models == ()
+
+
+def test_model_catalog_maps_each_legacy_variant_name_to_its_unified_rung() -> None:
+    catalog = parse_model_catalog(_MODELS_TEXT)
+
+    assert catalog.replacements == (
+        ("gemini-4-hydrogen-low", "agy:gemini-4-hydrogen:low"),
+        ("gemini-4-hydrogen-medium", "agy:gemini-4-hydrogen:medium"),
+        ("gemini-4-hydrogen-high", "agy:gemini-4-hydrogen:high"),
+        ("gemini-4-hydrogen-xhigh", "agy:gemini-4-hydrogen:xhigh"),
+    )

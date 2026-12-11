@@ -231,9 +231,10 @@ class AgyTurnParser:
     def _init_signals(self, record: Mapping[str, Any]) -> list[AgentSignal]:
         if self._init_seen:
             return []
+        session_id = _text(record, _CONVERSATION_ID_KEY)
         self._init_seen = True
-        self._session_id = _text(record, _CONVERSATION_ID_KEY)
-        return [SessionStarted(self._session_id)]
+        self._session_id = session_id
+        return [SessionStarted(session_id)]
 
     def _snapshot_record_count(self) -> int | None:
         if self._pricer is None or self._session_id is None:

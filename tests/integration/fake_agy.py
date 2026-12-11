@@ -27,6 +27,7 @@ _MODELS_EXIT_ENV = "FAKE_AGY_MODELS_EXIT"
 _STREAM_ENV = "FAKE_AGY_STREAM"
 _STREAM_EXIT_ENV = "FAKE_AGY_STREAM_EXIT"
 ARGV_LOG_ENV = "FAKE_AGY_ARGV_LOG"
+HOLD_SECONDS_ENV = "FAKE_AGY_HOLD_SECONDS"
 _FAKE_AGY = """
 import json
 import os
@@ -48,6 +49,11 @@ if argv == ["models"]:
     sys.exit(int(os.environ["FAKE_AGY_MODELS_EXIT"]))
 if "--output-format" in argv and "stream-json" in argv:
     sys.stdout.write(os.environ["FAKE_AGY_STREAM"])
+    sys.stdout.flush()
+    if os.environ.get("FAKE_AGY_HOLD_SECONDS"):
+        import time
+
+        time.sleep(float(os.environ["FAKE_AGY_HOLD_SECONDS"]))
     sys.exit(int(os.environ["FAKE_AGY_STREAM_EXIT"]))
 sys.exit(2)
 """
@@ -90,6 +96,11 @@ def install_fake_stream(
     """Make the fake `agy` stream-json turns print `stream` and exit with `exit_code`."""
     monkeypatch.setenv(_STREAM_ENV, stream)
     monkeypatch.setenv(_STREAM_EXIT_ENV, str(exit_code))
+
+
+def hold_stream_open(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Keep each fake `agy` stream-json process running for `seconds` after its stream prints."""
+    monkeypatch.setenv(HOLD_SECONDS_ENV, str(seconds))
 
 
 def remove_agy_from_path(monkeypatch: pytest.MonkeyPatch) -> None:

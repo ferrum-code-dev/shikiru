@@ -258,7 +258,7 @@ suffix that is part of their name. `[agents.agy.options]` accepts:
 
 **Migration (breaking configuration):** earlier builds accepted effort-suffixed model names such as
 `agy:gemini-4-hydrogen-low`. The engine refuses to start with such a rung and names its replacement;
-`doctor` reports the rung as unsupported. Rewrite each one as `agy:<base model>:<effort>`, for example
+`doctor` reports it as unsupported with the same replacement. Rewrite each one as `agy:<base model>:<effort>`, for example
 `agy:gemini-4-hydrogen:low`, in `.shikiru/config.toml`, and use the same form in `--rung`, `--leader`
 and `--implementer` values. The wizard writes the new form when you save a ladder.
 

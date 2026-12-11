@@ -511,3 +511,15 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   calls and interactive take-over.
   - Acceptance: argv and environment are asserted for turns, resumes and Helper calls; the live
     contract check compacts at 5% with the native override.
+- [x] Validate each agy init before it starts the session, so a malformed first init does not
+  consume the first valid one.
+  - Acceptance: a streaming-boundary test feeds a malformed init before the resumed stream and
+    expects SessionStarted from the valid init; it fails on the previous ordering.
+- [x] Name the unified rung in the normal Doctor path and the wizard, through the catalog's
+  replacement mapping rather than a base-model suggestion.
+  - Acceptance: normal Doctor with a legacy rung reports `agy:gemini-4-hydrogen:low`; the catalog
+    maps each legacy variant to its unified rung.
+- [x] Cover the report-triggered stop and takeover handback without losing the session.
+  - Acceptance: a stopped turn resumes its conversation, and a takeover command for that
+    conversation is followed by a resumed turn on the same ID; live, a takeover recalled a planted
+    word and the next resumed turn recalled it too.

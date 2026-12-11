@@ -16,13 +16,12 @@ from shikiru.agents.contracts import (
     BillingDeclaration,
     CheckResult,
     ModelCatalog,
-    ModelChoiceAssessment,
     assess_model_choice,
 )
 from shikiru.agents.sdk.model_prices import model_prices
 from shikiru.agents.sdk.turn import StreamingTurn
 from shikiru.errors import ShikiruError
-from shikiru.plugins.agents.agy.catalog import legacy_rung, read_model_catalog
+from shikiru.plugins.agents.agy.catalog import read_model_catalog
 from shikiru.plugins.agents.agy.headless import AgyHeadless
 from shikiru.plugins.agents.agy.home import agy_home
 from shikiru.plugins.agents.agy.options import (
@@ -189,7 +188,7 @@ class AgyAgent:
 
     async def _check_models(self, models: Sequence[str]) -> CheckResult:
         catalog = await self.model_catalog()
-        assessments = tuple(_assess_model(model, catalog) for model in models)
+        assessments = tuple(assess_model_choice(model, None, catalog) for model in models)
         ok = all(assessment.supported is not False for assessment in assessments)
         detail = "; ".join(assessment.detail for assessment in assessments)
         return CheckResult(_MODEL_CHECK, ok, detail)
@@ -265,13 +264,6 @@ def _model_catalog_args_are_ambiguous(args: Sequence[str]) -> bool:
 
 def _flag_name(argument: str) -> str:
     return argument.partition(_FLAG_VALUE_SEPARATOR)[0]
-
-
-def _assess_model(model: str, catalog: ModelCatalog) -> ModelChoiceAssessment:
-    replacement = legacy_rung(model, catalog)
-    if replacement is not None:
-        return ModelChoiceAssessment(False, f"unsupported model {model!r}; use {replacement!r}")
-    return assess_model_choice(model, None, catalog)
 
 
 def create(context: AgentContext) -> AgyAgent:
