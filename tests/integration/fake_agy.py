@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -28,16 +29,139 @@ _STREAM_ENV = "FAKE_AGY_STREAM"
 _STREAM_EXIT_ENV = "FAKE_AGY_STREAM_EXIT"
 ARGV_LOG_ENV = "FAKE_AGY_ARGV_LOG"
 HOLD_SECONDS_ENV = "FAKE_AGY_HOLD_SECONDS"
+ENGINE_MODE_ENV = "FAKE_AGY_ENGINE_MODE"
+ENGINE_HOLD_FIRST_ROLE_ENV = "FAKE_AGY_ENGINE_HOLD_FIRST_ROLE"
+ENGINE_SESSION_IDS_ENV = "FAKE_AGY_ENGINE_SESSION_IDS"
 _FAKE_AGY = """
 import json
 import os
+import signal
+import subprocess
 import sys
+from pathlib import Path
+
+def log_record(record):
+    path = os.environ.get("FAKE_AGY_ARGV_LOG")
+    if path:
+        with open(path, "a", encoding="utf-8") as log:
+            log.write(json.dumps(record) + "\\n")
+
+role = os.environ.get("SHIKIRU_ROLE")
+turn_name = None
+if os.environ.get("SHIKIRU_RUN_DIR") and role:
+    current_turn = Path(os.environ["SHIKIRU_RUN_DIR"]) / role / "current_turn"
+    if current_turn.exists():
+        turn_name = current_turn.resolve().name
+
+def stop(signum, frame):
+    argv = sys.argv[1:]
+    kind = "headless" if "--output-format" in argv else "interactive"
+    log_record(
+        {
+            "event": "terminated",
+            "role": role,
+            "turn": turn_name,
+            "kind": kind,
+            "signal": signum,
+        }
+    )
+    raise SystemExit(128 + signum)
+
+if os.environ.get("FAKE_AGY_ENGINE_MODE"):
+    signal.signal(signal.SIGTERM, stop)
+
+def emit(record):
+    sys.stdout.write(json.dumps(record) + "\\n")
+    sys.stdout.flush()
+
+def engine_turn(argv):
+    run_dir = Path(os.environ["SHIKIRU_RUN_DIR"])
+    role = os.environ["SHIKIRU_ROLE"]
+    turn_dir = (run_dir / role / "current_turn").resolve()
+    session_id = json.loads(os.environ["FAKE_AGY_ENGINE_SESSION_IDS"])[role]
+    requested_session = argv[argv.index("--conversation") + 1] if "--conversation" in argv else None
+    if requested_session is not None:
+        session_id = requested_session
+    emit({"event": "init", "conversation_id": session_id, "init": {"model": "gemini-4-hydrogen"}})
+    count_path = run_dir / (".fake-agy-count-" + role)
+    count = int(count_path.read_text() if count_path.exists() else "0")
+    count_path.write_text(str(count + 1))
+    if role == os.environ.get("FAKE_AGY_ENGINE_HOLD_FIRST_ROLE") and count == 0:
+        signal.pause()
+    kind = (turn_dir / "report.kind").read_text().strip()
+    if kind == "triage":
+        report = {
+            "title": "Exercise resumed review",
+            "mode": "implement",
+            "complexity": "normal",
+            "acceptance_criteria": ["Complete the task"],
+            "references": [],
+        }
+    elif kind == "implementation":
+        report = {
+            "status": "completed",
+            "summary": "Implemented",
+            "commits": [],
+            "tests": [],
+            "trackers_updated": True,
+        }
+    elif kind == "verdict":
+        report = {
+            "decision": "accept",
+            "summary": "Reviewed",
+            "commit_subject": "fix: exercise resumed review",
+        }
+    else:
+        raise SystemExit("unexpected report kind: " + kind)
+    draft = turn_dir / "report.draft.json"
+    draft.write_text(json.dumps(report))
+    command = "shikiru report --file " + str(draft)
+    emit(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 1,
+                "state": "ACTIVE",
+                "step_type": "tool",
+                "tool_name": "run_command",
+                "tool_info": {"parameters": {"CommandLine": command}},
+            },
+        }
+    )
+    result = subprocess.run(
+        [sys.executable, "-P", "-m", "shikiru", "report", "--file", str(draft)],
+        cwd=os.getcwd(),
+        capture_output=True,
+        text=True,
+    )
+    emit(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 1,
+                "state": "DONE",
+                "step_type": "tool",
+                "tool_name": "run_command",
+                "tool_info": {"output": result.stdout + result.stderr},
+            },
+        }
+    )
+    if result.returncode:
+        raise SystemExit(result.returncode)
+    signal.pause()
 
 argv = sys.argv[1:]
+headless = "--output-format" in argv and "stream-json" in argv
 if os.environ.get("FAKE_AGY_ARGV_LOG"):
-    with open(os.environ["FAKE_AGY_ARGV_LOG"], "a", encoding="utf-8") as log:
-        record = {"argv": argv, "compact": os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE")}
-        log.write(json.dumps(record) + "\\n")
+    log_record(
+        {
+            "argv": argv,
+            "compact": os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE"),
+            "role": role,
+            "turn": turn_name,
+            "kind": "headless" if headless else "interactive",
+        }
+    )
 if argv == ["--version"]:
     sys.stdout.write(os.environ["FAKE_AGY_VERSION"])
     sys.exit(0)
@@ -48,6 +172,8 @@ if argv == ["models"]:
     sys.stdout.write(os.environ["FAKE_AGY_MODELS_TEXT"])
     sys.exit(int(os.environ["FAKE_AGY_MODELS_EXIT"]))
 if "--output-format" in argv and "stream-json" in argv:
+    if os.environ.get("FAKE_AGY_ENGINE_MODE"):
+        engine_turn(argv)
     sys.stdout.write(os.environ["FAKE_AGY_STREAM"])
     sys.stdout.flush()
     if os.environ.get("FAKE_AGY_HOLD_SECONDS"):
@@ -55,6 +181,8 @@ if "--output-format" in argv and "stream-json" in argv:
 
         time.sleep(float(os.environ["FAKE_AGY_HOLD_SECONDS"]))
     sys.exit(int(os.environ["FAKE_AGY_STREAM_EXIT"]))
+if os.environ.get("FAKE_AGY_ENGINE_MODE"):
+    signal.pause()
 sys.exit(2)
 """
 
@@ -85,6 +213,22 @@ def install_fake_agy(
 def record_invocations(monkeypatch: pytest.MonkeyPatch, log: Path) -> None:
     """Append each fake `agy` invocation's argv and compaction override to `log` as JSON lines."""
     monkeypatch.setenv(ARGV_LOG_ENV, str(log))
+
+
+def install_fake_engine_agy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    log: Path,
+    hold_first_role: str,
+    session_ids: dict[str, str],
+) -> None:
+    """Install the fake CLI that writes real reports and holds turns for engine handoffs."""
+    install_fake_agy(tmp_path, monkeypatch)
+    record_invocations(monkeypatch, log)
+    monkeypatch.setenv(ENGINE_MODE_ENV, "1")
+    monkeypatch.setenv(ENGINE_HOLD_FIRST_ROLE_ENV, hold_first_role)
+    monkeypatch.setenv(ENGINE_SESSION_IDS_ENV, json.dumps(session_ids))
 
 
 def install_fake_stream(

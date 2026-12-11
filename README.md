@@ -256,6 +256,9 @@ suffix that is part of their name. `[agents.agy.options]` accepts:
   and `agy` takeovers.
 - `billing_mode` and `args`, as for the other agents.
 
+Google documents this native compaction override in the [Antigravity CLI 1.5.15 release
+notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.15).
+
 **Migration (breaking configuration):** earlier builds accepted effort-suffixed model names such as
 `agy:gemini-4-hydrogen-low`. The engine refuses to start with such a rung and names its replacement;
 `doctor` reports it as unsupported with the same replacement. Rewrite each one as `agy:<base model>:<effort>`, for example
