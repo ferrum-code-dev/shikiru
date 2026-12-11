@@ -355,7 +355,9 @@ class SubprocessRunner:
             argv_tuple,
             cwd=cwd,
             env=env,
-            stdin=asyncio.subprocess.PIPE if input_text is not None else None,
+            stdin=(
+                asyncio.subprocess.PIPE if input_text is not None else asyncio.subprocess.DEVNULL
+            ),
         )
         input_bytes = input_text.encode() if input_text is not None else None
         try:
