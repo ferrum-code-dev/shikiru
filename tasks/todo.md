@@ -469,6 +469,15 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: unit tests over hand-written fixtures of the observed shapes; contract suite
     subclass with invocation cases; doctor, catalog, headless, init and wizard integration
     tests with a fake `agy` executable; `poe check` green.
+- [x] Enforce the minimum supported agy version (`1.5.28`) in doctor: older and unparseable
+  versions fail, newer versions warn.
+  - Acceptance: doctor tests cover the tested, newer, older and unparseable outputs.
+- [x] Price agy usage as API-equivalent only when the turn's per-call session-transcript
+  records reconcile with the reported delta and listed prices exist; otherwise unknown.
+  - Acceptance: parser tests cover a reconciled first turn, a priced-stored-base resume, a
+    missing transcript, a mismatched transcript, a model-less compaction record and a missing
+    price; a pool-level integration test prices a real fake-agy turn and leaves the cost
+    unknown when the records overrun the stream.
 - [ ] Run the authenticated live checks (leader/implementer reports, linked-worktree Git and
   plans writes, helper schema, same-ID resume with model/effort change, report-triggered stop
   and resume, usage reconciliation).

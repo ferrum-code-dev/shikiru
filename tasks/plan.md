@@ -579,7 +579,12 @@ context-compaction signals, an authoritative model catalog, `doctor` checks, a s
 3. **Default args:** `--dangerously-skip-permissions` plus the per-invocation `--settings`
    above, in `args`, overridable like Muse's trust flags.
 4. **Usage:** `spec.usage` plus every step usage in the process (checkpoints included); never
-   the cumulative result usage; cost stays unknown (no cache-write evidence).
+   the cumulative result usage. Cost is API-equivalent only when the turn's session-transcript
+   per-call records (`brain/<id>/.system_generated/logs/transcript.jsonl`, `PLANNER_RESPONSE`
+   entries with model and input/output/cache-read counts) reconcile exactly with the reported
+   delta and OpenRouter prices exist; otherwise unknown. Compaction (`CHECKPOINT`) entries
+   carry no model, so their presence keeps the cost unknown. No cache-write counts exist in
+   any source; reported zero writes are only the carried base, never an observed charge.
 5. **Failure classification** (text): auth (`not logged in`, `unauthorized`, ...), quota
    (`quota`, `rate limit`, `RESOURCE_EXHAUSTED`, 429; reset from `Resets in NhNmNs`), other
    (model conflicts, context-length texts), unavailable (overloaded, HTTP 5xx-ish texts),

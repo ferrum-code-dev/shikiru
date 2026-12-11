@@ -18,10 +18,12 @@ from shikiru.agents.contracts import (
     ModelCatalog,
     assess_model_choice,
 )
+from shikiru.agents.sdk.model_prices import model_prices
 from shikiru.agents.sdk.turn import StreamingTurn
 from shikiru.errors import ShikiruError
 from shikiru.plugins.agents.agy.catalog import read_model_catalog
 from shikiru.plugins.agents.agy.headless import AgyHeadless
+from shikiru.plugins.agents.agy.home import agy_home
 from shikiru.plugins.agents.agy.options import (
     AGY_COMMAND,
     AGY_SETTINGS,
@@ -40,12 +42,13 @@ from shikiru.plugins.agents.agy.turn import AgyTurnSequence
 from shikiru.plugins.agents.shared_settings import options_error
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from shikiru.agents.contracts import (
         AgentContext,
         HeadlessAgent,
+        PriceUsage,
         Rung,
         Turn,
         TurnSpec,
@@ -76,10 +79,13 @@ class AgyAgent:
         runner: SubprocessRunner,
         clock: Clock,
         options: AgyOptions,
+        pricer: PriceUsage | None = None,
     ) -> None:
+        self._pricer = pricer
         self._runner = runner
         self._clock = clock
         self._options = options
+        self._home = agy_home()
         self._billing_declaration = (
             BillingDeclaration(options.billing_mode, BILLING_SOURCE_OPERATOR_CONFIG)
             if options.billing_mode is not None
@@ -100,15 +106,26 @@ class AgyAgent:
 
     async def start_turn(self, spec: TurnSpec) -> Turn:
         """Start one fresh Antigravity CLI process-per-turn exchange."""
-        return await StreamingTurn.start(spec, self._runner, self.process_sequence(spec))
+        prices = (
+            await model_prices(spec.run_dir.parent.parent, self._clock.now())
+            if self._pricer is not None
+            else {}
+        )
+        sequence = self.process_sequence(spec, prices=prices)
+        return await StreamingTurn.start(spec, self._runner, sequence)
 
-    def process_sequence(self, spec: TurnSpec) -> AgyTurnSequence:
+    def process_sequence(
+        self, spec: TurnSpec, *, prices: Mapping[str, object] | None = None
+    ) -> AgyTurnSequence:
         """Build the process sequence that runs one Antigravity CLI turn for `spec`."""
         del spec
         return AgyTurnSequence(
             args=self._options.args,
             base_environment=dict(os.environ),
             clock=self._clock,
+            home=self._home,
+            prices=prices,
+            pricer=self._pricer,
         )
 
     def interactive_command(self, session_id: str, run_dir: Path, rung: Rung) -> Sequence[str]:
@@ -238,4 +255,4 @@ def create(context: AgentContext) -> AgyAgent:
         options = AgyOptions.model_validate(context.options)
     except ValidationError as error:
         raise options_error(AGY_COMMAND, error) from error
-    return AgyAgent(context.runner, context.clock, options)
+    return AgyAgent(context.runner, context.clock, options, context.price_usage)

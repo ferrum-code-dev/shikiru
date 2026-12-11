@@ -34,8 +34,10 @@ from shikiru.agents.sdk.turn import (
     TurnProcessSequence,
     write_prompt_if_missing,
 )
+from shikiru.plugins.agents.agy.home import agy_home
 from shikiru.plugins.agents.agy.options import (
     AGY_COMMAND,
+    AGY_VENDOR,
     CONVERSATION_FLAG,
     EFFORT_FLAG,
     MODEL_FLAG,
@@ -44,13 +46,19 @@ from shikiru.plugins.agents.agy.options import (
     PROMPT_FILENAME,
     STREAM_JSON_VALUE,
 )
+from shikiru.plugins.agents.agy.transcript import (
+    priced_calls,
+    transcript_records,
+    usage_record_count,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from datetime import datetime
     from pathlib import Path
+    from typing import Any
 
-    from shikiru.agents.contracts import TurnSpec
+    from shikiru.agents.contracts import PriceUsage, TurnSpec
     from shikiru.clock import Clock
 
 _EVENT_KEY = "event"
@@ -139,10 +147,19 @@ class AgyTurnParser:
         self,
         clock: Clock,
         initial_usage: Usage | None = None,
+        *,
+        session_id: str | None = None,
+        home: Path | None = None,
+        prices: Mapping[str, Any] | None = None,
+        pricer: PriceUsage | None = None,
     ) -> None:
         self._clock = clock
         self._initial_usage = initial_usage or Usage(0, 0, 0, 0, None, COST_BASIS_UNKNOWN, None)
-        self._session_id: str | None = None
+        self._pricer = pricer
+        self._prices = prices or {}
+        self._home = home or agy_home()
+        self._session_id = session_id
+        self._initial_record_count = self._snapshot_record_count()
         self._input_tokens = 0
         self._output_tokens = 0
         self._cache_read_tokens = 0
@@ -208,6 +225,11 @@ class AgyTurnParser:
             return []
         self._session_id = _text(record, _CONVERSATION_ID_KEY)
         return [SessionStarted(self._session_id)]
+
+    def _snapshot_record_count(self) -> int:
+        if self._pricer is None or self._session_id is None:
+            return 0
+        return usage_record_count(transcript_records(self._home, self._session_id))
 
     def _step_signals(self, record: Mapping[str, Any]) -> list[AgentSignal]:
         step = _mapping(record.get(_STEP_UPDATE_KEY))
@@ -328,19 +350,24 @@ class AgyTurnParser:
         if not self._usage_seen:
             return []
         base = self._initial_usage
-        return [
-            UsageReported(
-                Usage(
-                    base.input_tokens + self._input_tokens,
-                    base.output_tokens + self._output_tokens,
-                    base.cache_read_tokens + self._cache_read_tokens,
-                    base.cache_write_tokens,
-                    None,
-                    COST_BASIS_UNKNOWN,
-                    None,
-                )
-            )
-        ]
+        usage = Usage(
+            base.input_tokens + self._input_tokens,
+            base.output_tokens + self._output_tokens,
+            base.cache_read_tokens + self._cache_read_tokens,
+            base.cache_write_tokens,
+            None,
+            COST_BASIS_UNKNOWN,
+            None,
+        )
+        return [UsageReported(self._price_usage(usage))]
+
+    def _price_usage(self, usage: Usage) -> Usage:
+        if self._pricer is None:
+            return usage
+        calls = priced_calls(
+            transcript_records(self._home, self._session_id), self._initial_record_count
+        )
+        return self._pricer(self._initial_usage, usage, self._prices, AGY_VENDOR, calls)
 
     def _terminal_signals(
         self, exit_code: int, stderr: str, *, interrupted: bool
@@ -373,10 +400,16 @@ class AgyTurnSequence(TurnProcessSequence):
         args: Sequence[str],
         base_environment: Mapping[str, str],
         clock: Clock,
+        home: Path | None = None,
+        prices: Mapping[str, Any] | None = None,
+        pricer: PriceUsage | None = None,
     ) -> None:
         self._args = tuple(args)
         self._base_environment = base_environment
         self._clock = clock
+        self._home = home or agy_home()
+        self._prices = prices or {}
+        self._pricer = pricer
         self._session_id: str | None = None
         self._usage: Usage | None = None
 
@@ -394,7 +427,14 @@ class AgyTurnSequence(TurnProcessSequence):
         anchored = anchored_prompt(spec.cwd, spec.prompt)
         write_prompt_if_missing(spec.turn_dir / PROMPT_FILENAME, spec.prompt)
         environment = {**self._base_environment, **spec.env}
-        parser = AgyTurnParser(self._clock, self._usage)
+        parser = AgyTurnParser(
+            self._clock,
+            self._usage,
+            session_id=self._session_id,
+            home=self._home,
+            prices=self._prices,
+            pricer=self._pricer,
+        )
         return TurnProcess(
             argv=self._argv(spec, anchored),
             cwd=spec.cwd,

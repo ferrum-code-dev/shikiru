@@ -22,3 +22,11 @@ were not retained as captures). Session ids are synthetic.
 - `models.txt`: `agy models` output (id, display name).
 - `agy_version.txt`: `agy --version` output.
 - `login_status.txt`: `agy login --status` output while signed in.
+
+Usage pricing reads the session transcript at
+`~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
+Its `PLANNER_RESPONSE` records carry `model`, `input_tokens`, `cache_read_tokens` and
+`output_tokens` per call; `CHECKPOINT` (compaction) records carry the same counts without a
+model; neither `GENERIC` tool records nor any record carries cache-write counts or prices.
+The parser and priced-turn tests write synthetic transcripts of the same shapes to a
+temporary home.

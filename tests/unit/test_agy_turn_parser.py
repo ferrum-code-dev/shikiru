@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -24,6 +24,7 @@ from shikiru.agents.contracts import (
     Usage,
     UsageReported,
 )
+from shikiru.domain.model_pricing import priced_usage
 from shikiru.plugins.agents.agy.turn import (
     AgyTurnParser,
     anchored_prompt,
@@ -33,6 +34,8 @@ from shikiru.plugins.agents.agy.turn import (
 from tests.support.clock import FakeClock
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from shikiru.agents.contracts import AgentSignal
 
 _FIXTURES = Path(__file__).parents[1] / "fixtures" / "agents" / "agy"
@@ -280,3 +283,186 @@ def test_blank_and_unknown_event_lines_are_ignored() -> None:
     assert parser.feed("") == []
     assert parser.feed(json.dumps({"event": "telemetry", "payload": {}})) == []
     assert parser.feed(_fixture_lines("turn_first")[0]) == [SessionStarted(_SESSION_FIRST)]
+
+
+_FIRST_MODEL = "gemini-4-hydrogen-medium"
+_FIRST_PRICES = {
+    f"google/{_FIRST_MODEL}": {
+        "pricing": {
+            "prompt": "1",
+            "completion": "2",
+            "input_cache_read": "3",
+            "input_cache_write": "4",
+        }
+    }
+}
+
+
+def _write_transcript(home: Path, session_id: str, lines: Sequence[dict[str, object]]) -> None:
+    path = home / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+
+
+def _parse_priced(
+    name: str,
+    exit_code: int,
+    *,
+    home: Path,
+    prices: Mapping[str, Any] | None,
+    session_id: str | None = None,
+    initial_usage: Usage | None = None,
+    transcript_lines: Sequence[dict[str, object]] = (),
+    prior_lines: Sequence[dict[str, object]] = (),
+) -> list[AgentSignal]:
+    resolved_id = session_id
+    if resolved_id is None:
+        resolved_id = json.loads(_fixture_lines(name)[0])["conversation_id"]
+    if prior_lines:
+        _write_transcript(home, resolved_id, prior_lines)
+    clock = FakeClock(_NOW)
+    parser = AgyTurnParser(
+        clock,
+        initial_usage,
+        session_id=session_id,
+        home=home,
+        prices=prices,
+        pricer=priced_usage,
+    )
+    signals: list[AgentSignal] = []
+    for line in _fixture_lines(name):
+        signals.extend(parser.feed(line))
+    if transcript_lines:
+        _write_transcript(home, resolved_id, [*prior_lines, *transcript_lines])
+    signals.extend(parser.finish(exit_code, _fixture_stderr(name)))
+    return signals
+
+
+def _reported(signals: list[AgentSignal]) -> Usage:
+    reported = next(signal for signal in signals if isinstance(signal, UsageReported))
+    assert isinstance(reported, UsageReported)
+    return reported.usage
+
+
+def _planner_line(
+    input_tokens: int, cache_read_tokens: int, output_tokens: int
+) -> dict[str, object]:
+    return {
+        "step_index": 1,
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "status": "DONE",
+        "model": _FIRST_MODEL,
+        "input_tokens": input_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "output_tokens": output_tokens,
+    }
+
+
+_FIRST_TURN_RECORDS = [
+    _planner_line(9795, 0, 113),
+    _planner_line(2194, 7756, 54),
+]
+
+
+def test_reconciled_transcript_calls_price_the_turn(tmp_path: Path) -> None:
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            transcript_lines=_FIRST_TURN_RECORDS,
+        )
+    )
+
+    assert usage.input_tokens == 11_989
+    assert usage.output_tokens == 167
+    assert usage.cache_read_tokens == 7_756
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3
+
+
+def test_a_resumed_turn_prices_only_its_own_calls(tmp_path: Path) -> None:
+    stored = Usage(11_989, 167, 7_756, 0, 11_989 + 167 * 2 + 7_756 * 3, "api_equivalent", None)
+
+    usage = _reported(
+        _parse_priced(
+            "turn_resume",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            session_id=_SESSION_FIRST,
+            initial_usage=stored,
+            transcript_lines=[_planner_line(2313, 7901, 76)],
+            prior_lines=_FIRST_TURN_RECORDS,
+        )
+    )
+
+    assert usage.input_tokens == 11_989 + 2_313
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == 11_989 + 167 * 2 + 7_756 * 3 + 2_313 + 76 * 2 + 7_901 * 3
+
+
+def test_a_missing_transcript_leaves_the_cost_unknown(tmp_path: Path) -> None:
+    usage = _reported(_parse_priced("turn_first", _EXIT_OK, home=tmp_path, prices=_FIRST_PRICES))
+
+    assert usage.cost_basis == COST_BASIS_UNKNOWN
+    assert usage.cost_usd is None
+
+
+def test_a_mismatched_transcript_leaves_the_cost_unknown(tmp_path: Path) -> None:
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            transcript_lines=[_planner_line(1, 2, 3)],
+        )
+    )
+
+    assert usage.cost_basis == COST_BASIS_UNKNOWN
+    assert usage.cost_usd is None
+
+
+def test_a_compaction_record_leaves_the_cost_unknown(tmp_path: Path) -> None:
+    usage = _reported(
+        _parse_priced(
+            "turn_compacted",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_FIRST_PRICES,
+            transcript_lines=[
+                _planner_line(1200, 300, 40),
+                {
+                    "step_index": 2,
+                    "source": "SYSTEM",
+                    "type": "CHECKPOINT",
+                    "status": "DONE",
+                    "input_tokens": 308_871,
+                    "cache_read_tokens": 317_920,
+                    "output_tokens": 2_648,
+                },
+                _planner_line(2500, 2000, 50),
+            ],
+        )
+    )
+
+    assert usage.cost_basis == COST_BASIS_UNKNOWN
+    assert usage.cost_usd is None
+
+
+def test_a_missing_price_leaves_the_cost_unknown(tmp_path: Path) -> None:
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices={},
+            transcript_lines=_FIRST_TURN_RECORDS,
+        )
+    )
+
+    assert usage.cost_basis == COST_BASIS_UNKNOWN
+    assert usage.cost_usd is None

@@ -161,7 +161,9 @@ compaction behavior. Muse performs compaction internally using its context thres
 log records installed compactions, which the plugin maps to the shared `Compacted` signal after a
 turn. The JSON stream itself has no compaction record. Antigravity CLI also compacts internally;
 its `stream-json` carries `checkpoint` steps, which the plugin maps to `Compacted` and whose usage
-counts toward the turn. Claude's context window is identified from
+counts toward the turn. Its usage delta is priced as API-equivalent only when the turn's per-call
+session-transcript records reconcile with that delta and listed prices exist, otherwise unknown.
+Claude's context window is identified from
 the model, never guessed from a model name or a default: each turn's result reports the window of
 the model it ran on as `ContextWindowReported`, the engine stores it per agent and model, and the
 next turn of that model receives it as `TurnSpec.context_window`. Claude compacts before a request
