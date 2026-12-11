@@ -18,8 +18,9 @@ structured reports; engine code validates them and decides what can happen next.
 | Agent / rung / ladder | A provider CLI plugin; one agent/model/effort choice; an ordered sequence of those choices. Roles are responsibilities, so they may use the same agent or different agents. |
 | Turn / session / slot | One prompted agent execution; its resumable provider conversation; capacity for one running task. A session can span multiple turns. |
 
-Built-in agent plugins are Claude Code (`claude`), OpenAI Codex (`codex`) and Meta Muse Code
-(`muse`). They provide the shared agent capabilities through provider-specific command-line tools.
+Built-in agent plugins are Claude Code (`claude`), OpenAI Codex (`codex`), Meta Muse Code
+(`muse`) and Google Antigravity CLI (`agy`). They provide the shared agent capabilities through
+provider-specific command-line tools.
 
 The project is one committed Git repository. Each task receives its own branch and worktree under
 `.shikiru/worktrees/`, keeping concurrent task files separate. Tracker files are optional project
@@ -158,7 +159,14 @@ agent/model/effort from the next turn. Same-provider sessions can resume; a prov
 a fresh session with handoff context from recorded work. Plugins own the actual resume and context
 compaction behavior. Muse performs compaction internally using its context thresholds; its session
 log records installed compactions, which the plugin maps to the shared `Compacted` signal after a
-turn. The JSON stream itself has no compaction record. Claude's context window is identified from
+turn. The JSON stream itself has no compaction record. Antigravity CLI also compacts internally;
+its `stream-json` carries `checkpoint` steps, which the plugin maps to `Compacted` and whose usage
+counts toward the turn. Its usage delta is priced as API-equivalent only when every step reports
+cache-write counts, every per-call session-transcript record carries them, the records reconcile
+with the delta, and listed prices exist. A missing, unreadable or malformed transcript, or any
+missing count, leaves the cost unknown. The observed `stream-json` and transcripts carry no
+cache-write counts, so their usage stays unpriced until the CLI reports them.
+Claude's context window is identified from
 the model, never guessed from a model name or a default: each turn's result reports the window of
 the model it ran on as `ContextWindowReported`, the engine stores it per agent and model, and the
 next turn of that model receives it as `TurnSpec.context_window`. Claude compacts before a request

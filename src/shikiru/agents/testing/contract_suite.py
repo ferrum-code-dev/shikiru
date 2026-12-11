@@ -167,6 +167,12 @@ class AgentContractSuite:
 
     runs_live_checks_in_default_gate: ClassVar[bool] = False
 
+    compaction_cases: ClassVar[frozenset[CompactionCase]] = frozenset(CompactionCase)
+    """In-turn compaction scenarios this plugin covers; narrower for some agents."""
+
+    live_compaction_turn: ClassVar[bool] = True
+    """Whether a live turn can be grown past a compaction point through plugin options."""
+
     def agent_factory(self) -> AgentFactory:
         """Return the plugin's `AgentFactory` entry point."""
         raise NotImplementedError
@@ -274,7 +280,7 @@ class AgentContractSuite:
         )
         scenarios = self.compaction_scenarios(tmp_path)
         _expect(
-            {scenario.case for scenario in scenarios} == set(CompactionCase),
+            {scenario.case for scenario in scenarios} == set(self.compaction_cases),
             "compaction scenarios must cover every CompactionCase",
         )
         for scenario in scenarios:
@@ -453,6 +459,8 @@ class AgentContractSuite:
     @pytest.mark.timeout(_LIVE_COMPACTION_TIMEOUT_SECONDS + _PYTEST_TIMEOUT_MARGIN_SECONDS)
     async def test_live_turn_compacts_as_it_grows_and_completes(self, tmp_path: Path) -> None:
         self._require_live()
+        if not self.live_compaction_turn:
+            pytest.skip("this plugin has no option to grow a turn past a compaction point")
         spec = await self._prepare_live_report_spec(
             self.build_spec(tmp_path, resume_session_id=None)
         )

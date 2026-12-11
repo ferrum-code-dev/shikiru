@@ -1,0 +1,258 @@
+"""Google Antigravity CLI headless turn plugin."""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import TYPE_CHECKING
+
+from pydantic import ValidationError
+
+from shikiru.agents.contracts import (
+    BILLING_SOURCE_OPERATOR_CONFIG,
+    DOCTOR_TIMEOUT_SECONDS,
+    RUNTIME_DEFAULT_MODEL,
+    UNKNOWN_BILLING_DECLARATION,
+    BillingDeclaration,
+    CheckResult,
+    ModelCatalog,
+    assess_model_choice,
+)
+from shikiru.agents.sdk.model_prices import model_prices
+from shikiru.agents.sdk.turn import StreamingTurn
+from shikiru.errors import ShikiruError
+from shikiru.plugins.agents.agy.catalog import read_model_catalog
+from shikiru.plugins.agents.agy.headless import AgyHeadless
+from shikiru.plugins.agents.agy.home import agy_home
+from shikiru.plugins.agents.agy.options import (
+    AGY_COMMAND,
+    AGY_SETTINGS,
+    CONVERSATION_FLAG,
+    EFFORT_FLAG,
+    LOGIN_STATUS_ARGV,
+    MINIMUM_AGY_VERSION,
+    MODEL_CATALOG_ARGS_DETAIL,
+    MODEL_CATALOG_SELECTOR_FLAGS,
+    MODEL_FLAG,
+    TESTED_AGY_VERSION,
+    VERSION_ARGV,
+    AgyOptions,
+)
+from shikiru.plugins.agents.agy.turn import AgyTurnSequence
+from shikiru.plugins.agents.shared_settings import options_error
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+    from pathlib import Path
+
+    from shikiru.agents.contracts import (
+        AgentContext,
+        HeadlessAgent,
+        PriceUsage,
+        Rung,
+        Turn,
+        TurnSpec,
+    )
+    from shikiru.agents.settings import AgentSetting
+    from shikiru.clock import Clock
+    from shikiru.process import SubprocessRunner
+
+_VERSION_PATTERN = re.compile(r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
+_FLAG_VALUE_SEPARATOR = "="
+_UNAVAILABLE_DETAIL = "binary unavailable"
+_AUTHENTICATED_DETAIL = "authenticated"
+_NOT_AUTHENTICATED_DETAIL = "not authenticated"
+_NO_DIAGNOSTIC_DETAIL = "no diagnostic output"
+_UNTESTED_VERSION_DETAIL = "{version} (warning: verified with {tested})"
+_OUTDATED_VERSION_DETAIL = "{version} (error: requires at least {minimum})"
+_MODEL_CHECK = "model"
+_LOGIN_MARKERS = ("signed in", "authenticated")
+
+
+class AgyAgent:
+    """Build Antigravity CLI turn processes and take-over commands."""
+
+    name = "agy"
+
+    def __init__(
+        self,
+        runner: SubprocessRunner,
+        clock: Clock,
+        options: AgyOptions,
+        pricer: PriceUsage | None = None,
+    ) -> None:
+        self._pricer = pricer
+        self._runner = runner
+        self._clock = clock
+        self._options = options
+        self._home = agy_home()
+        self._billing_declaration = (
+            BillingDeclaration(options.billing_mode, BILLING_SOURCE_OPERATOR_CONFIG)
+            if options.billing_mode is not None
+            else UNKNOWN_BILLING_DECLARATION
+        )
+        self._cached_model_catalog: ModelCatalog | None = None
+
+    @property
+    def billing_declaration(self) -> BillingDeclaration:
+        """Return the explicit plugin option or the unknown declaration."""
+        return self._billing_declaration
+
+    async def model_catalog(self) -> ModelCatalog:
+        """Return the models from `agy models`, read once and then cached."""
+        if self._cached_model_catalog is None:
+            self._cached_model_catalog = await self._read_model_catalog()
+        return self._cached_model_catalog
+
+    async def start_turn(self, spec: TurnSpec) -> Turn:
+        """Start one fresh Antigravity CLI process-per-turn exchange."""
+        prices = (
+            await model_prices(spec.run_dir.parent.parent, self._clock.now())
+            if self._pricer is not None
+            else {}
+        )
+        sequence = self.process_sequence(spec, prices=prices)
+        return await StreamingTurn.start(spec, self._runner, sequence)
+
+    def process_sequence(
+        self, spec: TurnSpec, *, prices: Mapping[str, object] | None = None
+    ) -> AgyTurnSequence:
+        """Build the process sequence that runs one Antigravity CLI turn for `spec`."""
+        del spec
+        return AgyTurnSequence(
+            args=self._options.args,
+            base_environment=dict(os.environ),
+            clock=self._clock,
+            home=self._home,
+            prices=prices,
+            pricer=self._pricer,
+        )
+
+    def interactive_command(self, session_id: str, run_dir: Path, rung: Rung) -> Sequence[str]:
+        """Return Antigravity CLI's interactive resume command for a session and rung."""
+        del run_dir
+        argv: list[str] = [AGY_COMMAND, CONVERSATION_FLAG, session_id]
+        if rung.model != RUNTIME_DEFAULT_MODEL:
+            argv.extend((MODEL_FLAG, rung.model))
+        if rung.effort is not None:
+            argv.extend((EFFORT_FLAG, rung.effort))
+        argv.extend(self._options.args)
+        return tuple(argv)
+
+    async def doctor(self, models: Sequence[str]) -> list[CheckResult]:
+        """Check Antigravity CLI's binary, version and login, then each model in `models`."""
+        binary = await self._check_binary()
+        if not binary.ok:
+            return [
+                binary,
+                CheckResult("version", False, _UNAVAILABLE_DETAIL),
+                CheckResult("login", False, _UNAVAILABLE_DETAIL),
+            ]
+        checks = [binary, await self._check_version(), await self._check_login()]
+        if models:
+            checks.append(await self._check_models(models))
+        return checks
+
+    def settings(self) -> tuple[AgentSetting, ...]:
+        """Return the options worth writing to the project config."""
+        return AGY_SETTINGS
+
+    def headless(self) -> HeadlessAgent | None:
+        """Return Antigravity CLI's schema-constrained headless client."""
+        return AgyHeadless(self._runner, self._subprocess_environment())
+
+    def _subprocess_environment(self) -> dict[str, str]:
+        return dict(os.environ)
+
+    async def _read_model_catalog(self) -> ModelCatalog:
+        if _model_catalog_args_are_ambiguous(self._options.args):
+            return ModelCatalog(error=MODEL_CATALOG_ARGS_DETAIL)
+        return await read_model_catalog(self._runner)
+
+    async def _check_models(self, models: Sequence[str]) -> CheckResult:
+        catalog = await self.model_catalog()
+        assessments = tuple(assess_model_choice(model, None, catalog) for model in models)
+        ok = all(assessment.supported is not False for assessment in assessments)
+        detail = "; ".join(assessment.detail for assessment in assessments)
+        return CheckResult(_MODEL_CHECK, ok, detail)
+
+    async def _check_binary(self) -> CheckResult:
+        try:
+            result = await self._runner.run(
+                VERSION_ARGV,
+                timeout=DOCTOR_TIMEOUT_SECONDS,
+                env=self._subprocess_environment(),
+                check=False,
+            )
+        except (FileNotFoundError, ShikiruError) as error:
+            return CheckResult("binary", False, str(error))
+        if result.returncode != 0:
+            return CheckResult("binary", False, result.stderr.strip())
+        return CheckResult("binary", True, AGY_COMMAND)
+
+    async def _check_version(self) -> CheckResult:
+        try:
+            result = await self._runner.run(
+                VERSION_ARGV,
+                timeout=DOCTOR_TIMEOUT_SECONDS,
+                env=self._subprocess_environment(),
+                check=False,
+            )
+        except (FileNotFoundError, ShikiruError) as error:
+            return CheckResult("version", False, str(error))
+        detail = result.stdout.strip() or result.stderr.strip() or _NO_DIAGNOSTIC_DETAIL
+        version = _parsed_version(detail)
+        minimum = _parsed_version(MINIMUM_AGY_VERSION)
+        tested = _parsed_version(TESTED_AGY_VERSION)
+        if result.returncode != 0 or version is None or minimum is None or tested is None:
+            return CheckResult("version", False, detail)
+        if version < minimum:
+            return CheckResult(
+                "version",
+                False,
+                _OUTDATED_VERSION_DETAIL.format(version=detail, minimum=MINIMUM_AGY_VERSION),
+            )
+        if version != tested:
+            detail = _UNTESTED_VERSION_DETAIL.format(version=detail, tested=TESTED_AGY_VERSION)
+        return CheckResult("version", True, detail)
+
+    async def _check_login(self) -> CheckResult:
+        try:
+            result = await self._runner.run(
+                LOGIN_STATUS_ARGV,
+                timeout=DOCTOR_TIMEOUT_SECONDS,
+                env=self._subprocess_environment(),
+                check=False,
+            )
+        except (FileNotFoundError, ShikiruError) as error:
+            return CheckResult("login", False, str(error))
+        lowered = f"{result.stdout}\n{result.stderr}".lower()
+        logged_in = result.returncode == 0 and any(marker in lowered for marker in _LOGIN_MARKERS)
+        if logged_in:
+            return CheckResult("login", True, _AUTHENTICATED_DETAIL)
+        detail = result.stderr.strip() or result.stdout.strip() or _NO_DIAGNOSTIC_DETAIL
+        return CheckResult("login", False, detail or _NOT_AUTHENTICATED_DETAIL)
+
+
+def _parsed_version(output: str) -> tuple[int, int, int] | None:
+    match = _VERSION_PATTERN.search(output)
+    if match is None:
+        return None
+    return int(match.group("major")), int(match.group("minor")), int(match.group("patch"))
+
+
+def _model_catalog_args_are_ambiguous(args: Sequence[str]) -> bool:
+    return any(_flag_name(argument) in MODEL_CATALOG_SELECTOR_FLAGS for argument in args)
+
+
+def _flag_name(argument: str) -> str:
+    return argument.partition(_FLAG_VALUE_SEPARATOR)[0]
+
+
+def create(context: AgentContext) -> AgyAgent:
+    """Build the Antigravity CLI plugin from validated `AgentContext.options`."""
+    try:
+        options = AgyOptions.model_validate(context.options)
+    except ValidationError as error:
+        raise options_error(AGY_COMMAND, error) from error
+    return AgyAgent(context.runner, context.clock, options, context.price_usage)

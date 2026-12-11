@@ -54,12 +54,18 @@ For automated adapter verification, choose model IDs supported by your account f
   [their test module](tests/integration/test_muse_headless_contract.py). Choose a supported
   different model and adjust the compaction threshold if needed. Muse must be installed and signed
   in with `muse login`.
+- Antigravity CLI contract tests use the runtime default model for the first turn and
+  `_LIVE_CHANGE_MODEL` (`gemini-4-hydrogen`) for model-change/resume checks, in
+  [their test module](tests/integration/test_agy_headless_contract.py). The live compaction check
+  is disabled (`live_compaction_turn`); use a large-context turn and look for `checkpoint` steps
+  instead. `agy` must be installed and signed in with `agy login`.
 
 Enable live checks only for the invocation below. Include only the test files for agents you have
 configured:
 
 ```sh
 SHIKIRU_E2E=1 uv run pytest -n 0 --no-cov -k live \
+  tests/integration/test_agy_headless_contract.py \
   tests/integration/test_claude_headless_contract.py \
   tests/integration/test_codex_headless_contract.py \
   tests/integration/test_muse_headless_contract.py

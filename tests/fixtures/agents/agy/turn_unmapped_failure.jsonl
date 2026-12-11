@@ -1,0 +1,3 @@
+{"event":"init","conversation_id":"00000000-0000-7000-9000-000000000007","init":{"model":"gemini-4-hydrogen-medium","cwd":"/workspace","tools":["run_command"],"permission_mode":"always-proceed"}}
+{"event":"step_update","step_update":{"conversation_id":"00000000-0000-7000-9000-000000000007","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"result","result":{"conversation_id":"00000000-0000-7000-9000-000000000007","status":"ERROR","response":"","error":"model stopped with an unknown reason","duration_seconds":1.0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}}

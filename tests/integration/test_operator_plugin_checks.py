@@ -17,6 +17,7 @@ from shikiru.agents.registry import AgentRegistry
 from shikiru.errors import ConfigError
 from shikiru.operator.detectors import ProjectDetectors
 from shikiru.operator.plugin_checks import PluginChecks
+from shikiru.plugins.agents.agy.options import SESSION_SETTINGS as SESSION_SETTINGS_JSON
 from shikiru.process import SubprocessRunner
 from shikiru.workspace.caches import CacheCloner
 from shikiru.workspace.git import Git
@@ -160,27 +161,35 @@ async def test_runtime_default_reaches_plugin_doctor_only_when_catalog_declares_
     assert agent.doctored_models == expected_models
 
 
+_FULL_SETTING_KEYS = {"compact_at_pct", "billing_mode", "args"}
+
+
 @pytest.mark.parametrize(
-    ("name", "expected_args"),
+    ("name", "expected_args", "expected_keys"),
     [
-        ("claude", ["--permission-mode", "bypassPermissions"]),
-        ("codex", []),
-        ("muse", ["--trust-workspace", "--disable-sandbox", "--disable-approval"]),
+        (
+            "agy",
+            ["--dangerously-skip-permissions", "--settings", SESSION_SETTINGS_JSON],
+            {"billing_mode", "args"},
+        ),
+        ("claude", ["--permission-mode", "bypassPermissions"], _FULL_SETTING_KEYS),
+        ("codex", [], _FULL_SETTING_KEYS),
+        (
+            "muse",
+            ["--trust-workspace", "--disable-sandbox", "--disable-approval"],
+            _FULL_SETTING_KEYS,
+        ),
     ],
 )
 def test_built_in_plugin_settings_defaults_are_accepted_by_their_own_options(
-    name: str, expected_args: list[str]
+    name: str, expected_args: list[str], expected_keys: set[str]
 ) -> None:
     checks = PluginChecks(AgentRegistry(), SubprocessRunner(), FakeClock(TASK_CREATED_AT))
 
     offered = checks.settings(name)
 
     assert offered.supported
-    assert {setting.key for setting in offered.settings} == {
-        "compact_at_pct",
-        "billing_mode",
-        "args",
-    }
+    assert {setting.key for setting in offered.settings} == expected_keys
     values = {
         setting.key: setting.parse(setting.display())
         for setting in offered.settings

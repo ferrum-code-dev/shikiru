@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Ferrum Code" }]
-keywords = ["coding-agents", "claude", "codex", "muse", "tmux", "orchestration", "git-worktrees"]
+keywords = ["coding-agents", "agy", "claude", "codex", "muse", "tmux", "orchestration", "git-worktrees"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Programming Language :: Python :: 3.14",
@@ -32,6 +32,7 @@ Changelog = "https://github.com/ferrum-code-dev/shikiru/releases"
 shikiru = "shikiru.cli.app:app"
 
 [project.entry-points."shikiru.agents"]
+agy = "shikiru.plugins.agents.agy.agent:create"
 claude = "shikiru.plugins.agents.claude.agent:create"
 codex = "shikiru.plugins.agents.codex.agent:create"
 muse = "shikiru.plugins.agents.muse.agent:create"
@@ -183,6 +184,7 @@ runtime-evaluated-decorators = [
 "tests/fake_agent/src/fake_agent/headless.py" = ["ARG002", "PLR0917"] # HeadlessAgent.ask's exact signature; the fake ignores every argument but serves canned answers
 "src/shikiru/plugins/agents/claude/headless.py" = ["PLR0917"] # HeadlessAgent.ask's exact signature
 "src/shikiru/plugins/agents/codex/headless.py" = ["PLR0917"] # HeadlessAgent.ask's exact signature
+"src/shikiru/plugins/agents/agy/headless.py" = ["PLR0917"] # HeadlessAgent.ask's exact signature
 "src/shikiru/plugins/agents/muse/headless.py" = ["PLR0917"] # HeadlessAgent.ask's exact signature
 "src/shikiru/plugins/agents/muse/agent.py" = ["PLR0917"] # HeadlessAgent.ask is the agent contract's exact signature
 "src/shikiru/store/**" = ["S608"]

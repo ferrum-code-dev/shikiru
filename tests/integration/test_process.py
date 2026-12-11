@@ -115,6 +115,29 @@ async def test_run_passes_the_given_env_and_nothing_else() -> None:
     assert result.stdout.strip() == "hello"
 
 
+async def test_run_without_input_closes_stdin_even_under_a_terminal_parent() -> None:
+    child = "import os, sys; print(os.isatty(0), repr(sys.stdin.read()), flush=True)"
+    outer = (
+        "import asyncio, sys; "
+        "from shikiru.process import SubprocessRunner\n"
+        "async def main():\n"
+        "    result = await SubprocessRunner().run("
+        "[sys.executable, '-c', sys.argv[1]], timeout=float(sys.argv[2]))\n"
+        "    print(result.stdout, end='', flush=True)\n"
+        "asyncio.run(main())"
+    )
+    runner = SubprocessRunner()
+    terminal = await runner.spawn_terminal(
+        [sys.executable, "-c", outer, child, str(SHORT_WAIT_SECONDS)]
+    )
+    try:
+        await wait_until(lambda: terminal.returncode is not None, timeout=UI_WAIT_SECONDS)
+        assert terminal.returncode == 0
+        assert b"False ''" in terminal.output
+    finally:
+        await terminal.stop()
+
+
 async def test_check_raises_command_failed_on_non_zero_exit() -> None:
     runner = SubprocessRunner()
 

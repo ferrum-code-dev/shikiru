@@ -459,3 +459,35 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: a unit parser test feeds two runs of one model in one process, one reporting 7 cache writes and one omitting the field, with session completions of 7 and 5 writes; it asserts 12 writes, the summed input and a priced cost.
 - [x] Reconcile session-log cache writes only when the completion count matches the summed stream calls; otherwise keep only the stream-reported writes, so extra, missing or unattributed completions never corrupt earlier runs' usage.
   - Acceptance: a parser test table covers an extra completion after the stream (no negative input, no writes attributed), a missing completion for a stream call, and a final run with completions but no `run.usage`, each asserting its usage and unknown cost.
+
+### Google Antigravity CLI agent (T-212)
+
+- [x] Implement the `agy` plugin: options, `stream-json` parser (init/steps/result, tool kinds,
+  failure classification), worktree-anchored prompt, per-process usage delta, headless
+  `--json-schema`, `agy models` catalog, doctor (binary/version/login/model), interactive
+  take-over, `shikiru.agents` entry point.
+  - Acceptance: unit tests over hand-written fixtures of the observed shapes; contract suite
+    subclass with invocation cases; doctor, catalog, headless, init and wizard integration
+    tests with a fake `agy` executable; `poe check` green.
+- [x] Enforce the minimum supported agy version (`1.5.28`) in doctor: older and unparseable
+  versions fail, newer versions warn.
+  - Acceptance: doctor tests cover the tested, newer, older and unparseable outputs.
+- [x] Price agy usage as API-equivalent only when the turn's per-call session-transcript
+  records reconcile with the reported delta and listed prices exist; otherwise unknown.
+  - Acceptance: parser tests cover a reconciled first turn, a priced-stored-base resume, a
+    missing transcript, a mismatched transcript, a model-less compaction record and a missing
+    price; a pool-level integration test prices a real fake-agy turn and leaves the cost
+    unknown when the records overrun the stream.
+- [x] Keep agy cost unknown unless cache-write counts are established: the stream and every
+  transcript record must report them, and an unreadable or malformed transcript is incomplete
+  evidence on both the snapshot and finish paths, keeping the terminal result.
+  - Acceptance: parser tests cover a stream without cache writes, a transcript call without them,
+    and an unreadable transcript at snapshot and at finish; transcript unit tests cover absent,
+    negative and malformed counts and undecodable bytes; the pool-level test leaves the cost
+    unknown for a stream that omits cache writes.
+- [ ] Run the authenticated live checks (leader/implementer reports, linked-worktree Git and
+  plans writes, helper schema, same-ID resume with model/effort change, report-triggered stop
+  and resume, usage reconciliation).
+  - Acceptance: `SHIKIRU_E2E=1` live contract checks pass. Blocked until 2026-12-18 (weekly
+    quota at 0% after a large-context probe); the interactive take-over was verified in tmux
+    before the quota ran out.
