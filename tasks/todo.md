@@ -459,3 +459,19 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: a unit parser test feeds two runs of one model in one process, one reporting 7 cache writes and one omitting the field, with session completions of 7 and 5 writes; it asserts 12 writes, the summed input and a priced cost.
 - [x] Reconcile session-log cache writes only when the completion count matches the summed stream calls; otherwise keep only the stream-reported writes, so extra, missing or unattributed completions never corrupt earlier runs' usage.
   - Acceptance: a parser test table covers an extra completion after the stream (no negative input, no writes attributed), a missing completion for a stream call, and a final run with completions but no `run.usage`, each asserting its usage and unknown cost.
+
+### Google Antigravity CLI agent (T-212)
+
+- [x] Implement the `agy` plugin: options, `stream-json` parser (init/steps/result, tool kinds,
+  failure classification), worktree-anchored prompt, per-process usage delta, headless
+  `--json-schema`, `agy models` catalog, doctor (binary/version/login/model), interactive
+  take-over, `shikiru.agents` entry point.
+  - Acceptance: unit tests over hand-written fixtures of the observed shapes; contract suite
+    subclass with invocation cases; doctor, catalog, headless, init and wizard integration
+    tests with a fake `agy` executable; `poe check` green.
+- [ ] Run the authenticated live checks (leader/implementer reports, linked-worktree Git and
+  plans writes, helper schema, same-ID resume with model/effort change, report-triggered stop
+  and resume, usage reconciliation).
+  - Acceptance: `SHIKIRU_E2E=1` live contract checks pass. Blocked until 2026-12-18 (weekly
+    quota at 0% after a large-context probe); the interactive take-over was verified in tmux
+    before the quota ran out.

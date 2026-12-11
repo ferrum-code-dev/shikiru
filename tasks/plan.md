@@ -524,3 +524,72 @@ zero completions and unknown stream counts. The agent contracts state that repor
 mismatch; the contract suite checks the final reported usage minus the starting usage through
 `RecordedStream.expected_usage_delta`, and the fake agent plus Muse each exercise a multi-run
 stream.
+
+## Google Antigravity CLI agent (T-212)
+
+Add `agy` as a fourth built-in agent next to `claude`, `codex` and `muse`, with the same
+capabilities: headless turns with conversation resume and interactive take-over, `checkpoint`
+context-compaction signals, an authoritative model catalog, `doctor` checks, a schema-constrained
+`headless()` caller, and configuration through `[agents.agy]` options and the setup flow.
+
+### Verified facts about Antigravity CLI 1.5.28
+
+- `agy --output-format stream-json --dangerously-skip-permissions --model <m> -p '<prompt>'`
+  (flags first: `-p` consumes the next argument as the prompt, so it comes last) prints NDJSON:
+  `init`, `step_update` and `result`. A fresh process runs per Shikiru turn with the task
+  worktree as `cwd`; `--conversation <id>` resumes the exact conversation.
+- `init` carries `conversation_id`, `model`, `cwd` and `permission_mode`; it is also the first
+  event on resume with the same id.
+- `step_update` has `step_index`, `state` (`ACTIVE`/`DONE`/`ERROR`) and `step_type`
+  (`user_input`, `agent_response`, `tool`, `system_message`, `checkpoint`, `finish`,
+  `error_message`). Agent responses stream `text_delta` and carry `usage` on `DONE` (input,
+  output, thinking, cache reads, total). Tool steps carry `tool_name` and `tool_info`:
+  `run_command` `parameters.CommandLine`, output `Command exited with code N.\n\nCommand output:\n...`;
+  file tools take `parameters.Path`; a failed tool is `state: ERROR` with
+  `tool_info.error.message`.
+- `result` is `SUCCESS` (with `response`, `num_turns`, `usage`) or `ERROR` (with `error`,
+  `finished_reason`). Result `usage` is cumulative across the conversation; the resumable delta
+  is the sum of this process's step usages. A SIGTERM-stopped turn ends with `error:
+  "interrupted"`, `finished_reason: "interrupted"`, exit 1, and the conversation resumes.
+- Unknown model: a bare `ERROR` result (no `init`), `invalid model selection (--model "x"
+  --effort ""): model x is not recognized...`, exit 1. `--model <id> --effort <e>` with a
+  combined id errors (`--model gemini-4-hydrogen-medium conflicts with --effort=high`); a base
+  name plus effort works (`--model gemini-4-hydrogen --effort high`), and `--effort` alone
+  works. Omitting `--model` uses the runtime default.
+- Quota exhaustion: `ERROR` result `Individual quota reached... Resets in 165h32m53s.` with
+  stderr `AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429,...}`, exit 3.
+- Compactions appear as `checkpoint` steps (`DONE`, ~30 s, large usage with `input_tokens`
+  ~300k); the conversation store confirms they are context summaries (`step_type` in the
+  `~/.gemini/antigravity-cli/conversations/<id>.db` store is opaque protobuf, not parsed).
+- `agy models` prints tab-separated `id\tdisplay` lines on stdout (`Fetching available
+  models...` to stderr): `gemini-4-hydrogen-{high,xhigh,medium,low}`. Per-model effort lists are
+  not reported. `agy login --status` prints `Signed in as <account> (...)`. `agy usage`
+  reports a weekly remaining fraction with a reset time.
+- With `--add-dir <plans>`, `init.cwd` is still the worktree but `run_command` runs in the
+  plans directory. Without `--add-dir`, `run_command` runs in the worktree and file/shell
+  writes outside the worktree succeed with per-call `--settings
+  {"agentMode":"","enableTerminalSandbox":false,"allowNonWorkspaceAccess":true}`.
+
+### Design decisions
+
+1. **Prompt delivery:** `-p` with the worktree-anchored prompt text as the last argument; the
+   external `turn_dir/prompt.md` is still written for the record.
+2. **Worktree anchoring:** the plugin prepends `Your task worktree is <abs path>. Run every
+   shell and Git command from that directory...` to the prompt, and does not pass `--add-dir`.
+3. **Default args:** `--dangerously-skip-permissions` plus the per-invocation `--settings`
+   above, in `args`, overridable like Muse's trust flags.
+4. **Usage:** `spec.usage` plus every step usage in the process (checkpoints included); never
+   the cumulative result usage; cost stays unknown (no cache-write evidence).
+5. **Failure classification** (text): auth (`not logged in`, `unauthorized`, ...), quota
+   (`quota`, `rate limit`, `RESOURCE_EXHAUSTED`, 429; reset from `Resets in NhNmNs`), other
+   (model conflicts, context-length texts), unavailable (overloaded, HTTP 5xx-ish texts),
+   else `UNKNOWN`.
+6. **Catalog:** `ModelChoice(efforts=None)`, `complete=True`,
+   `supports_runtime_default=True` (omitting `--model` verified); efforts unknown because
+   `agy models` does not report them, so doctor reports them unverified, never as failures.
+   The `default` rung omits `--model` like Muse.
+7. **Interactive take-over:** `agy --conversation <id> [--model] [--effort] <args>` in the task
+   worktree; verified in tmux showing the resumed conversation.
+8. **Suite extension:** agy compacts internally with no operator knob and no retry-on-context-
+   failure flow, so `AgentContractSuite.compaction_cases` is now `{THRESHOLD,
+   FAILED_RECOVERY}` (checkpoint fixtures) and `live_compaction_turn` is `False`.

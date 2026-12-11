@@ -6,8 +6,8 @@
 
 Shikiru coordinates coding agents through a development workflow: request in, reviewed change out.
 It asks you when a decision needs human judgment. It runs locally with Git worktrees, a persistent
-engine and a terminal dashboard in tmux. Claude Code, Codex CLI and Muse Code are built in; different
-agents and models can take different roles on the same task.
+engine and a terminal dashboard in tmux. Claude Code, Codex CLI, Muse Code and Google Antigravity
+CLI are built in; different agents and models can take different roles on the same task.
 
 Routine escalations handled for you, the rest sent to your phone? See
 [shikiri-yaku](https://github.com/ferrum-code-dev/shikiri-yaku).
@@ -53,7 +53,7 @@ keep running.
 - Python 3.14+ and [uv](https://docs.astral.sh/uv/).
 - Git 2.45+ and tmux 3.5+.
 - One Git repository per project, with at least one commit at its root. No submodules or multi-repo projects.
-- Claude Code, Codex CLI or Muse Code, installed and signed in.
+- Claude Code, Codex CLI, Muse Code or Google Antigravity CLI (`agy`), installed and signed in.
 - `gh` and a GitHub remote, only for pull-request integration.
 
 ## Install and update
@@ -378,6 +378,8 @@ Shikiru orchestrates agents; it does not sandbox them.
   network access, including Git refs, hooks and configuration. Setting `agents.codex.options.args`
   replaces this default; include the flag explicitly to retain it.
 - Muse defaults to `--trust-workspace --disable-sandbox --disable-approval`.
+- Antigravity CLI turns use `--dangerously-skip-permissions` with per-call settings that allow
+  host access (`allowNonWorkspaceAccess`).
 - Worktrees separate task files but do not isolate tasks from the main checkout or each other.
 - Project instructions and notification commands run with your privileges.
 - Prompts, reports and exports can contain sensitive content. Review them before sharing.

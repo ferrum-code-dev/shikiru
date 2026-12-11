@@ -1,0 +1,6 @@
+error: invalid model selection (--model "gemini-4-hydrogen-ultra" --effort ""): model gemini-4-hydrogen-ultra is not recognized as a known model or custom model in settings
+Available models:
+  Gemini 4 Hydrogen (High)
+  Gemini 4 Hydrogen (XHigh)
+  Gemini 4 Hydrogen (Medium)
+  Gemini 4 Hydrogen (Low)
