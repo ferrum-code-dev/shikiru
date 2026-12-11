@@ -610,9 +610,11 @@ Deleting `.shikiru/` destroys its local state; initialization cannot reconstruct
 
 Reported usage is `spec.usage` plus every model call made by the process, across all runs the
 process executes, including runs started by background tasks after the prompt run; a plugin must
-never report only the last run. Price new calls only when the supplied `calls` account for exactly
-the newly reported tokens, at their prompt-length tier under the OpenRouter vendor namespace, and
-leave cost unknown on any mismatch rather than guessing. The contract suite's `RecordedStream`
+never report only the last run. Price each new call that can be reliably attributed, at its prompt-length tier under the OpenRouter
+vendor namespace, and price only the token categories attributable to it; a call or category whose
+attribution is ambiguous (for example an aggregate cache-write count with no per-call split) is left
+out rather than guessed, and cost stays unknown only when no call is priceable. Claude reports its
+own cost, and Muse and Antigravity CLI follow the strict-attribution rules above. The contract suite's `RecordedStream`
 `expected_usage_delta` checks the final reported usage minus the starting usage, so a last-run-only
 parser fails.
 
