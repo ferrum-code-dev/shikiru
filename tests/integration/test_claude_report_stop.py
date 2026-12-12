@@ -1,4 +1,4 @@
-"""A Claude turn stopped after its accepted report keeps the usage its calls reported."""
+"""A Claude implementer turn stopped by the engine after its report keeps the usage it reported."""
 
 from __future__ import annotations
 
@@ -7,101 +7,89 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from shikiru.agents.contracts import (
-    AgentContext,
-    AgentSignal,
-    Rung,
-    SessionStarted,
-    ToolFinished,
-    TurnFailed,
-    TurnSpec,
-    UsageReported,
-)
-from shikiru.plugins.agents.claude.agent import create
-from shikiru.process import SubprocessRunner
-from tests.support.clock import FakeClock
-from tests.support.factories import TASK_CREATED_AT
+from shikiru.domain.events import EventKind
+from shikiru.domain.tasks import Mode, Role, Step
+from shikiru.plugins.agents.claude.agent import create as create_claude_agent
+from tests.support.engine import build_registry
+from tests.support.flow import build_flow, build_flow_task, flow_settings, init_project_repo
 from tests.support.waiting import finish_within
 
 if TYPE_CHECKING:
     import pytest
 
-    from shikiru.agents.contracts import Turn
+    from shikiru.config.settings import Settings
+    from shikiru.domain.runs import Run
+    from shikiru.domain.tasks import Task
+    from tests.support.engine import EngineEnv
+    from tests.support.flow import FlowEnv
 
-_FIXTURE = (
-    Path(__file__).parents[1]
-    / "fixtures"
-    / "agents"
-    / "claude"
-    / "turn_report_stop_live_redacted.jsonl"
-)
-_MODEL = "claude-haiku-5-5"
-_CONSUME_TIMEOUT_SECONDS = 30
+_FLOW_TIMEOUT_SECONDS = 60
+_FIXTURES = Path(__file__).parents[1] / "fixtures" / "agents" / "claude"
+_STOPPED_TURN = _FIXTURES / "turn_report_stop_live_redacted.jsonl"
+_FAKE_CLAUDE = Path(__file__).parents[1] / "support" / "fake_report_stop_claude.py"
+_STOPPED_TURN_ENV = "SHIKIRU_TEST_CLAUDE_STOPPED_TURN"
+_PID_FILE_ENV = "SHIKIRU_TEST_CLAUDE_PID_FILE"
 _STOPPED_TOKENS = (260, 1242, 19_695_420, 239_017)
 
 
-def _install_lingering_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    lines = _FIXTURE.read_text(encoding="utf-8").splitlines()
-    program = (
-        f"#!{sys.executable}\n"
-        "import signal\n"
-        f"for line in {lines!r}:\n"
-        "    print(line, flush=True)\n"
-        "signal.pause()\n"
+def _settings() -> Settings:
+    settings = flow_settings()
+    orchestration = settings.orchestration.model_copy(update={"report_grace_seconds": 0})
+    return settings.model_copy(update={"orchestration": orchestration})
+
+
+def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    cli_dir = tmp_path / "bin"
+    cli_dir.mkdir()
+    cli = cli_dir / "claude"
+    cli.write_text(
+        f"#!{sys.executable}\n{_FAKE_CLAUDE.read_text(encoding='utf-8')}", encoding="utf-8"
     )
-    executable_dir = tmp_path / "bin"
-    executable_dir.mkdir()
-    executable = executable_dir / "claude"
-    executable.write_text(program, encoding="utf-8")
-    executable.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{executable_dir}{os.pathsep}{os.environ['PATH']}")
+    cli.chmod(0o755)
+    pid_file = tmp_path / "claude.pid"
+    monkeypatch.setenv("PATH", f"{cli_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setenv(_STOPPED_TURN_ENV, str(_STOPPED_TURN))
+    monkeypatch.setenv(_PID_FILE_ENV, str(pid_file))
+    return pid_file
 
 
-def _spec(tmp_path: Path) -> TurnSpec:
-    run_dir = tmp_path / "run"
-    turn_dir = tmp_path / "turn"
-    run_dir.mkdir()
-    turn_dir.mkdir()
-    return TurnSpec(
-        rung=Rung(agent="claude", model=_MODEL),
-        role="implementer",
-        prompt="submit the report",
-        cwd=tmp_path,
-        run_dir=run_dir,
-        turn_dir=turn_dir,
-        add_dirs=(),
-        env={},
-        session_id=None,
-        usage=None,
-    )
+def _is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
-async def _consume_until_report_stop(turn: Turn) -> list[AgentSignal]:
-    collected: list[AgentSignal] = []
-    async for signal in turn.signals():
-        collected.append(signal)
-        if isinstance(signal, ToolFinished):
-            await turn.stop()
-    return collected
+def _turns_started(flow_env: FlowEnv, task: Task, step: Step) -> int:
+    started = flow_env.events.since(0, kinds=[EventKind.TURN_STARTED], task_id=task.id)
+    return sum(event.data["step"] == step.value for event in started)
 
 
-async def test_a_report_stop_keeps_the_usage_its_calls_reported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _implementer_run(engine_env: EngineEnv, task_id: str) -> Run:
+    [run] = [run for run in engine_env.runs.for_task(task_id) if run.role is Role.IMPLEMENTER]
+    return run
+
+
+async def test_a_report_stop_persists_the_stopped_turns_usage_and_completes_the_report(
+    engine_env: EngineEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_lingering_claude(tmp_path, monkeypatch)
-    agent = create(
-        AgentContext(options={}, runner=SubprocessRunner(), clock=FakeClock(TASK_CREATED_AT))
-    )
-    turn = await agent.start_turn(_spec(tmp_path))
+    await init_project_repo(engine_env.project_root)
+    task = await build_flow_task(engine_env, mode=Mode.IMPLEMENT)
+    pid_file = _install_fake_claude(tmp_path, monkeypatch)
+    registry = build_registry()
+    registry.register("fake", create_claude_agent)
+    flow_env = build_flow(engine_env, _settings(), registry=registry)
 
-    signals = await finish_within(
-        _consume_until_report_stop(turn), timeout=_CONSUME_TIMEOUT_SECONDS
-    )
+    await finish_within(flow_env.flow.run(task.id), timeout=_FLOW_TIMEOUT_SECONDS)
 
-    assert isinstance(signals[0], SessionStarted)
-    assert not any(isinstance(signal, TurnFailed) for signal in signals)
-    [usage] = [signal.usage for signal in signals if isinstance(signal, UsageReported)]
+    final = engine_env.tasks.get(task.id)
+    assert final is not None
+    assert final.step is Step.INTEGRATE
+    assert _turns_started(flow_env, task, Step.IMPLEMENT) == 1
+    assert not _is_alive(int(pid_file.read_text(encoding="utf-8")))
+    usage = _implementer_run(engine_env, task.id).usage
     assert (
         usage.input_tokens,
         usage.output_tokens,

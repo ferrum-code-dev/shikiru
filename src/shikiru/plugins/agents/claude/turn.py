@@ -6,7 +6,7 @@ import json
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -250,7 +250,7 @@ class ClaudeTurnParser:
         self._latest_result_order = -1
         self._saw_result_usage = False
         self._result_tokens = _NO_TOKENS
-        self._cumulative_usage: Mapping[str, Any] | None = None
+        self._cumulative_tokens: _Tokens | None = None
         self._session_started = False
         self._started_session_id: str | None = None
         self._pending_activity: list[AgentSignal] = []
@@ -349,7 +349,7 @@ class ClaudeTurnParser:
         compaction_problem = self._compaction_problem()
         if interrupted and compaction_problem is None:
             self._terminal = True
-            usage = self._reported_usage()
+            usage = self._interrupted_usage()
             return [] if usage is None else [UsageReported(usage)]
         message = compaction_problem or _UNKNOWN_ERROR_MESSAGE
         kind = FailureKind.OTHER if compaction_problem is not None else FailureKind.UNKNOWN
@@ -559,9 +559,11 @@ class ClaudeTurnParser:
         self._latest_result_order = self._record_order
         self._accumulate_result_usage(payload)
         model_usage = _mapping(payload.get(_MODEL_USAGE_FIELD))
+        cumulative = _cumulative_tokens(model_usage)
+        if cumulative is not None:
+            self._cumulative_tokens = cumulative
         selected_model_usage = _select_model_usage(model_usage, self._model)
         if selected_model_usage is not None:
-            self._cumulative_usage = selected_model_usage
             latest_model_usage = dict(self._latest_model_usage or {})
             latest_model_usage.update(selected_model_usage)
             self._latest_model_usage = latest_model_usage
@@ -590,7 +592,7 @@ class ClaudeTurnParser:
             return None
         total = self._initial_tokens().plus(turn)
         if self._resumed:
-            total = total.at_least(self._cumulative_usage)
+            total = total.at_least(self._cumulative_tokens)
         priced = self._latest_cost_basis == _LIST_COST_BASIS and self._latest_cost is not None
         context_window = self._context_window()
         context_tokens = _context_tokens(self._latest_assistant_usage)
@@ -613,6 +615,16 @@ class ClaudeTurnParser:
                 else COST_BASIS_UNKNOWN
             ),
             context_used_pct=context_pct,
+        )
+
+    def _interrupted_usage(self) -> Usage | None:
+        usage = self._reported_usage()
+        if usage is None or usage.cost_usd is not None or self._initial_usage.cost_usd is None:
+            return usage
+        return replace(
+            usage,
+            cost_usd=self._initial_usage.cost_usd,
+            cost_basis=self._initial_usage.cost_basis,
         )
 
     def _initial_tokens(self) -> _Tokens:
@@ -821,18 +833,37 @@ class _Tokens:
             self.cache_write + other.cache_write,
         )
 
-    def at_least(self, cumulative: Mapping[str, Any] | None) -> _Tokens:
-        if cumulative is None:
+    def at_least(self, floor: _Tokens | None) -> _Tokens:
+        if floor is None:
             return self
         return _Tokens(
-            max(self.input, _integer(cumulative, _INPUT_TOKENS_DELTA_FIELD)),
-            max(self.output, _integer(cumulative, _OUTPUT_TOKENS_DELTA_FIELD)),
-            max(self.cache_read, _integer(cumulative, _CACHE_READ_TOKENS_DELTA_FIELD)),
-            max(self.cache_write, _integer(cumulative, _CACHE_WRITE_TOKENS_DELTA_FIELD)),
+            max(self.input, floor.input),
+            max(self.output, floor.output),
+            max(self.cache_read, floor.cache_read),
+            max(self.cache_write, floor.cache_write),
         )
 
 
 _NO_TOKENS = _Tokens(0, 0, 0, 0)
+
+
+def _cumulative_tokens(model_usage: Mapping[str, Any] | None) -> _Tokens | None:
+    if model_usage is None:
+        return None
+    entries = [entry for value in model_usage.values() if (entry := _mapping(value)) is not None]
+    if not entries:
+        return None
+    total = _NO_TOKENS
+    for entry in entries:
+        total = total.plus(
+            _Tokens(
+                _integer(entry, _INPUT_TOKENS_DELTA_FIELD),
+                _integer(entry, _OUTPUT_TOKENS_DELTA_FIELD),
+                _integer(entry, _CACHE_READ_TOKENS_DELTA_FIELD),
+                _integer(entry, _CACHE_WRITE_TOKENS_DELTA_FIELD),
+            )
+        )
+    return total
 
 
 def _tokens_of(usage: Mapping[str, Any]) -> _Tokens:

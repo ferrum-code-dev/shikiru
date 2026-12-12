@@ -27,6 +27,7 @@ _STOPPED_TURN = _FIXTURES / "turn_report_stop_live_redacted.jsonl"
 _RESUMED_TURN = _FIXTURES / "turn_report_resume_live_redacted.jsonl"
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 _MODEL = "claude-haiku-5-5"
+_OTHER_MODEL = "claude-sonnet-5-5"
 _SESSION = "session-report-stop"
 _STOPPED_EXIT_CODE = -signal.SIGTERM
 _CACHE_READ = 100
@@ -65,7 +66,12 @@ def _init() -> str:
     return _json({"type": "system", "subtype": "init", "session_id": _SESSION})
 
 
-def _success(*, delta: dict[str, int], cumulative: dict[str, int] | None) -> str:
+def _success(
+    *,
+    delta: dict[str, int],
+    cumulative: dict[str, dict[str, Any]] | None,
+    cost: float | None = None,
+) -> str:
     record: dict[str, Any] = {
         "type": "result",
         "subtype": "success",
@@ -73,7 +79,9 @@ def _success(*, delta: dict[str, int], cumulative: dict[str, int] | None) -> str
         "model_usage_since_last_result": {_MODEL: delta},
     }
     if cumulative is not None:
-        record["modelUsage"] = {_MODEL: cumulative}
+        record["modelUsage"] = cumulative
+    if cost is not None:
+        record["total_cost_usd"] = cost
     return _json(record)
 
 
@@ -164,7 +172,9 @@ def test_repeated_records_of_one_call_are_counted_once_with_the_latest_snapshot(
     assert _tokens(usage) == (5, 12, 2 * _CACHE_READ, 2 * _CACHE_WRITE)
 
 
-def test_reconciling_a_stopped_turn_keeps_the_tokens_of_other_model_calls() -> None:
+def test_reconciling_a_stopped_turn_raises_each_category_to_the_session_total_across_models() -> (
+    None
+):
     stopped_signals = _stopped_signals(
         _parser(),
         [
@@ -180,14 +190,51 @@ def test_reconciling_a_stopped_turn_keeps_the_tokens_of_other_model_calls() -> N
         _call("msg-resumed", input_tokens=1, output_tokens=4),
         _success(
             delta=_model_usage(1, 4, _CACHE_READ, _CACHE_WRITE),
-            cumulative=_model_usage(11, 6, 3 * _CACHE_READ, 3 * _CACHE_WRITE),
+            cumulative={
+                _MODEL: _model_usage(11, 44, 2 * _CACHE_READ, 2 * _CACHE_WRITE),
+                _OTHER_MODEL: _model_usage(5, 30, _CACHE_READ, _CACHE_WRITE),
+            },
         ),
     ]
 
     signals = [*_feed(resumed, resumed_lines), *resumed.finish(0, "")]
 
     [usage] = _usage_signals(signals)
-    assert _tokens(usage) == (16, 9, 3 * _CACHE_READ, 3 * _CACHE_WRITE)
+    assert _tokens(usage) == (16, 74, 3 * _CACHE_READ, 3 * _CACHE_WRITE)
+
+
+def test_a_stopped_resumed_turn_keeps_the_cost_recorded_by_earlier_turns() -> None:
+    completed = _parser()
+    completed_signals = [
+        *_feed(completed, [_init(), _call("msg-1", input_tokens=2, output_tokens=3)]),
+        *_feed(
+            completed,
+            [
+                _success(
+                    delta=_model_usage(2, 3, _CACHE_READ, _CACHE_WRITE),
+                    cumulative={
+                        _MODEL: {
+                            **_model_usage(2, 3, _CACHE_READ, _CACHE_WRITE),
+                            "costBasis": "list",
+                        }
+                    },
+                    cost=0.5,
+                )
+            ],
+        ),
+        *completed.finish(0, ""),
+    ]
+    [earlier] = _usage_signals(completed_signals)
+    assert earlier.cost_usd == 0.5
+    stopped = _parser(initial_usage=earlier, resumed=True)
+
+    stopped_signals = _stopped_signals(
+        stopped, [_init(), _call("msg-2", input_tokens=2, output_tokens=7)]
+    )
+
+    [usage] = _usage_signals(stopped_signals)
+    assert usage.cost_usd == earlier.cost_usd
+    assert usage.cost_basis == earlier.cost_basis
 
 
 @pytest.mark.parametrize("with_cumulative", [True, False])
@@ -202,7 +249,7 @@ def test_successive_results_in_one_session_add_each_turn_once(*, with_cumulative
             [
                 _success(
                     delta=first_delta,
-                    cumulative=first_delta if with_cumulative else None,
+                    cumulative={_MODEL: first_delta} if with_cumulative else None,
                 )
             ],
         ),
@@ -218,7 +265,7 @@ def test_successive_results_in_one_session_add_each_turn_once(*, with_cumulative
             [
                 _success(
                     delta=second_delta,
-                    cumulative=_model_usage(4, 10, 30, 10) if with_cumulative else None,
+                    cumulative={_MODEL: _model_usage(4, 10, 30, 10)} if with_cumulative else None,
                 )
             ],
         ),
