@@ -51,9 +51,10 @@ from tests.support.escalations import seed_escalation
 from tests.support.factories import LEADER_RUNG, LEADER_RUNG_2
 from tests.support.render import plain_text, task_text
 from tests.support.store import seed_task
-from tests.support.waiting import wait_until
+from tests.support.waiting import scaled, wait_until
 
 _TIMEOUT_1_0_SECONDS = 1.0
+LOCKED_DATABASE_WAIT_MILLISECONDS = 50
 
 if TYPE_CHECKING:
     from shikiru.store.reader import StateReader
@@ -129,7 +130,7 @@ async def test_a_command_queued_while_the_database_is_locked_fails_as_a_shikiru_
     database = Database(tmp_path / "state.db")
     holder = database.connect()
     client = database.connect()
-    client.execute("PRAGMA busy_timeout = 50")
+    client.execute(f"PRAGMA busy_timeout = {round(scaled(LOCKED_DATABASE_WAIT_MILLISECONDS))}")
     clock = FakeClock(START)
     commands = OperatorCommands(CommandQueue(client, clock), clock, engine_up=lambda: True)
 
