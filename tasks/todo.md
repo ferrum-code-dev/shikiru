@@ -551,3 +551,17 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: `test_engine_holds.py` makes 54 tmux spawns, down from 134, with the server-state check at one spawn per test.
 - [x] Retry the fold header click until it lands, after the task briefing renders (CI shard 1 flake on PR #21).
   - Acceptance: `test_each_fold_opens_by_key_or_click_without_creating_commands` waits for the briefing and retries the click inside `wait_until`; it passes eight times in a row locally.
+
+### Antigravity CLI completion (T-226)
+
+- [x] Report agy context occupancy only when a headless source exists; otherwise leave it unknown and document why.
+  - Acceptance: a parser test over each headless turn shape (first, resume, tool, compacted) expects no `ContextWindowReported`; `docs/design.md` lists the checked sources (stream-json, transcript, print-mode `/context`, statusLine).
+- [x] Price verified third-party models served by agy from their upstream identity (Sonnet 5.5, Opus 5.5), keeping Gemini on Google pricing and unmapped models unknown.
+  - Acceptance: the captured Sonnet turn (6692 input, 4 output, 8755 cached) prices from `anthropic/claude-sonnet-5.5`; a turn without a catalog mapping stays unknown. Open: the Opus mapping is not confirmed against a live served identity.
+- [x] Compact and retry once on a genuine context-length failure; an unsuccessful or unsupported compaction keeps the failure.
+  - Acceptance: fake-agy integration tests cover recovery (usage counted once), no-checkpoint and unsupported compaction, a bounded second overflow, and a quota failure that is never compacted. Live: `/compact` verified on a small conversation; the overflow-then-retry path is not exercised live.
+- [x] Add an opt-in agy sandbox (`sandbox = "on"`) for Leader, Implementer and Helper, including take-over, default unchanged.
+  - Acceptance: default turns keep the bypass flag; sandboxed turns carry the root rules and no bypass flag; take-over uses the task worktree; the Doctor probe runs the configured mode. Live: linked-worktree commit, plan write and report accepted inside the roots; `$HOME` write denied. Take-over reached the trust prompt in tmux; handback not exercised live.
+- [ ] Model-group-aware agy quota recovery (`Gemini Models` and `Claude and GPT models`, `weekly` and `5h` buckets).
+  - Acceptance: exhausting one group does not block a healthy group or the same-agent rung in the other group; the block lifts only on a fresh reading covering the affected windows; missing, stale, unsupported or unrelated evidence never lifts it; legacy persisted `agy` blocks and `agy:default` are handled without guessing; Claude, Codex and Muse are unchanged.
+  - Status: not started. Blocks, the ladder (`domain/ladder.py`), scheduling (`domain/scheduling.py`), the scheduler, recovery and the reconciler all key quota by agent name. Open question: should a per-group key be `agy:<group>`, with `agy:default` and legacy `agy` blocks treated as blocking every group until a fresh reading covers all of them?
