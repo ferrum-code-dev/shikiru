@@ -104,8 +104,8 @@ jobs:
           overwrite: true
           retention-days: 1
 
-  check:
-    name: ubuntu-24.04
+  coverage:
+    name: coverage
     needs: [tests]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
@@ -136,8 +136,8 @@ jobs:
           uv run --locked coverage combine "${data[@]}"
           uv run --locked coverage report --show-missing
 
-  smoke:
-    name: smoke (${{ matrix.os }})
+  release-readiness:
+    name: release-readiness (${{ matrix.os }})
     needs: platforms
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -162,7 +162,7 @@ jobs:
 
   gate:
     name: gate
-    needs: [static, tests, check, smoke]
+    needs: [static, tests, coverage, release-readiness]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

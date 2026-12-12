@@ -37,7 +37,7 @@ def test_matrix_consumers_use_the_platforms_output() -> None:
     assert "needs: platforms" in text
     assert "needs: [tests]" in text
     assert "shard: [1, 2, 3]" in text
-    assert "needs: [static, tests, check, smoke]" in text
+    assert "needs: [static, tests, coverage, release-readiness]" in text
 
 
 def _set_script() -> str:
