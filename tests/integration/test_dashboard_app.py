@@ -3547,9 +3547,9 @@ async def _assert_tiny_home_task_routes(
     assert app.screen is home_screen
     await focus(pilot, list_view)
     await pilot.press("enter")
-    detail_identity = app.query_one("#task-detail-identity", Static)
-    await wait_until(lambda: task.title in _rendered_text(detail_identity), timeout=UI_WAIT_SECONDS)
+    await pilot.pause()
     assert app.screen is home_screen
+    detail_identity = app.query_one("#task-detail-identity", Static)
     assert task.id in _rendered_text(detail_identity)
     assert task.title in _rendered_text(detail_identity)
     root.scroll_to_widget(detail_identity, animate=False, immediate=True)
@@ -4316,8 +4316,20 @@ async def test_empty_home_footer_actions_are_mouse_reachable_and_read_only(
             await wait_until(lambda: detach.disabled, timeout=UI_WAIT_SECONDS)
             assert detach.disabled
             assert not app.query("#focus-footer-inspect")
-            for button_id in ("focus-footer-actions", "focus-footer-help"):
-                button = app.query_one(f"#{button_id}", Button)
+            footer_buttons = [
+                app.query_one(f"#{button_id}", Button)
+                for button_id in ("focus-footer-actions", "focus-footer-help")
+            ]
+            await wait_until(
+                lambda: all(
+                    button.region.width > 0
+                    and button.is_on_screen
+                    and button.region.right <= size[0]
+                    for button in footer_buttons
+                ),
+                timeout=UI_WAIT_SECONDS,
+            )
+            for button in footer_buttons:
                 assert button.is_on_screen
                 assert button.region.right <= size[0]
             await pilot.click("#focus-footer-actions")

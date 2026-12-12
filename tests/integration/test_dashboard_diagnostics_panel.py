@@ -442,8 +442,19 @@ async def test_every_configured_diagnostics_widget_is_rendered_in_configured_ord
             ENGINE_SECTION_ID,
             *expected_ids,
         ]
+        screen = app.screen
         await wait_until(
-            lambda: ("Docker" in _exported_text(app)) is ("docker" in expected_ids),
+            lambda: all(
+                _section_lines(screen, section_id)
+                for section_id in (RESOURCES_SECTION_ID, ENGINE_SECTION_ID, *expected_ids)
+            ),
+            timeout=_WAIT_SECONDS,
+        )
+        await wait_until(
+            lambda: (
+                all(heading in _exported_text(app) for heading in ("Resources", "Engine"))
+                and ("Docker" in _exported_text(app)) is ("docker" in expected_ids)
+            ),
             timeout=_WAIT_SECONDS,
         )
         screen_text = _exported_text(app)

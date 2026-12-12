@@ -233,7 +233,7 @@ async def test_focused_readout_scrolls_with_page_keys_and_keeps_the_task_selecti
         )
         task_list = decision_home.query_one("#task-browser-list", ListView)
         selected = task_list.index
-        decision_home.query_one("#usage", UsagePanel).focus()
+        await focus(pilot, decision_home.query_one("#usage", UsagePanel))
         await wait_until(
             lambda: not any(scroller.is_scrolling for scroller in scrollers),
             timeout=UI_WAIT_SECONDS,

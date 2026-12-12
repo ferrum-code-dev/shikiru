@@ -135,6 +135,7 @@ async def enter_text(pilot: Pilot[None], text: str) -> None:
     else:
         message = f"{focused!r} cannot take text"
         raise TypeError(message)
+    await pilot.pause()
 
 
 async def focus(pilot: Pilot[Any], widget: Widget) -> None:

@@ -1014,8 +1014,8 @@ async def test_expanded_dropdown_does_not_trigger_fullscreen_and_escape_closes(
         await pilot.press("enter")
         await wait_until(lambda: commit_select.expanded, timeout=UI_WAIT_SECONDS)
         await pilot.press("f")
+        await pilot.pause()
         frame = screen.query_one("#diff-frame")
-        await wait_until(lambda: frame.region.width < APP_SIZE[0], timeout=UI_WAIT_SECONDS)
         assert frame.region.width < APP_SIZE[0]
         assert commit_select.expanded is True
         await pilot.press("escape")
