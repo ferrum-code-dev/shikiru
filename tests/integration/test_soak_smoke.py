@@ -17,7 +17,7 @@ from tests.soak.scenarios import Schedule, Submission
 
 _TIMEOUT_240_SECONDS = 240
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.soak]
 
 SEED = "smoke"
 TIMING = Timing(intake_seconds=6.0, drain_seconds=90.0)
