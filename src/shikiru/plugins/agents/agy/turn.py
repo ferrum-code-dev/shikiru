@@ -50,6 +50,7 @@ from shikiru.plugins.agents.agy.options import (
     STREAM_JSON_VALUE,
     auto_compact_override,
 )
+from shikiru.plugins.agents.agy.pricing import priced_name
 from shikiru.plugins.agents.agy.transcript import (
     priced_calls,
     transcript_records,
@@ -405,8 +406,8 @@ class AgyTurnParser:
             [call.cache_write_tokens for call in calls],
         )
         return [
-            self._effective_model(
-                call.model,
+            (
+                priced_name(call.model, self._model_map, self._prices),
                 TokenCounts(call.input_tokens, call.output_tokens, call.cache_read_tokens, written),
             )
             for call, written in zip(calls, writes, strict=True)
@@ -416,14 +417,6 @@ class AgyTurnParser:
         if not self._usage_seen or self._cache_write_steps != self._usage_steps:
             return None
         return self._cache_write_tokens
-
-    def _effective_model(self, model: str, tokens: TokenCounts) -> tuple[str, TokenCounts]:
-        if f"{AGY_VENDOR}/{model}" in self._prices:
-            return model, tokens
-        base = self._model_map.get(model)
-        if base is not None and f"{AGY_VENDOR}/{base}" in self._prices:
-            return base, tokens
-        return model, tokens
 
     def _terminal_signals(
         self, exit_code: int, stderr: str, *, interrupted: bool

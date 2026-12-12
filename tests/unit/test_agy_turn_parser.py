@@ -590,6 +590,51 @@ def test_variant_model_falls_back_to_the_unified_base_price(tmp_path: Path) -> N
     assert unmapped.cost_usd is None
 
 
+_HOSTED_SONNET_PRICES = {
+    "anthropic/claude-sonnet-5.5": {
+        "pricing": {
+            "prompt": "0.000002",
+            "completion": "0.00001",
+            "input_cache_read": "0.0000001",
+            "input_cache_write": "0.0000025",
+        }
+    }
+}
+
+
+def test_a_captured_hosted_sonnet_turn_is_priced_from_its_upstream_identity(tmp_path: Path) -> None:
+    captured = [{**_planner_line(6692, 8755, 4), "model": "claude-sonnet-5-5-low"}]
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_HOSTED_SONNET_PRICES,
+            transcript_lines=captured,
+            model_map={"claude-sonnet-5-5-low": "claude-sonnet-5-5"},
+        )
+    )
+
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == pytest.approx(6692 * 0.000002 + 4 * 0.00001 + 8755 * 0.0000001)
+
+
+def test_a_hosted_sonnet_turn_without_a_catalog_mapping_stays_unknown(tmp_path: Path) -> None:
+    captured = [{**_planner_line(6692, 8755, 4), "model": "claude-sonnet-5-5-low"}]
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_HOSTED_SONNET_PRICES,
+            transcript_lines=captured,
+        )
+    )
+
+    assert usage.cost_basis == "unknown"
+    assert usage.cost_usd is None
+
+
 def test_missing_cache_write_price_prices_the_other_categories(tmp_path: Path) -> None:
     no_write_prices = {
         "google/gemini-4-hydrogen-medium": {
