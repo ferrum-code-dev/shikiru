@@ -13,6 +13,7 @@ from shikiru.agents.contracts import (
     COST_BASIS_UNKNOWN,
     TOOL_DETAIL_MAX_CHARS,
     Compacted,
+    ContextWindowReported,
     FailureKind,
     Message,
     SessionStarted,
@@ -95,6 +96,25 @@ def _usage(input_tokens: int, output_tokens: int, cache_read_tokens: int) -> Usa
     return UsageReported(
         Usage(input_tokens, output_tokens, cache_read_tokens, 0, None, COST_BASIS_UNKNOWN, None)
     )
+
+
+@pytest.mark.parametrize(
+    ("fixture", "exit_code"),
+    [
+        ("turn_first", _EXIT_OK),
+        ("turn_resume", _EXIT_OK),
+        ("turn_tool", _EXIT_OK),
+        ("turn_compacted", _EXIT_OK),
+    ],
+    ids=["fresh", "resumed", "tool", "compacted"],
+)
+def test_headless_turns_report_no_context_occupancy_or_window(fixture: str, exit_code: int) -> None:
+    signals = _parse(fixture, exit_code)
+
+    assert not any(isinstance(signal, ContextWindowReported) for signal in signals)
+    reported = [signal.usage for signal in signals if isinstance(signal, UsageReported)]
+    assert reported
+    assert all(usage.context_used_pct is None for usage in reported)
 
 
 def test_first_turn_maps_init_steps_tools_usage_and_result() -> None:

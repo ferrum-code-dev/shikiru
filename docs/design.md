@@ -172,7 +172,7 @@ counts only when the stream reports cache writes on every usage step, the stream
 cover the same calls, and exactly one call lacks a count; otherwise the call is priced with zero
 cache writes, while the aggregate remains in reported usage. The unified base is used for the
 OpenRouter lookup when the per-call variant has no exact price. A missing, unreadable or malformed
-transcript adds no calls: the turn keeps any prior estimate and otherwise leaves the cost unknown.
+transcript adds no calls: the turn keeps any prior estimate and otherwise leaves the cost unknown. Antigravity CLI context occupancy is unknown, not estimated: `stream-json` (init, steps, result), the session transcript and headless `/context` (refused in print mode) carry no occupancy or window, and its `statusLine` hook fires only in the TUI. A resumed TUI probe reported `context_window` values, but no headless source was verified, so the plugin never emits `ContextWindowReported`, never divides cumulative usage by a guessed window, and leaves `context_used_pct` unknown across turns, model changes and compactions.
 Claude's context window is identified from
 the model, never guessed from a model name or a default: each turn's result reports the window of
 the model it ran on as `ContextWindowReported`, the engine stores it per agent and model, and the
