@@ -68,3 +68,15 @@ records are redacted or removed.
 `compact_boundary` leaves 165,000 tokens, above the default 160,000-token
 limit; the plugin ends the turn instead of continuing a loop that cannot make
 progress.
+
+## Report stop and resume
+
+`turn_report_stop_live_redacted.jsonl` and `turn_report_resume_live_redacted.jsonl` are
+normalized excerpts of one session from Claude Code 2.1.346 on `claude-haiku-5-5`, captured on
+2026-12-12. The first turn submitted a valid report, and the process was then stopped without a
+terminal result. The second turn resumed the same session and ended normally. Usage counts,
+`modelUsage`, `model_usage_since_last_result` and `total_cost_usd` are verbatim. Session and
+message IDs are replaced by placeholders; text, tool inputs and tool output are removed; thinking
+token, task and rate-limit records are omitted. The first turn keeps every repeated assistant
+snapshot, so its output counts are the partial snapshot values that the resumed turn's cumulative
+`modelUsage` supersedes.
