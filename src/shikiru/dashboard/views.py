@@ -149,6 +149,7 @@ if TYPE_CHECKING:
 
     from shikiru.agents.contracts import QuotaWindow
     from shikiru.clock import Clock
+    from shikiru.dashboard.agent_limits import AgentLimitsService
     from shikiru.dashboard.live_settings import LiveSettings
     from shikiru.dashboard.motion import DashboardMotion
     from shikiru.dashboard.services import TaskWorkSample, TaskWorkService
@@ -390,6 +391,7 @@ class StateDashboardViews:
         clock: Clock,
         motion: DashboardMotion,
         work: TaskWorkService,
+        agent_limits: AgentLimitsService,
     ) -> None:
         """Use `state`, shared operator queries, sources and `clock` for widget data."""
         self._state = state
@@ -400,6 +402,7 @@ class StateDashboardViews:
         self._clock = clock
         self._motion = motion
         self._work = work
+        self._agent_limits = agent_limits
         self._usage_version = -1
         self._resource_listeners: list[Callable[[], None]] = []
         self._project_usage_cache: tuple[list[UsageView], dict[str, list[QuotaWindow]]] | None = (
@@ -1736,9 +1739,15 @@ class StateDashboardViews:
         if project_usage is None:
             project_usage = self._queries.usage_and_quotas()
             self._project_usage_cache = project_usage
-        usage, quotas = project_usage
+        usage, stored_quotas = project_usage
+        readings = self._agent_limits.readings()
+        quotas = {
+            **stored_quotas,
+            **{name: list(windows) for name, windows in readings.items() if windows is not None},
+        }
+        unavailable = {name for name, windows in readings.items() if windows is None}
         by_agent = {item.agent: item for item in usage}
-        agents = sorted(set(by_agent) | set(quotas))
+        agents = sorted(set(by_agent) | set(quotas) | unavailable)
         quota_states = tuple(
             QuotaMotionState(agent, window.name, window.resets_at)
             for agent in agents
@@ -1784,9 +1793,18 @@ class StateDashboardViews:
                         item.api_equivalent_cost_runs if item is not None else 0
                     ),
                     unknown_cost_runs=item.unknown_cost_runs if item is not None else 0,
+                    limits_unavailable=agent in unavailable,
                 )
             )
         return result
+
+    def refresh_agent_limits(self) -> None:
+        """Start background reads of agents' display-only usage limits that are due."""
+        self._agent_limits.refresh()
+
+    def on_agent_limits_changed(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call `listener` when a limits read finishes, and return the function that removes it."""
+        return self._agent_limits.subscribe(listener)
 
     def quota_blocks(self) -> list[QuotaBlockView]:
         """Build one banner per agent whose quota block is still in effect."""

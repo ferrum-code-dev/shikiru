@@ -91,6 +91,7 @@ USAGE_CACHE_WRITE_LABEL = "w"
 USAGE_TOKENS_UNKNOWN = "tokens unknown"
 USAGE_COST_UNKNOWN = "cost unknown"
 USAGE_RESETS_WORD = "resets"
+USAGE_UNAVAILABLE_TEXT = "usage unavailable"
 USAGE_RESET_UNKNOWN = "unknown"
 RESOURCE_FAILED = "failed"
 RESOURCE_UNAVAILABLE = "unavailable"
@@ -1116,15 +1117,20 @@ class AgentQuotaLimits:
         observed = {quota.observed_ago for _, quota in windows}
         shared = len(observed) == 1
         rows: list[Row] = []
-        previous_agent: str | None = None
-        for agent, quota in windows:
-            label = Text(agent, style=_BOLD_PRIMARY) if agent != previous_agent else Text()
-            previous_agent = agent
-            gauge = Gauge(quota.name, quota.used_pct, self.warn_pct, self.alert_pct).render()
-            gauge.append(f" {USAGE_RESETS_WORD} {quota.resets_in}", style=SECONDARY_TEXT_COLOR)
-            if not shared:
-                gauge.append(f" · {observed_text(quota.observed_ago)}", style=SECONDARY_TEXT_COLOR)
-            rows.append((label, (gauge,)))
+        for usage in self.usages:
+            if not usage.quotas:
+                unavailable = grey(USAGE_UNAVAILABLE_TEXT)
+                rows.append((Text(usage.agent, style=_BOLD_PRIMARY), (unavailable,)))
+                continue
+            for index, quota in enumerate(usage.quotas):
+                label = Text(usage.agent, style=_BOLD_PRIMARY) if index == 0 else Text()
+                gauge = Gauge(quota.name, quota.used_pct, self.warn_pct, self.alert_pct).render()
+                gauge.append(f" {USAGE_RESETS_WORD} {quota.resets_in}", style=SECONDARY_TEXT_COLOR)
+                if not shared:
+                    gauge.append(
+                        f" · {observed_text(quota.observed_ago)}", style=SECONDARY_TEXT_COLOR
+                    )
+                rows.append((label, (gauge,)))
         label_width = max(cell_len(label.plain) for label, _ in rows)
         yield labelled_rows(rows, options.max_width, label_width)
         if shared:

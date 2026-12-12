@@ -25,6 +25,8 @@ _LOGIN_EXIT_ENV = "FAKE_AGY_LOGIN_EXIT"
 _LOGIN_STDOUT_ENV = "FAKE_AGY_LOGIN_STDOUT"
 _MODELS_TEXT_ENV = "FAKE_AGY_MODELS_TEXT"
 _MODELS_EXIT_ENV = "FAKE_AGY_MODELS_EXIT"
+_USAGE_STDOUT_ENV = "FAKE_AGY_USAGE_STDOUT"
+_USAGE_EXIT_ENV = "FAKE_AGY_USAGE_EXIT"
 _STREAM_ENV = "FAKE_AGY_STREAM"
 _STREAM_EXIT_ENV = "FAKE_AGY_STREAM_EXIT"
 ARGV_LOG_ENV = "FAKE_AGY_ARGV_LOG"
@@ -171,6 +173,9 @@ if argv == ["login", "--status"]:
 if argv == ["models"]:
     sys.stdout.write(os.environ["FAKE_AGY_MODELS_TEXT"])
     sys.exit(int(os.environ["FAKE_AGY_MODELS_EXIT"]))
+if argv == ["usage", "--json"]:
+    sys.stdout.write(os.environ["FAKE_AGY_USAGE_STDOUT"])
+    sys.exit(int(os.environ["FAKE_AGY_USAGE_EXIT"]))
 if "--output-format" in argv and "stream-json" in argv:
     if os.environ.get("FAKE_AGY_ENGINE_MODE"):
         engine_turn(argv)
@@ -208,6 +213,13 @@ def install_fake_agy(
     monkeypatch.setenv(_MODELS_EXIT_ENV, "0")
     monkeypatch.setenv(_STREAM_ENV, "")
     monkeypatch.setenv(_STREAM_EXIT_ENV, "0")
+    install_fake_usage(monkeypatch, stdout="", exit_code=1)
+
+
+def install_fake_usage(monkeypatch: pytest.MonkeyPatch, *, stdout: str, exit_code: int = 0) -> None:
+    """Make `agy usage --json` print `stdout` and exit with `exit_code`."""
+    monkeypatch.setenv(_USAGE_STDOUT_ENV, stdout)
+    monkeypatch.setenv(_USAGE_EXIT_ENV, str(exit_code))
 
 
 def record_invocations(monkeypatch: pytest.MonkeyPatch, log: Path) -> None:

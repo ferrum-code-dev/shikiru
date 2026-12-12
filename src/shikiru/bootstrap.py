@@ -413,6 +413,7 @@ async def run_dashboard(
     dashboard_actions_module = import_module("shikiru.dashboard.actions_list")
     dashboard_contract_module = import_module("shikiru.dashboard.contract")
     dashboard_services_module = import_module("shikiru.dashboard.services")
+    dashboard_limits_module = import_module("shikiru.dashboard.agent_limits")
     dashboard_views_module = import_module("shikiru.dashboard.views")
     dashboard_motion_module = import_module("shikiru.dashboard.motion")
     dashboard_activity_module = import_module("shikiru.dashboard.activity")
@@ -495,6 +496,12 @@ async def run_dashboard(
                 TaskWorkObserver(git),
                 clock,
                 cache_ttl_seconds=settings.dashboard.task_work_cache_seconds,
+            ),
+            agent_limits=dashboard_limits_module.AgentLimitsService(
+                AgentPool(AgentRegistry().create, runner, settings, clock),
+                tuple(settings.agents),
+                clock,
+                cache_ttl_seconds=settings.dashboard.agent_limits_cache_seconds,
             ),
         )
         navigation = dashboard_services_module.TaskNavigation(

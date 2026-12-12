@@ -8,8 +8,10 @@ from textual.app import App, ComposeResult
 from textual.errors import NoWidget
 from textual.widgets import Button, Input, Static, TextArea
 
+from shikiru.agents.registry import AgentRegistry
 from shikiru.config.loader import load_settings
 from shikiru.dashboard.activity import RoleViewTail
+from shikiru.dashboard.agent_limits import AgentLimitsService
 from shikiru.dashboard.app import DashboardApp
 from shikiru.dashboard.contract import (
     DiagnosticSampleState,
@@ -31,6 +33,7 @@ from shikiru.dashboard.live_settings import LiveSettings
 from shikiru.dashboard.motion import DashboardMotion
 from shikiru.dashboard.services import TaskWorkService
 from shikiru.dashboard.views import StateDashboardViews
+from shikiru.engine.agents import AgentPool
 from shikiru.operator.queries import OperatorQueries
 from shikiru.process import SubprocessRunner
 from shikiru.ui.gated_static import GatedStatic
@@ -322,6 +325,16 @@ def live_work_service(clock: Clock, settings: Settings) -> TaskWorkService:
     )
 
 
+def live_agent_limits(clock: Clock, settings: Settings) -> AgentLimitsService:
+    """Return the agent limits service the dashboard builds for `settings`' configured agents."""
+    return AgentLimitsService(
+        AgentPool(AgentRegistry().create, SubprocessRunner(), settings, clock),
+        tuple(settings.agents),
+        clock,
+        cache_ttl_seconds=settings.dashboard.agent_limits_cache_seconds,
+    )
+
+
 def state_views(
     reader: StateReader,
     project_dir: Path,
@@ -355,6 +368,7 @@ def state_views(
             RoleViewTail(settings.dashboard.last_words_chars),
         ),
         work=live_work_service(clock, settings),
+        agent_limits=live_agent_limits(clock, settings),
     )
 
 

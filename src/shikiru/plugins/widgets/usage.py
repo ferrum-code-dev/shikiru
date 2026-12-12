@@ -56,12 +56,12 @@ def _usage_body(
     parts.extend(_banner_texts(blocks))
     parts.append(ProjectUsageTotals(totals))
     with_runs = [agent for agent in agents if agent.run_count]
-    with_quotas = [agent for agent in agents if agent.quotas]
+    with_limits = [agent for agent in agents if agent.quotas or agent.limits_unavailable]
     if with_runs:
         parts.append(Section(USAGE_BY_AGENT_LABEL, AgentUsageRows(with_runs)))
-    if with_quotas:
+    if with_limits:
         gauges = context.settings.current().dashboard.gauges
-        limits = AgentQuotaLimits(with_quotas, gauges.quota_warn_pct, gauges.quota_alert_pct)
+        limits = AgentQuotaLimits(with_limits, gauges.quota_warn_pct, gauges.quota_alert_pct)
         parts.append(Section(USAGE_LIMITS_LABEL, limits))
     if not agents:
         parts.append(Text(NO_USAGE_RECORDED))
@@ -82,17 +82,24 @@ class UsagePanel(GatedStatic):
         self._home_usage: RecordedUsageView | None = None
         self._home_blocks: list[QuotaBlockView] = []
         self._remove_motion_callback: Callable[[], None] | None = None
+        self._remove_limits_listener: Callable[[], None] | None = None
 
     async def on_mount(self) -> None:
         """Render current usage, subscribe to state and tick quota age/countdowns."""
         await self._refresh()
         self.run_worker(self._widget_context.on_change(self._refresh_if_attached), exclusive=True)
         self._remove_motion_callback = self._widget_context.on_motion(self._refresh_on_motion)
+        self._remove_limits_listener = self._widget_context.views.on_agent_limits_changed(
+            self._refresh_on_limits_read
+        )
 
     def on_unmount(self) -> None:
         if self._remove_motion_callback is not None:
             self._remove_motion_callback()
             self._remove_motion_callback = None
+        if self._remove_limits_listener is not None:
+            self._remove_limits_listener()
+            self._remove_limits_listener = None
 
     def on_resize(self, event: events.Resize) -> None:
         del event
@@ -121,6 +128,8 @@ class UsagePanel(GatedStatic):
             self._home_blocks = self._widget_context.views.quota_blocks()
             self._render_home_usage(self._home_usage, self._home_blocks)
             return
+        if self._widget_context.focus_task is None:
+            self._widget_context.views.refresh_agent_limits()
         usage = self._widget_context.views.usage(self._widget_context.focus_task)
         if self._widget_context.focus_task is None:
             project_usage = self._widget_context.views.project_usage()
@@ -154,6 +163,9 @@ class UsagePanel(GatedStatic):
     async def _refresh_if_attached(self) -> None:
         if widget_is_attached(self):
             await self._refresh()
+
+    def _refresh_on_limits_read(self) -> None:
+        self.run_worker(self._refresh_if_attached())
 
     async def _refresh_on_motion(self) -> None:
         if self._widget_context.focus_task is None and self._needs_motion_refresh():

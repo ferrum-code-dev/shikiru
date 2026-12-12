@@ -581,6 +581,10 @@ Codex, Muse and Antigravity CLI may record API-equivalent estimates using OpenRo
 Usage preserves provenance and uncertainty: absent tokens/cost/context/billing are not invented,
 and quota readings can be stale. A window whose known reset has passed shows as unknown (`○ --%`,
 `resets unknown`) until a newer reading replaces it; stored readings still drive blocks and JSON.
+Antigravity CLI's model-group windows come from `agy usage --json`, read by a plugin's optional
+`usage_limits()` capability in the background and cached for `[dashboard] agent_limits_cache_seconds`.
+They show as Limits rows, one per group and window, with `usage unavailable` when a read fails. They
+are never stored as quota readings, so they never block dispatch, release a block or choose a rung.
 An active quota block shows as a banner in the home usage section
 and in the expanded usage view, counting the tasks waiting on it; a queued task whose recorded wait
 reason is quota, or a running task in a mid-turn quota wait, carries an amber `quota` marker in the

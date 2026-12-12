@@ -22,6 +22,9 @@ were not retained as captures). Session ids are synthetic.
 - `models.txt`: `agy models` output (id, display name).
 - `agy_version.txt`: `agy --version` output.
 - `login_status.txt`: `agy login --status` output while signed in.
+- `usage_two_groups.json`: synthetic `agy usage --json` report in the live shape: two model
+  groups, the same window types in each, and one bucket without `reset_time`. Its values are
+  invented; the live account's numbers are not kept.
 
 Usage pricing reads the session transcript at
 `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
