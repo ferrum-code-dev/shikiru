@@ -113,15 +113,27 @@ above. The engine offers no stronger process isolation.
 The scheduler respects dependency completion, task priority, available parallel slots, task holds,
 CPU/free-RAM dispatch gates and provider quota blocks. A cancelled prerequisite cancels dependent
 queued work. Limits on dispatch do not cap resources already-running agent processes can consume.
-When a queued task's selected agent has a quota block beyond `max_quota_wait` (in seconds),
-the scheduler advances that role to an unblocked different agent in its ladder: a later rung
-first, otherwise the earliest suitable rung below. The move waits while a probe that a requeue
+When a queued task's selected quota scope has a block beyond `max_quota_wait` (in seconds), the
+scheduler advances that role to a rung in an unblocked different quota scope: a later rung first,
+otherwise the earliest suitable rung below. A quota scope is an agent, or one model group of an
+agent whose plugin splits its quota (see the next paragraph). The move waits while a probe that a requeue
 demanded for that block is running, so a reading that releases the block keeps the task on its
 rung. Routine refreshes never hold a move back, so a block that a completed probe confirmed still
 falls back. Shorter blocks wait for reset; without an available different agent, the task stays
 queued until the block expires.
 
-A persisted quota block is a prediction, not a lock. While a task waits on a block, in a turn's
+A quota scope is the key a block and its windows are stored under: the agent's name, or
+`<agent>:<group>` for a plugin that splits its quota by model group. Antigravity CLI reports two
+groups, so its scopes are `agy:gemini` (Gemini and Orchestrator models) and `agy:claude-gpt` (Claude
+and GPT models). A rung whose model is in no known family, such as the `default` rung, takes the
+agent-wide scope `agy`. A block on a group leaves the other group's rungs eligible; a block on `agy`,
+which a persisted block from before groups also is, holds every group; and a rung on `agy` is held
+by any group block, so it is never a fallback while a group of that agent is blocked. Each
+reading's windows are stored under their group's scope. A block on a group is released only by a
+reading observed after it that covers that group's windows with none exhausted; a block on `agy` is
+released only when every group reports fresh, healthy windows. One probe reads an agent's blocked
+scopes together, so several blocks cost one `agy usage --json` read. A persisted quota block is a
+prediction, not a lock. While a task waits on a block, in a turn's
 quota wait or queued, including after an engine restart, the engine revalidates it every
 `[orchestration.quota_refresh] interval_seconds` by asking the agent plugin's optional
 `read_quota(since)` capability for a fresh reading. The capability is a blocking call: the engine
@@ -583,8 +595,9 @@ and quota readings can be stale. A window whose known reset has passed shows as 
 `resets unknown`) until a newer reading replaces it; stored readings still drive blocks and JSON.
 Antigravity CLI's model-group windows come from `agy usage --json`, read by a plugin's optional
 `usage_limits()` capability in the background and cached for `[dashboard] agent_limits_cache_seconds`.
-They show as Limits rows, one per group and window, with `usage unavailable` when a read fails. They
-are never stored as quota readings, so they never block dispatch, release a block or choose a rung.
+They show as Limits rows, one per group and window, with `usage unavailable` when a read fails. The
+popup reads them for display only and stores nothing; the quota probe above reads the same report
+only while a block is in effect, and stores each group's windows under its group scope.
 An active quota block shows as a banner in the home usage section
 and in the expanded usage view, counting the tasks waiting on it; a queued task whose recorded wait
 reason is quota, or a running task in a mid-turn quota wait, carries an amber `quota` marker in the

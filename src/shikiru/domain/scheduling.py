@@ -8,13 +8,15 @@ from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING
 
 from shikiru.domain.ladder import move_up, pick_rung
+from shikiru.domain.quota_scopes import agent_scope, covering_scope, is_blocked
 from shikiru.domain.steps import task_acting_role
 from shikiru.domain.tasks import Role, Status
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from datetime import datetime
 
+    from shikiru.agents.contracts import Rung
     from shikiru.config.settings import Settings
     from shikiru.domain.tasks import Task
 
@@ -31,8 +33,8 @@ class WaitReason(StrEnum):
 
 
 @dataclass(frozen=True)
-class TaskAgents:
-    """The agent names a task would use for the Leader and the Implementer roles."""
+class TaskScopes:
+    """The quota scope each task's Leader and Implementer rungs resolve to."""
 
     leader: str
     implementer: str
@@ -44,8 +46,8 @@ class SchedulingGates:
 
     free_slots: frozenset[int]
     resources_ok: bool
-    blocked_agents: frozenset[str]
-    agents: Mapping[str, TaskAgents]
+    blocked_scopes: frozenset[str]
+    scopes: Mapping[str, TaskScopes]
 
 
 @dataclass(frozen=True)
@@ -88,26 +90,25 @@ def occupied_slot_ids(tasks: Sequence[Task]) -> frozenset[int]:
     )
 
 
-def task_agents(task: Task, settings: Settings) -> TaskAgents:
-    """Resolve the Leader and Implementer agents `task` would use for its next turns."""
-    return TaskAgents(
-        leader=pick_rung(task, Role.LEADER, settings).agent,
-        implementer=pick_rung(task, Role.IMPLEMENTER, settings).agent,
+def task_scopes(
+    task: Task, settings: Settings, scope_of: Callable[[Rung], str] = agent_scope
+) -> TaskScopes:
+    """Resolve the quota scopes of the Leader and Implementer rungs `task` would use next."""
+    return TaskScopes(
+        leader=scope_of(pick_rung(task, Role.LEADER, settings)),
+        implementer=scope_of(pick_rung(task, Role.IMPLEMENTER, settings)),
     )
 
 
-def quota_blocked_agents(agents: TaskAgents, blocked_until: Mapping[str, datetime]) -> list[str]:
-    """Return each agent of `agents` that is blocked, once each, Leader first."""
-    return [
-        agent
-        for agent in dict.fromkeys((agents.leader, agents.implementer))
-        if agent in blocked_until
-    ]
+def quota_blocked_scopes(scopes: TaskScopes, blocked_until: Mapping[str, datetime]) -> list[str]:
+    """Return each blocked block that holds for a role of `scopes`, once each, Leader first."""
+    covering = (covering_scope(role, blocked_until) for role in (scopes.leader, scopes.implementer))
+    return list(dict.fromkeys(blocking for blocking in covering if blocking is not None))
 
 
-def quota_blocking_agent(agents: TaskAgents, blocked_until: Mapping[str, datetime]) -> str | None:
-    """Return the blocked agent of `agents` with the latest deadline; Leader wins ties."""
-    blocked = quota_blocked_agents(agents, blocked_until)
+def quota_blocking_scope(scopes: TaskScopes, blocked_until: Mapping[str, datetime]) -> str | None:
+    """Return the blocked scope that holds for `scopes` with the latest deadline; Leader wins."""
+    blocked = quota_blocked_scopes(scopes, blocked_until)
     return max(blocked, key=blocked_until.__getitem__, default=None)
 
 
@@ -116,19 +117,26 @@ def quota_wait_reroutes(
     settings: Settings,
     blocked_until: Mapping[str, datetime],
     wait_limit: datetime,
+    scope_of: Callable[[Rung], str] = agent_scope,
 ) -> bool:
-    """Return whether the scheduler moves `task` to another agent: its block outlasts `wait_limit`.
+    """Return whether the scheduler moves `task` to another scope: its block outlasts `wait_limit`.
 
-    A role moves when its resolved agent is blocked beyond `wait_limit` and a rung on a different,
-    unblocked agent exists, a higher one first, else one below; this is the rule the scheduler
-    applies to queued tasks.
+    A role moves when the block on its scope outlasts `wait_limit` and a rung in another quota
+    scope, not blocked, exists: a higher one first, else one below. This is the rule the
+    scheduler applies to queued tasks.
     """
-    blocked_agents = frozenset(blocked_until)
     for role in (Role.LEADER, Role.IMPLEMENTER):
-        until = blocked_until.get(pick_rung(task, role, settings).agent)
-        if until is None or until <= wait_limit:
+        blocking = covering_scope(scope_of(pick_rung(task, role, settings)), blocked_until)
+        if blocking is None or blocked_until[blocking] <= wait_limit:
             continue
-        moved = move_up(task, role, settings, different_agent=True, blocked_agents=blocked_agents)
+        moved = move_up(
+            task,
+            role,
+            settings,
+            different_agent=True,
+            blocked_scopes=frozenset(blocked_until),
+            scope_of=scope_of,
+        )
         if moved is not None:
             return True
     return False
@@ -139,13 +147,15 @@ def running_quota_wait_moves(
     settings: Settings,
     block_until: datetime,
     budget_ends: datetime,
-    blocked_agents: frozenset[str],
+    blocked_scopes: frozenset[str],
+    *,
+    scope_of: Callable[[Rung], str] = agent_scope,
 ) -> bool:
-    """Return whether a running turn's quota wait moves `task` to another agent when it gives up.
+    """Return whether a running turn's quota wait moves `task` to another scope when it gives up.
 
     The engine fixes the wait's deadline at `budget_ends` when the wait starts. It gives up only
-    if the block still outlasts that deadline, and then moves the acting role to a different agent
-    when one exists that is not in `blocked_agents`, the rule the engine's recovery applies.
+    if the block still outlasts that deadline, and then moves the acting role to a different scope
+    when one exists that `blocked_scopes` does not hold for, the rule the engine's recovery applies.
     """
     if block_until <= budget_ends:
         return False
@@ -154,7 +164,8 @@ def running_quota_wait_moves(
         task_acting_role(task),
         settings,
         different_agent=True,
-        blocked_agents=blocked_agents,
+        blocked_scopes=blocked_scopes,
+        scope_of=scope_of,
     )
     return moved is not None
 
@@ -187,13 +198,13 @@ def pick_ready(tasks: Sequence[Task], gates: SchedulingGates) -> ReadySchedule:
 
     `tasks` is every task the caller tracks, so dependency statuses can be looked up by id; an
     id that isn't in `tasks` is a caller bug and raises `KeyError`, as does a ready task missing
-    from `gates.agents`.
+    from `gates.scopes`.
 
     Ready tasks are ordered with `requeued_at` set first, then `priority` descending, then `seq`.
     Slot and resources are gates shared by the whole pass: the first one that fails stops
     dispatch there, and every task from that point on shares its `wait_reason`, since a
     lower-priority task never dispatches ahead of a blocked one. Quota is scoped to one task at a
-    time (a quota block is the only cross-task effect, but it is still per-agent, not
+    time (a quota block is the only cross-task effect, but it is still per-scope, not
     per-pass): a quota-blocked task is skipped and dispatch continues with the next one.
     """
     by_id = {task.id: task for task in tasks}
@@ -216,8 +227,10 @@ def pick_ready(tasks: Sequence[Task], gates: SchedulingGates) -> ReadySchedule:
             stopped_reason = WaitReason.RESOURCES
             wait_reasons[task.id] = stopped_reason
             continue
-        agents = gates.agents[task.id]
-        if agents.leader in gates.blocked_agents or agents.implementer in gates.blocked_agents:
+        scopes = gates.scopes[task.id]
+        if is_blocked(scopes.leader, gates.blocked_scopes) or is_blocked(
+            scopes.implementer, gates.blocked_scopes
+        ):
             wait_reasons[task.id] = WaitReason.QUOTA
             continue
         slot = task.slot if task.slot in remaining_slots else min(remaining_slots)

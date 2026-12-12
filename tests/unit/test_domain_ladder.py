@@ -84,7 +84,7 @@ class _MoveUpCase:
     expected_index: int | None
     expected_cleared: dict[Role, Rung]
     expected_counters: Counters
-    blocked_agents: frozenset[str] = frozenset()
+    blocked_scopes: frozenset[str] = frozenset()
     allow_earlier: bool = True
 
 
@@ -233,7 +233,7 @@ def test_move_up_selects_the_next_allowed_rung_and_updates_role_state(case: _Mov
         case.role,
         _SETTINGS,
         different_agent=case.different_agent,
-        blocked_agents=case.blocked_agents,
+        blocked_scopes=case.blocked_scopes,
         allow_earlier=case.allow_earlier,
     )
 

@@ -170,12 +170,17 @@ QUOTA_WINDOW_SEVEN_DAY = "7d"
 
 @dataclass(frozen=True)
 class QuotaWindow:
-    """One quota window an agent plugin reports, with `used_pct` in percent (0-100)."""
+    """One quota window an agent plugin reports, with `used_pct` in percent (0-100).
+
+    `scope` is the quota scope the window belongs to, or `None` for the agent's own scope; see
+    `QuotaScoping`.
+    """
 
     name: str
     used_pct: float
     resets_at: datetime | None
     observed_at: datetime
+    scope: str | None = None
 
 
 QUOTA_EXHAUSTED_PCT = 100.0
@@ -544,6 +549,35 @@ def billing_declaration_for(agent: Agent) -> BillingDeclaration:
         message = f"agent {agent.name!r} declared a billing mode without its source"
         raise ConfigError(message)
     return declaration
+
+
+QUOTA_SCOPE_SEPARATOR = ":"
+
+
+class QuotaScoping(Protocol):
+    """Optional agent capability that splits the agent's quota into model-group scopes.
+
+    A scope is the agent's name, or `<agent>:<group>`. A block or window keyed by the agent name
+    alone covers every group, and a rung whose group cannot be identified uses the agent name.
+    An agent without this capability has only its own scope.
+    """
+
+    def quota_scope(self, model: str) -> str:
+        """Return the scope of a rung using `model`, or the agent name when its group is unknown."""
+        ...
+
+    def quota_scopes(self) -> tuple[str, ...]:
+        """Return the group scopes the agent reports, each `<agent>:<group>`."""
+        ...
+
+
+def quota_scoping_for(agent: Agent) -> QuotaScoping | None:
+    """Return an agent's optional quota scoping capability, or `None` when it has none."""
+    scope: object = getattr(agent, "quota_scope", None)
+    scopes: object = getattr(agent, "quota_scopes", None)
+    if not callable(scope) or not callable(scopes):
+        return None
+    return cast("QuotaScoping", agent)
 
 
 def quota_probe_for(agent: Agent) -> QuotaProbe | None:

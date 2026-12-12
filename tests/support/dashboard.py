@@ -34,6 +34,7 @@ from shikiru.dashboard.motion import DashboardMotion
 from shikiru.dashboard.services import TaskWorkService
 from shikiru.dashboard.views import StateDashboardViews
 from shikiru.engine.agents import AgentPool
+from shikiru.engine.quota_scopes import QuotaScopes
 from shikiru.operator.queries import OperatorQueries
 from shikiru.process import SubprocessRunner
 from shikiru.ui.gated_static import GatedStatic
@@ -325,10 +326,15 @@ def live_work_service(clock: Clock, settings: Settings) -> TaskWorkService:
     )
 
 
+def live_agent_pool(clock: Clock, settings: Settings) -> AgentPool:
+    """Return the agent pool the dashboard reads limits and quota scopes through."""
+    return AgentPool(AgentRegistry().create, SubprocessRunner(), settings, clock)
+
+
 def live_agent_limits(clock: Clock, settings: Settings) -> AgentLimitsService:
     """Return the agent limits service the dashboard builds for `settings`' configured agents."""
     return AgentLimitsService(
-        AgentPool(AgentRegistry().create, SubprocessRunner(), settings, clock),
+        live_agent_pool(clock, settings),
         tuple(settings.agents),
         clock,
         cache_ttl_seconds=settings.dashboard.agent_limits_cache_seconds,
@@ -369,6 +375,7 @@ def state_views(
         ),
         work=live_work_service(clock, settings),
         agent_limits=live_agent_limits(clock, settings),
+        quota_scope_of=QuotaScopes(live_agent_pool(clock, settings)).of,
     )
 
 

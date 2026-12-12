@@ -43,8 +43,11 @@ def record_quota_wait(
     rung: Rung,
     until: datetime,
     failure_reset: datetime | None = None,
+    scope: str | None = None,
 ) -> tuple[Event, Event]:
+    """Record a quota failure and block of `rung` on `scope`, which defaults to the rung's agent."""
     record_turn_start(connection, clock, task, role, rung)
+    blocked_scope = rung.agent if scope is None else scope
     assert task.step is not None
     events = EventLog(connection, clock)
     failure = events.append(
@@ -62,7 +65,12 @@ def record_quota_wait(
         EventKind.QUOTA_BLOCKED,
         task_id=task.id,
         message="quota wait",
-        data={"agent": rung.agent, "until": until.isoformat()},
+        data={
+            "agent": rung.agent,
+            "model": rung.model,
+            "scope": blocked_scope,
+            "until": until.isoformat(),
+        },
     )
-    QuotaStore(connection).block(rung.agent, until, "quota", LONG_AGO)
+    QuotaStore(connection).block(blocked_scope, until, "quota", LONG_AGO)
     return failure, quota_block

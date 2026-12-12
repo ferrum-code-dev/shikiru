@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from shikiru.domain.ladder import pick_rung
+from shikiru.domain.quota_scopes import covering_scope
 from shikiru.domain.quota_waits import current_quota_wait_events
 from shikiru.domain.scheduling import WaitReason
 from shikiru.domain.steps import task_acting_role
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from shikiru.domain.quota_waits import QuotaAction
     from shikiru.domain.tasks import Task
     from shikiru.engine.quota_schedule import QuotaSchedule
+    from shikiru.engine.quota_scopes import QuotaScopes
     from shikiru.store.events import EventLog
     from shikiru.store.quotas import AgentBlock, QuotaStore
 
@@ -56,6 +58,7 @@ class QuotaWaits:
         quotas: QuotaStore,
         events: EventLog,
         schedule: QuotaSchedule,
+        scopes: QuotaScopes,
         clock: Clock,
         settings: Settings,
     ) -> None:
@@ -63,6 +66,7 @@ class QuotaWaits:
         self._quotas = quotas
         self._events = events
         self._schedule = schedule
+        self._scopes = scopes
         self._clock = clock
         self._settings = settings
 
@@ -77,26 +81,34 @@ class QuotaWaits:
     def _queued(self, task: Task) -> TaskQuotaWait | None:
         if task.wait_reason != WaitReason.QUOTA.value:
             return None
-        blocks = {block.agent: block for block in self._quotas.active_blocks(self._clock.now())}
-        roles = {
-            role: self._role_wait(blocks[agent])
-            for role in _QUOTA_ROLES
-            if (agent := pick_rung(task, role, self._settings).agent) in blocks
-        }
+        blocks = {block.scope: block for block in self._quotas.active_blocks(self._clock.now())}
+        deadlines = {scope: block.until for scope, block in blocks.items()}
+        roles: dict[Role, RoleQuotaWait] = {}
+        for role in _QUOTA_ROLES:
+            blocking = covering_scope(
+                self._scopes.of(pick_rung(task, role, self._settings)), deadlines
+            )
+            if blocking is not None:
+                roles[role] = self._role_wait(blocks[blocking])
         return TaskQuotaWait(roles)
 
     def _running(self, task: Task) -> TaskQuotaWait | None:
         role = task_acting_role(task)
-        agent = pick_rung(task, role, self._settings).agent
-        if current_quota_wait_events(task, role, agent, self._events.latest) is None:
+        rung = pick_rung(task, role, self._settings)
+        if (
+            current_quota_wait_events(task, role, (rung.agent, rung.model), self._events.latest)
+            is None
+        ):
             return None
-        block = self._quotas.block_for(agent)
-        if block is None or block.until <= self._clock.now():
+        blocks = {block.scope: block for block in self._quotas.active_blocks(self._clock.now())}
+        deadlines = {scope: block.until for scope, block in blocks.items()}
+        blocking = covering_scope(self._scopes.of(rung), deadlines)
+        if blocking is None:
             return None
-        return TaskQuotaWait({role: self._role_wait(block)})
+        return TaskQuotaWait({role: self._role_wait(blocks[blocking])})
 
     def _role_wait(self, block: AgentBlock) -> RoleQuotaWait:
-        scheduled = self._schedule.get(block.agent)
+        scheduled = self._schedule.get(block.scope)
         if scheduled is None or scheduled.blocked_at != block.blocked_at:
             return RoleQuotaWait()
         return RoleQuotaWait(scheduled.action, scheduled.at)

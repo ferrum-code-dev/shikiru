@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ from shikiru.agents.contracts import (
     BillingDeclaration,
     CheckResult,
     ModelCatalog,
+    QuotaReading,
     assess_model_choice,
 )
 from shikiru.agents.sdk.model_prices import model_prices
@@ -43,6 +45,7 @@ from shikiru.plugins.agents.agy.options import (
     AgyOptions,
     auto_compact_override,
 )
+from shikiru.plugins.agents.agy.quota import GROUP_SCOPES, model_scope
 from shikiru.plugins.agents.agy.sandbox import sandboxed_args, takeover_roots
 from shikiru.plugins.agents.agy.turn import AgyTurnSequence
 from shikiru.plugins.agents.agy.usage import parse_usage_windows
@@ -50,6 +53,7 @@ from shikiru.plugins.agents.shared_settings import options_error
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from datetime import datetime
     from pathlib import Path
 
     from shikiru.agents.contracts import (
@@ -126,6 +130,39 @@ class AgyAgent:
         except FileNotFoundError as error:
             raise ShikiruError(str(error)) from error
         return parse_usage_windows(result.stdout, self._clock.now())
+
+    def quota_scope(self, model: str) -> str:
+        """Return the quota scope of a rung using `model`: its group, or the agent-wide scope."""
+        return model_scope(model)
+
+    def quota_scopes(self) -> tuple[str, ...]:
+        """Return the model-group scopes `agy usage --json` reports."""
+        return tuple(GROUP_SCOPES.values())
+
+    def read_quota(self, since: datetime) -> QuotaReading | None:
+        """Return the model-group windows `agy usage --json` reports, observed after `since`.
+
+        The engine calls it on a thread of its own, so the process is awaited there. A report
+        that is not usable raises `ShikiruError`, so it never releases a block.
+        """
+        try:
+            result = asyncio.run(
+                self._runner.run(
+                    USAGE_ARGV,
+                    timeout=USAGE_TIMEOUT_SECONDS,
+                    env=self._subprocess_environment(),
+                    check=True,
+                )
+            )
+        except FileNotFoundError as error:
+            raise ShikiruError(str(error)) from error
+        observed_at = self._clock.now()
+        if observed_at <= since:
+            return None
+        return QuotaReading(
+            windows=parse_usage_windows(result.stdout, observed_at),
+            observed_at=observed_at,
+        )
 
     async def start_turn(self, spec: TurnSpec) -> Turn:
         """Start one fresh Antigravity CLI process-per-turn exchange."""

@@ -27,6 +27,7 @@ from shikiru.engine.history import ReportHistory
 from shikiru.engine.monitor import TurnMonitor
 from shikiru.engine.quota_reconciler import QuotaReconciler
 from shikiru.engine.quota_schedule import QuotaSchedule
+from shikiru.engine.quota_scopes import QuotaScopes
 from shikiru.engine.quota_waits import QuotaWaits
 from shikiru.engine.sessions import SessionManager
 from shikiru.engine.task_facts import TaskFacts
@@ -148,6 +149,20 @@ def build_raiser(
     )
 
 
+def build_registry_for(settings: Settings) -> AgentRegistry:
+    """An `AgentRegistry` with the fake plugin under every agent `settings` configures."""
+    registry = build_registry()
+    for name in settings.agents:
+        registry.register(name, create_fake_agent)
+    return registry
+
+
+def build_quota_scopes(settings: Settings, clock: Clock) -> QuotaScopes:
+    """Resolve quota scopes through the fake agents `settings` configures, timed by `clock`."""
+    pool = AgentPool(build_registry_for(settings).create, SubprocessRunner(), settings, clock)
+    return QuotaScopes(pool)
+
+
 def build_titles(
     *,
     connection: Connection,
@@ -167,6 +182,7 @@ def build_titles(
             quotas=QuotaStore(connection),
             events=EventLog(connection, clock),
             schedule=schedule if schedule is not None else QuotaSchedule(),
+            scopes=build_quota_scopes(settings, clock),
             clock=clock,
             settings=settings,
         ),

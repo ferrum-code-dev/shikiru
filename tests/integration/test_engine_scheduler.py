@@ -78,8 +78,9 @@ from tests.support.engine import (
     build_decorator,
     build_evidence,
     build_fault_reporter,
+    build_quota_scopes,
     build_reconciler,
-    build_registry,
+    build_registry_for,
     build_titles,
     build_tmux,
     build_writer,
@@ -242,6 +243,7 @@ def _scheduler(environment: SchedulerFixture, settings: Settings) -> Scheduler:
         settings=settings,
         quotas=environment.quotas,
         reconciler=environment.reconciler,
+        scopes=build_quota_scopes(settings, environment.clock),
         resources=ResourceSampler(environment.clock, lambda: settings.orchestration.resources),
         clock=environment.clock,
         layout=environment.layout,
@@ -328,7 +330,7 @@ async def scheduler_env(
     dispatch_failure_callback = DispatchFailureEscalator(writer, raiser)
     reconciler = build_reconciler(
         quotas=quotas,
-        agents=AgentPool(build_registry().create, SubprocessRunner(), settings, clock),
+        agents=AgentPool(build_registry_for(settings).create, SubprocessRunner(), settings, clock),
         events=events,
         clock=clock,
         settings=settings,
@@ -338,6 +340,7 @@ async def scheduler_env(
         settings=settings,
         quotas=quotas,
         reconciler=reconciler,
+        scopes=build_quota_scopes(settings, clock),
         resources=ResourceSampler(clock, lambda: settings.orchestration.resources),
         clock=clock,
         layout=layout,
@@ -1440,7 +1443,10 @@ class QuotaProbeFixture:
         reconciler = build_reconciler(
             quotas=self.env.quotas,
             agents=AgentPool(
-                build_registry().create, SubprocessRunner(), self.settings, self.env.clock
+                build_registry_for(self.settings).create,
+                SubprocessRunner(),
+                self.settings,
+                self.env.clock,
             ),
             events=self.env.events,
             clock=self.env.clock,

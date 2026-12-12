@@ -19,12 +19,14 @@ from shikiru.domain.recovery import quota_block_until
 from shikiru.domain.steps import task_acting_role
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from datetime import datetime
 
     from shikiru.agents.contracts import QuotaWindow
     from shikiru.domain.events import Event
     from shikiru.domain.tasks import Role, Task
+
+RungKey = tuple[str, str]
 
 QUOTA_BLOCKED_PHRASE = "quota blocked until"
 QUOTA_RETRY_PHRASE = "retry at"
@@ -177,13 +179,13 @@ class LatestEvents(Protocol):
 
 
 def current_quota_wait_events(
-    task: Task, role: Role, agent: str, latest_events: LatestEvents
+    task: Task, role: Role, rung: RungKey, latest_events: LatestEvents
 ) -> tuple[Event, Event] | None:
     """Return the turn failure and quota block that put `task`'s current turn in a quota wait.
 
     The wait is current only while the task's latest turn lifecycle event is a quota failure of
-    its current step, the turn that failed was `role`'s on `agent` in the current iteration, and
-    the latest quota event of the task is the block of that agent set after the failure.
+    its current step, the turn that failed was `role`'s on `rung` in the current iteration, and
+    the latest quota event of the task is the block of that rung's quota set after the failure.
     """
     if task.step is None:
         return None
@@ -204,7 +206,7 @@ def current_quota_wait_events(
         started.data.get("step") != task.step.value
         or started.data.get("iteration") != task.iteration
         or started.data.get("role") != role.value
-        or started.data.get("agent") != agent
+        or _rung_of(started.data) != rung
     ):
         return None
     quota_events = latest_events(
@@ -214,44 +216,58 @@ def current_quota_wait_events(
         not quota_events
         or quota_events[0].kind is not EventKind.QUOTA_BLOCKED
         or quota_events[0].id <= failure.id
-        or quota_events[0].data.get("agent") != agent
+        or _rung_of(quota_events[0].data) != rung
     ):
         return None
     return failure, quota_events[0]
 
 
+def _rung_of(data: Mapping[str, object]) -> RungKey | None:
+    agent = data.get("agent")
+    model = data.get("model")
+    if isinstance(agent, str) and isinstance(model, str):
+        return (agent, model)
+    return None
+
+
 @dataclass(frozen=True)
 class TurnQuotaWait:
-    """The quota failure that put a task's current turn of `role` on `agent` into a wait."""
+    """The quota failure that put a task's current turn of `role` on `rung` into a wait."""
 
     role: Role
-    agent: str
+    rung: RungKey
     failure: Event
     quota_block: Event
 
+    @property
+    def scope(self) -> str | None:
+        """Return the quota scope the failure's block was recorded on, when the block names one."""
+        scope = self.quota_block.data.get("scope")
+        return scope if isinstance(scope, str) else None
+
 
 def current_turn_quota_wait(
-    task: Task, latest_events: LatestEvents, *, current_agent: str | None = None
+    task: Task, latest_events: LatestEvents, *, current_rung: RungKey | None = None
 ) -> TurnQuotaWait | None:
     """Return the quota wait of `task`'s current turn, or None when that turn is not in one.
 
-    By default, the agent comes from the turn's `TURN_STARTED` event, preserving the rung the
+    By default, the rung comes from the turn's `TURN_STARTED` event, preserving the rung the
     engine actually selected if project settings have since changed. A caller with authoritative
     current routing may supply it to detect a rung change after the turn failed.
     """
     if task.step is None:
         return None
     role = task_acting_role(task)
-    agent = current_agent
-    if agent is None:
+    rung = current_rung
+    if rung is None:
         starts = latest_events(1, kinds=(EventKind.TURN_STARTED,), task_id=task.id)
         if not starts:
             return None
-        agent = starts[0].data.get("agent")
-        if not isinstance(agent, str) or not agent:
+        rung = _rung_of(starts[0].data)
+        if rung is None:
             return None
-    events = current_quota_wait_events(task, role, agent, latest_events)
+    events = current_quota_wait_events(task, role, rung, latest_events)
     if events is None:
         return None
     failure, quota_block = events
-    return TurnQuotaWait(role, agent, failure, quota_block)
+    return TurnQuotaWait(role, rung, failure, quota_block)

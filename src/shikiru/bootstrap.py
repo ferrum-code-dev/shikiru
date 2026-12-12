@@ -73,6 +73,7 @@ from shikiru.engine.pull_request_closing import PullRequestClosing
 from shikiru.engine.push_service import PUSH_FAULT_SCOPE, REMOTE_CHECK_FAULT_SCOPE, PushService
 from shikiru.engine.quota_reconciler import QuotaReconciler
 from shikiru.engine.quota_schedule import QuotaSchedule
+from shikiru.engine.quota_scopes import QuotaScopes
 from shikiru.engine.quota_waits import QuotaWaits
 from shikiru.engine.reconcile import Reconciler
 from shikiru.engine.recovery import TurnRecovery
@@ -503,6 +504,9 @@ async def run_dashboard(
                 clock,
                 cache_ttl_seconds=settings.dashboard.agent_limits_cache_seconds,
             ),
+            quota_scope_of=QuotaScopes(
+                AgentPool(AgentRegistry().create, runner, settings, clock)
+            ).of,
         )
         navigation = dashboard_services_module.TaskNavigation(
             tmux,
@@ -857,6 +861,7 @@ def build_engine(
             quotas=quotas,
             events=events,
             schedule=quota_schedule,
+            scopes=QuotaScopes(agent_pool),
             clock=resolved_clock,
             settings=resolved_settings,
         ),
@@ -1003,6 +1008,7 @@ def build_engine(
         events=events,
         quota=quotas,
         reconciler=reconciler,
+        scopes=QuotaScopes(agent_pool),
         clock=resolved_clock,
         writer=writer,
         settings=resolved_settings,
@@ -1103,6 +1109,7 @@ def build_engine(
         settings=resolved_settings,
         quotas=quotas,
         reconciler=reconciler,
+        scopes=QuotaScopes(agent_pool),
         resources=sampler,
         clock=resolved_clock,
         layout=layout,

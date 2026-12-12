@@ -6,6 +6,7 @@ import sqlite3  # noqa: TID251
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from shikiru.domain.quota_scopes import agent_of
 from shikiru.errors import DatabaseError
 from shikiru.store.check_repair import CheckRepairStore
 from shikiru.store.commands import (
@@ -27,7 +28,7 @@ from shikiru.store.quotas import (
     AgentBlock,
     fetch_active_agent_blocks,
     fetch_agent_block,
-    fetch_quota_agents,
+    fetch_quota_scopes,
     fetch_quotas,
 )
 from shikiru.store.runs import fetch_all_runs, fetch_runs_for_task, fetch_taken_over_roles_for_task
@@ -147,10 +148,10 @@ class StateReader:
             message = f"could not query read-only database {self._database_path}: {error}"
             raise DatabaseError(message) from error
 
-    def agent_block(self, agent: str) -> AgentBlock | None:
-        """Read the engine's recorded quota block for one required agent."""
+    def agent_block(self, scope: str) -> AgentBlock | None:
+        """Read the engine's recorded quota block on one quota scope."""
         try:
-            return fetch_agent_block(self._connection, agent)
+            return fetch_agent_block(self._connection, scope)
         except sqlite3.Error as error:
             message = f"could not query read-only database {self._database_path}: {error}"
             raise DatabaseError(message) from error
@@ -241,8 +242,8 @@ class StateReader:
         return {agent: fetch_quotas(self._connection, agent) for agent in agents}
 
     def list_quota_agents(self) -> list[str]:
-        """Read every agent with persisted quota windows."""
-        return fetch_quota_agents(self._connection)
+        """Read every agent with persisted quota windows, on any of its scopes."""
+        return sorted({agent_of(scope) for scope in fetch_quota_scopes(self._connection)})
 
     def events_since(
         self,

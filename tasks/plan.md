@@ -631,6 +631,10 @@ The fold-click test in `test_dashboard_task_detail.py` failed on Ubuntu CI shard
   `--dangerously-skip-permissions`, which bypassed the sandbox in live probes. Verified live: a
   linked-worktree commit, a plan write and a `shikiru report` succeed; a `$HOME` write is denied; a
   network request fails without stalling.
-- **Model-group quota recovery:** not implemented. Blocks and the ladder are keyed per agent, so an
-  exhausted `agy` group blocks every agy rung. A per-group key needs a decision on how `agy:default`
-  and legacy `agy` blocks behave (see tasks/todo.md, T-226).
+- **Model-group quota recovery:** implemented as quota scopes (`agy:gemini`, `agy:claude-gpt`, and the
+  agent-wide `agy` for an unidentified group). A rung's scope comes from its model family
+  (`gemini-*`, `claude-*`/`gpt-*`), matching the members `agy usage --json` lists per group. Blocks,
+  windows, ladder moves, scheduling, waits and the dashboard key on the scope; auth and unavailable
+  chains still skip by agent name. A reading's windows are partitioned by their group and each block
+  is released only by fresh evidence for its own scope, or for every group when agent-wide. One probe
+  per agent covers every blocked scope.
