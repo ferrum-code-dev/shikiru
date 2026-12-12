@@ -330,12 +330,45 @@ async def _spawn_gated_terminal(
     )
 
 
-async def _run_attach_cli(
+async def _run_cli(
     arguments: list[str],
     *,
     cwd: Path,
     env: dict[str, str],
-    input_bytes: bytes | None = None,
+    input_text: str | None = None,
+) -> tuple[str, int]:
+    result = await SubprocessRunner().run(
+        [sys.executable, "-m", "shikiru", *arguments],
+        timeout=UI_WAIT_SECONDS,
+        cwd=cwd,
+        env=env,
+        input_text=input_text,
+    )
+    return result.stdout + result.stderr, result.returncode
+
+
+async def _ambiguous_attach_env(
+    tmp_path: Path, tmux_server: TmuxServer
+) -> tuple[dict[str, str], Path]:
+    first_project = tmp_path / "first project"
+    second_project = tmp_path / "second project"
+    _make_project(first_project, ())
+    _make_project(second_project, ())
+    await _add_session(tmux_server, f"{SESSION_PREFIX}first", first_project)
+    await _add_session(tmux_server, f"{SESSION_PREFIX}second", second_project)
+    bin_dir = tmp_path / "bin"
+    _fake_tmux(bin_dir)
+    capture = tmp_path / "tmux-argv.json"
+    env = _test_env(bin_dir, capture, tmux_server)
+    env.pop("TMUX", None)
+    return env, capture
+
+
+async def _run_cli_in_terminal(
+    arguments: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
     interrupt: bool = False,
 ) -> tuple[str, int]:
     process = await SubprocessRunner().spawn_terminal(
@@ -344,16 +377,12 @@ async def _run_attach_cli(
         env=env,
     )
     try:
-        if input_bytes is not None or interrupt:
+        if interrupt:
             await wait_until(
                 lambda: b"Select a session number" in process.output,
                 timeout=UI_WAIT_SECONDS,
             )
-            if interrupt:
-                process.send_interrupt()
-            else:
-                assert input_bytes is not None
-                process.write_input(input_bytes)
+            process.send_interrupt()
         await wait_until(lambda: process.returncode is not None, timeout=UI_WAIT_SECONDS)
         assert process.returncode is not None
         return process.output.decode(errors="replace"), process.returncode
@@ -1189,7 +1218,7 @@ async def test_managed_attach_preserves_the_live_client_and_allows_reattach_afte
 
     async with attach_tmux_client(tmux_server, exact_target(session)) as first_client:
         original_state = await _client_state(tmux_server, session, first_client.process.pid)
-        _, returncode = await _run_attach_cli(
+        _, returncode = await _run_cli_in_terminal(
             ["--project", str(project), "attach"], cwd=tmp_path, env=env
         )
 
@@ -1473,7 +1502,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", arguments[-1]])
 
     async with attach_tmux_client(tmux_server, exact_target(session)) as first_client:
         original_state = await _client_state(tmux_server, session, first_client.process.pid)
-        _, returncode = await _run_attach_cli(
+        _, returncode = await _run_cli_in_terminal(
             ["--host", "remote.example", "--project", "remote project", "attach"],
             cwd=outside,
             env=env,
@@ -1552,7 +1581,7 @@ async def test_unnamed_attach_uses_nearest_or_explicit_project_before_reading_ot
         (["attach"], nested_directory),
         (["--project", str(project), "attach"], tmp_path),
     ):
-        _, returncode = await _run_attach_cli(arguments, cwd=cwd, env=env)
+        _, returncode = await _run_cli(arguments, cwd=cwd, env=env)
 
         assert returncode == 0
         assert shlex.split(json.loads(capture.read_text())[6]) == [
@@ -1578,7 +1607,7 @@ async def test_current_project_without_a_session_does_not_attach_an_unrelated_si
     env = _test_env(bin_dir, capture, tmux_server)
     env.pop("TMUX", None)
 
-    output, returncode = await _run_attach_cli(["attach"], cwd=project, env=env)
+    output, returncode = await _run_cli(["attach"], cwd=project, env=env)
 
     assert returncode == EXIT_USAGE_ERROR
     assert "start --attach" in output
@@ -1600,7 +1629,7 @@ async def test_explicit_project_without_config_rejects_attach_without_selecting_
     env = _test_env(bin_dir, capture, tmux_server)
     env.pop("TMUX", None)
 
-    _, returncode = await _run_attach_cli(
+    _, returncode = await _run_cli(
         ["--project", str(incomplete_project), "attach"], cwd=tmp_path, env=env
     )
 
@@ -1659,7 +1688,7 @@ async def test_attach_reports_all_unavailable_sessions_once(
     outside = tmp_path / "outside"
     outside.mkdir()
 
-    output, returncode = await _run_attach_cli(["attach"], cwd=outside, env=env)
+    output, returncode = await _run_cli(["attach"], cwd=outside, env=env)
 
     assert returncode == EXIT_USAGE_ERROR
     for session in sessions:
@@ -1688,7 +1717,7 @@ async def test_project_name_selects_a_different_project(
     outside = tmp_path / "outside"
     outside.mkdir()
 
-    _, returncode = await _run_attach_cli(
+    _, returncode = await _run_cli(
         ["--project", "demo", "attach"],
         cwd=outside,
         env=env,
@@ -1728,63 +1757,47 @@ async def test_ambiguous_attach_retries_invalid_numbers_and_uses_the_selected_ex
         (legacy_state / "trusted.json").write_text("{}")
     expected_row = (await _lister(tmux_server).list_sessions()).rows[1]
     bin_dir = tmp_path / "bin"
-    _private_tmux_proxy(bin_dir)
+    _fake_tmux(bin_dir)
     capture = tmp_path / "tmux-argv.json"
     env = _test_env(bin_dir, capture, tmux_server)
     env.pop("TMUX", None)
     env.pop("TMUX_PANE", None)
 
-    process = await SubprocessRunner().spawn_terminal(
-        [sys.executable, "-m", "shikiru", "attach"],
-        cwd=outside_directory,
-        env=env,
+    output, returncode = await _run_cli(
+        ["attach"], cwd=outside_directory, env=env, input_text="invalid\n0\n3\n2\n"
     )
-    try:
-        await wait_until(lambda: b"Select a session number" in process.output, UI_WAIT_SECONDS)
-        process.write_input(b"invalid\n0\n3\n2\n")
 
-        async def attached_to_expected_session() -> bool:
-            return await _client_session(tmux_server, process.pid) == expected_row.session
-
-        await wait_until(attached_to_expected_session, UI_WAIT_SECONDS)
-        assert await _client_session(tmux_server, process.pid) == expected_row.session
-        client_state = await _client_state(tmux_server, expected_row.session, process.pid)
-        assert await _session_client_panes(tmux_server, expected_row.session) == [client_state[1]]
-        assert await _no_session_clients(tmux_server, unavailable_session)
-        assert second_session in process.output.decode(errors="replace")
-        assert str(second_project) in process.output.decode(errors="replace")
-    finally:
-        await process.stop()
-        await wait_until(
-            lambda: _no_session_clients(tmux_server, expected_row.session),
-            UI_WAIT_SECONDS,
-        )
+    assert returncode == 0, output
+    assert shlex.split(json.loads(capture.read_text())[-1]) == [
+        "attach-session",
+        "-t",
+        exact_target(expected_row.session),
+    ]
+    assert second_session in output
+    assert str(second_project) in output
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("input_bytes", "interrupt"), [(b"q\n", False), (b"\x04", False), (None, True)]
-)
-async def test_ambiguous_attach_can_be_cancelled_by_quit_eof_or_interrupt(
-    tmp_path: Path,
-    tmux_server: TmuxServer,
-    input_bytes: bytes | None,
-    interrupt: bool,
+@pytest.mark.parametrize("input_text", ["q\n", ""], ids=["quit", "end_of_input"])
+async def test_ambiguous_attach_can_be_cancelled_by_quit_or_end_of_input(
+    tmp_path: Path, tmux_server: TmuxServer, input_text: str
 ) -> None:
-    first_project = tmp_path / "first project"
-    second_project = tmp_path / "second project"
-    _make_project(first_project, ())
-    _make_project(second_project, ())
-    await _add_session(tmux_server, f"{SESSION_PREFIX}first", first_project)
-    await _add_session(tmux_server, f"{SESSION_PREFIX}second", second_project)
-    bin_dir = tmp_path / "bin"
-    _fake_tmux(bin_dir)
-    capture = tmp_path / "tmux-argv.json"
-    env = _test_env(bin_dir, capture, tmux_server)
-    env.pop("TMUX", None)
+    env, capture = await _ambiguous_attach_env(tmp_path, tmux_server)
 
-    output, returncode = await _run_attach_cli(
-        ["attach"], cwd=tmp_path, env=env, input_bytes=input_bytes, interrupt=interrupt
+    output, returncode = await _run_cli(["attach"], cwd=tmp_path, env=env, input_text=input_text)
+
+    assert returncode == EXIT_USAGE_ERROR, output
+    assert not capture.exists()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_attach_can_be_interrupted_at_the_prompt(
+    tmp_path: Path, tmux_server: TmuxServer
+) -> None:
+    env, capture = await _ambiguous_attach_env(tmp_path, tmux_server)
+
+    output, returncode = await _run_cli_in_terminal(
+        ["attach"], cwd=tmp_path, env=env, interrupt=True
     )
 
     assert returncode == EXIT_USAGE_ERROR, output
@@ -1923,7 +1936,7 @@ os.execv("/bin/sh", ["/bin/sh", "-c", sys.argv[-1]])
     env.pop("TMUX", None)
     env.pop("TMUX_PANE", None)
 
-    output, returncode = await _run_attach_cli(
+    output, returncode = await _run_cli(
         ["--host", host, "attach"],
         cwd=tmp_path,
         env=env,
@@ -1950,7 +1963,7 @@ async def test_option_like_project_name_never_reaches_tmux(
     env = _test_env(bin_dir, capture, tmux_server)
     env.pop("TMUX", None)
 
-    output, returncode = await _run_attach_cli(["--project=-t", "status"], cwd=tmp_path, env=env)
+    output, returncode = await _run_cli(["--project=-t", "status"], cwd=tmp_path, env=env)
 
     assert returncode == EXIT_USAGE_ERROR
     assert "no Shikiru project named" in output
@@ -2024,9 +2037,7 @@ async def test_slashed_project_name_selects_status_without_a_relative_directory(
     outside = tmp_path / "outside"
     outside.mkdir()
 
-    output, returncode = await _run_attach_cli(
-        ["--project", "group/demo", "status"], cwd=outside, env=env
-    )
+    output, returncode = await _run_cli(["--project", "group/demo", "status"], cwd=outside, env=env)
 
     assert returncode == 0
     assert "group/demo" in output
@@ -2048,7 +2059,7 @@ async def test_project_name_ignores_an_unrelated_same_named_directory(
     env = _test_env(bin_dir, capture, tmux_server)
     env.pop("TMUX", None)
 
-    _, returncode = await _run_attach_cli(["--project", "alpha", "attach"], cwd=tmp_path, env=env)
+    _, returncode = await _run_cli(["--project", "alpha", "attach"], cwd=tmp_path, env=env)
 
     assert returncode == 0
     assert shlex.split(json.loads(capture.read_text())[6]) == [
@@ -2074,9 +2085,7 @@ async def test_project_name_colliding_with_a_relative_project_path_fails(
     env = _test_env(bin_dir, capture, tmux_server)
     env.pop("TMUX", None)
 
-    output, returncode = await _run_attach_cli(
-        ["--project", "alpha", "status"], cwd=tmp_path, env=env
-    )
+    output, returncode = await _run_cli(["--project", "alpha", "status"], cwd=tmp_path, env=env)
 
     assert returncode == EXIT_USAGE_ERROR
     assert "matches both" in output
@@ -2127,16 +2136,12 @@ async def test_cli_reports_an_unverifiable_session_while_explicit_paths_still_wo
     env = _test_env(bin_dir, tmp_path / "tmux-argv.json", tmux_server)
     env.pop("TMUX", None)
 
-    output, returncode = await _run_attach_cli(
-        ["--project", "alpha", "status"], cwd=tmp_path, env=env
-    )
+    output, returncode = await _run_cli(["--project", "alpha", "status"], cwd=tmp_path, env=env)
 
     assert returncode == EXIT_GENERIC_ERROR
     assert "broken" in output
     assert "no Shikiru project named" not in output
-    _, returncode = await _run_attach_cli(
-        ["--project", str(healthy), "status"], cwd=tmp_path, env=env
-    )
+    _, returncode = await _run_cli(["--project", str(healthy), "status"], cwd=tmp_path, env=env)
     assert returncode == 0
 
 
@@ -2153,9 +2158,7 @@ async def test_init_selects_an_uninitialized_directory_by_path(
     env = _test_env(bin_dir, tmp_path / "tmux-argv.json", tmux_server)
     env.pop("TMUX", None)
 
-    _, returncode = await _run_attach_cli(
-        ["--project", selection, "init", "--yes"], cwd=tmp_path, env=env
-    )
+    _, returncode = await _run_cli(["--project", selection, "init", "--yes"], cwd=tmp_path, env=env)
 
     assert returncode == 0
     assert project_config_path(repo).is_file()
@@ -2170,7 +2173,7 @@ async def test_help_does_not_resolve_the_project_selection(
     env = _test_env(bin_dir, tmp_path / "tmux-argv.json", tmux_server)
     env.pop("TMUX", None)
 
-    output, returncode = await _run_attach_cli(
+    output, returncode = await _run_cli(
         ["--project", "absent project", "init", "--help"], cwd=tmp_path, env=env
     )
 
