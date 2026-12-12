@@ -196,8 +196,7 @@ async def test_palette_context_targets_message_and_rung_without_id_entry(
         initial_context=replace(context, action="rung"),
     )
     async with rung_app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(rung_app)
+        screen = await _mounted_palette(rung_app)
         rung = screen.query_one("#rung", Input)
         await wait_until(lambda: rung_app.focused is rung, timeout=UI_WAIT_SECONDS)
         rung.value = "codex:sol:high"
@@ -358,8 +357,7 @@ async def test_task_detail_pause_and_cancel_are_confirmed_with_enter(
 
     app = open_action("cancel")
     async with app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(app)
+        screen = await _mounted_palette(app)
         submit = screen.query_one("#palette-submit", Button)
         assert _no_static_scrollbar(screen)
         await pilot.press("enter")
@@ -376,7 +374,7 @@ async def test_task_detail_pause_and_cancel_are_confirmed_with_enter(
 
     app = open_action("pause")
     async with app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
+        await _mounted_palette(app)
         await pilot.press("enter", "enter", "enter")
         await wait_until(lambda: not app.is_running, timeout=UI_WAIT_SECONDS)
         assert len(queue.pending()) == 2
@@ -470,8 +468,7 @@ async def test_palette_shutdown_keeps_a_pending_command_without_stale_ui_refresh
     )
 
     async with app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(app)
+        screen = await _mounted_palette(app)
         screen.query_one("#message", TextArea).text = "Keep the durable command on shutdown."
         await pilot.click("#palette-submit")
         await wait_until(clock.has_pending_sleep, timeout=UI_WAIT_SECONDS)
@@ -507,8 +504,7 @@ async def test_palette_keeps_acknowledgement_timeout_pending_with_current_engine
     )
 
     async with app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(app)
+        screen = await _mounted_palette(app)
         screen.query_one("#message", TextArea).text = "Keep waiting for the engine."
         await pilot.click("#palette-submit")
         await wait_until(clock.has_pending_sleep, timeout=UI_WAIT_SECONDS)
@@ -560,8 +556,7 @@ async def test_palette_observes_outcome_after_ack_wait_without_form_edits(
     )
 
     async with app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(app)
+        screen = await _mounted_palette(app)
         screen.query_one("#message", TextArea).text = "Keep this exact pending form."
         await pilot.click("#palette-submit")
         await wait_until(clock.has_pending_sleep, timeout=UI_WAIT_SECONDS)
@@ -612,8 +607,7 @@ async def test_pending_form_guards_survive_palette_reopen(
     )
 
     async with first_app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(first_app)
+        screen = await _mounted_palette(first_app)
         screen.query_one("#message", TextArea).text = "Do not send twice."
         await pilot.click("#palette-submit")
         await wait_until(lambda: len(queue.pending()) == 1, timeout=UI_WAIT_SECONDS)
@@ -629,7 +623,7 @@ async def test_pending_form_guards_survive_palette_reopen(
         initial_context=replace(context, action="pause"),
     )
     async with pause_app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
+        await _mounted_palette(pause_app)
         await pilot.press("enter", "enter")
         await wait_until(lambda: len(queue.pending()) == 2, timeout=UI_WAIT_SECONDS)
         pause_id = queue.pending()[1].id
@@ -638,10 +632,15 @@ async def test_pending_form_guards_survive_palette_reopen(
         reader, commands, queries, _selection_must_not_run, initial_context=context
     )
     async with reopened.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(reopened)
+        screen = await _mounted_palette(reopened)
         screen.query_one("#message", TextArea).text = "Do not send twice."
-        await pilot.pause()
+        await wait_until(
+            lambda: (
+                screen.query_one("#palette-submit", Button).disabled
+                and f"command {say_id}" in _static_text(screen, "#palette-result")
+            ),
+            timeout=UI_WAIT_SECONDS,
+        )
         assert screen.query_one("#palette-submit", Button).disabled
         assert f"command {say_id}" in _static_text(screen, "#palette-result")
         assert [item.id for item in queue.pending()] == [say_id, pause_id]
@@ -661,8 +660,7 @@ async def test_pending_submit_recovers_after_store_allocates_its_task_id(
     )
 
     async with first_app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(first_app)
+        screen = await _mounted_palette(first_app)
         screen.query_one("#request", TextArea).text = request
         await pilot.click("#palette-submit")
         await wait_until(lambda: len(queue.pending()) == 1, timeout=UI_WAIT_SECONDS)
@@ -676,10 +674,15 @@ async def test_pending_submit_recovers_after_store_allocates_its_task_id(
         reader, commands, queries, _selection_must_not_run, initial_context=submit
     )
     async with reopened.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(reopened)
+        screen = await _mounted_palette(reopened)
         screen.query_one("#request", TextArea).text = request
-        await pilot.pause()
+        await wait_until(
+            lambda: (
+                screen.query_one("#palette-submit", Button).disabled
+                and f"command {queued.id}" in _static_text(screen, "#palette-result")
+            ),
+            timeout=UI_WAIT_SECONDS,
+        )
         assert screen.query_one("#palette-submit", Button).disabled
         assert f"command {queued.id}" in _static_text(screen, "#palette-result")
         await pilot.click("#palette-submit")
@@ -703,8 +706,7 @@ async def test_palette_revalidates_task_state_before_queueing(
     )
 
     async with app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(app)
+        screen = await _mounted_palette(app)
         assert not screen.query_one("#palette-submit", Button).disabled
         TaskStore(connection, clock).apply_transition(
             task.id,
@@ -1053,8 +1055,7 @@ async def test_popup_pane_context_selects_its_recorded_task_and_role(
     )
 
     async with app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
-        screen = _screen(app)
+        screen = await _mounted_palette(app)
         assert cast("Select[str]", screen.query_one("#role", Select)).value == (
             Role.IMPLEMENTER.value
         )

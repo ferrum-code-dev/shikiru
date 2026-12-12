@@ -1156,8 +1156,9 @@ async def _append_and_wake(case: _TimelineUITest, message: str, turn: str) -> No
 
 
 async def _focus_list(case: _TimelineUITest) -> None:
-    case.panel.query_one(f"#{TASK_DETAIL_TIMELINE_LIST}").focus()
-    await case.pilot.pause()
+    timeline = case.panel.query_one(f"#{TASK_DETAIL_TIMELINE_LIST}")
+    timeline.focus()
+    await wait_until(lambda: case.pilot.app.focused is timeline, timeout=UI_WAIT_SECONDS)
 
 
 async def _assert_paused_then_end_follows(case: _TimelineUITest, message: str, turn: str) -> None:

@@ -150,10 +150,9 @@ def recent_home(connection: Connection, reader: StateReader, tmp_path: Path) -> 
     )
 
 
-async def _settled(app: DashboardApp, pilot: Pilot[None], *, decision: bool) -> EscalationsPanel:
+async def _settled(app: DashboardApp, *, decision: bool) -> EscalationsPanel:
     bar = app.query_one("#escalations", EscalationsPanel)
     await wait_until(lambda: bar.allow_focus() is decision, timeout=UI_WAIT_SECONDS)
-    await pilot.pause()
     return bar
 
 
@@ -190,7 +189,7 @@ async def test_tab_visits_only_visible_stops_and_highlights_the_readouts(
     size: tuple[int, int],
 ) -> None:
     async with decision_home.run_test(size=size) as pilot:
-        await _settled(decision_home, pilot, decision=True)
+        await _settled(decision_home, decision=True)
         task_list = decision_home.query_one("#task-browser-list", ListView)
         assert decision_home.focused is task_list
         bar = decision_home.query_one("#escalations", EscalationsPanel)
@@ -227,7 +226,7 @@ async def test_focused_readout_scrolls_with_page_keys_and_keeps_the_task_selecti
     size: tuple[int, int],
 ) -> None:
     async with decision_home.run_test(size=size) as pilot:
-        await _settled(decision_home, pilot, decision=True)
+        await _settled(decision_home, decision=True)
         scrollers = (
             decision_home.query_one("#focus-readouts"),
             decision_home.query_one("#focus-root"),
@@ -235,7 +234,6 @@ async def test_focused_readout_scrolls_with_page_keys_and_keeps_the_task_selecti
         task_list = decision_home.query_one("#task-browser-list", ListView)
         selected = task_list.index
         decision_home.query_one("#usage", UsagePanel).focus()
-        await pilot.pause()
         await wait_until(
             lambda: not any(scroller.is_scrolling for scroller in scrollers),
             timeout=UI_WAIT_SECONDS,
@@ -255,19 +253,18 @@ async def test_quiet_bar_is_not_a_tab_stop(
     size: tuple[int, int],
 ) -> None:
     async with quiet_home.run_test(size=size) as pilot:
-        bar = await _settled(quiet_home, pilot, decision=False)
+        bar = await _settled(quiet_home, decision=False)
         assert not bar.has_class("armed")
         assert bar not in await _tab_cycle(quiet_home, pilot)
 
 
-async def _settled_lists(app: DashboardApp, pilot: Pilot[None]) -> tuple[ListView, ListView]:
+async def _settled_lists(app: DashboardApp) -> tuple[ListView, ListView]:
     active = app.query_one("#task-browser-list", ListView)
     recent = app.query_one("#task-browser-recent-list", ListView)
     await wait_until(
         lambda: app.focused is active and bool(recent.children),
         timeout=UI_WAIT_SECONDS,
     )
-    await pilot.pause()
     return active, recent
 
 
@@ -283,7 +280,7 @@ async def test_tab_sweeps_skip_recent_until_down_hands_the_stop_over(
     recent_home: DashboardApp,
 ) -> None:
     async with recent_home.run_test(size=_WIDE) as pilot:
-        active, recent = await _settled_lists(recent_home, pilot)
+        active, recent = await _settled_lists(recent_home)
         for key in ("tab", "shift+tab"):
             stops = await _tab_cycle(recent_home, pilot, key)
             assert recent not in stops
@@ -302,7 +299,7 @@ async def test_clicking_a_recent_row_from_an_active_selection_focuses_and_highli
     recent_home: DashboardApp,
 ) -> None:
     async with recent_home.run_test(size=_WIDE) as pilot:
-        active, recent = await _settled_lists(recent_home, pilot)
+        active, recent = await _settled_lists(recent_home)
         row = recent.children[0]
         await pilot.click(f"#{row.id}")
         await wait_until(lambda: recent.highlighted_child is row, timeout=UI_WAIT_SECONDS)
@@ -316,7 +313,7 @@ async def test_escape_clears_the_selection_and_the_list_that_held_focus_leaves_n
     recent_home: DashboardApp,
 ) -> None:
     async with recent_home.run_test(size=_WIDE) as pilot:
-        active, recent = await _settled_lists(recent_home, pilot)
+        active, recent = await _settled_lists(recent_home)
         await pilot.press("escape")
         await wait_until(lambda: active.highlighted_child is None, timeout=UI_WAIT_SECONDS)
         assert recent_home.focused is active
@@ -332,7 +329,7 @@ async def test_tab_lands_on_the_first_verb_and_arrows_on_a_verb_or_filter_bar_ke
     async with recent_home.run_test(size=_SCROLLING_DETAIL) as pilot:
         body = recent_home.query_one(f"#{TASK_DETAIL_BODY}", TaskDetailBody)
         await wait_until(lambda: body.max_scroll_y > 0, timeout=UI_WAIT_SECONDS)
-        active, recent = await _settled_lists(recent_home, pilot)
+        active, recent = await _settled_lists(recent_home)
         await pilot.press("tab")
         await wait_until(
             lambda: isinstance(recent_home.focused, TaskDetailVerb), timeout=UI_WAIT_SECONDS

@@ -70,8 +70,8 @@ async def test_header_motion_tick_with_unchanged_state_keeps_the_rendered_conten
     ticks = MotionTicks()
     context = _context(reader, write_minimal_project(tmp_path), FakeClock(START), ticks)
     header = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(header).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(header).run_test():
+        await wait_until(lambda: bool(plain_text(header.content)), timeout=WAIT_SECONDS)
         rendered = header.content
 
         await ticks.tick()
@@ -88,8 +88,8 @@ async def test_header_motion_tick_shows_a_data_change(
         _context(reader, write_minimal_project(tmp_path), clock, ticks), on_change=_ignore_changes
     )
     header = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(header).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(header).run_test():
+        await wait_until(lambda: bool(plain_text(header.content)), timeout=WAIT_SECONDS)
         assert "Waiting 1" not in plain_text(header.content)
         seed_task(connection, clock, title="Add retry")
         assert "Waiting 1" not in plain_text(header.content)
@@ -133,8 +133,8 @@ async def test_header_resize_renders_even_when_the_view_is_unchanged(
     ticks = MotionTicks()
     context = _context(reader, write_minimal_project(tmp_path), FakeClock(START), ticks)
     header = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(header).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(header).run_test():
+        await wait_until(lambda: bool(plain_text(header.content)), timeout=WAIT_SECONDS)
         rendered = header.content
 
         header.styles.width = NARROW_WIDTH
@@ -149,8 +149,8 @@ async def test_queue_motion_tick_with_unchanged_state_keeps_the_rendered_widgets
     seed_task(connection, clock, title="Add retry")
     context = _context(reader, write_minimal_project(tmp_path), clock, ticks)
     queue = cast("QueuePanel", QueueWidget().create(context))
-    async with WidgetHostApp(queue).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(queue).run_test():
+        await wait_until(lambda: bool(plain_text(_count_content(queue))), timeout=WAIT_SECONDS)
         rendered = _count_content(queue)
 
         await ticks.tick()
@@ -168,8 +168,8 @@ async def test_queue_motion_tick_shows_a_data_change(
         _context(reader, write_minimal_project(tmp_path), clock, ticks), on_change=_ignore_changes
     )
     queue = cast("QueuePanel", QueueWidget().create(context))
-    async with WidgetHostApp(queue).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(queue).run_test():
+        await wait_until(lambda: bool(plain_text(_count_content(queue))), timeout=WAIT_SECONDS)
         seed_task(connection, clock, title="Fix parser")
 
         assert all(
@@ -197,8 +197,8 @@ async def test_queue_filter_change_renders_after_skipped_ticks(
     seed_task(connection, clock, title="Add retry")
     context = _context(reader, write_minimal_project(tmp_path), clock, ticks)
     queue = cast("QueuePanel", QueueWidget().create(context))
-    async with WidgetHostApp(queue).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(queue).run_test():
+        await wait_until(lambda: bool(plain_text(_count_content(queue))), timeout=WAIT_SECONDS)
         await ticks.tick()
         assert "history" not in plain_text(_count_content(queue))
 
@@ -215,8 +215,8 @@ async def test_strips_motion_tick_with_unchanged_state_keeps_the_rendered_conten
     seed_task(connection, clock, title="Add retry")
     context = _context(reader, write_minimal_project(tmp_path), clock, ticks)
     strips = cast("StripsPanel", StripsWidget().create(context))
-    async with WidgetHostApp(strips).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(strips).run_test():
+        await wait_until(lambda: bool(plain_text(strips.content)), timeout=WAIT_SECONDS)
         rendered = strips.content
 
         await ticks.tick()
@@ -231,8 +231,8 @@ async def test_usage_motion_tick_with_unchanged_state_keeps_the_rendered_content
     ticks = MotionTicks()
     context = _context(reader, write_minimal_project(tmp_path), FakeClock(START), ticks)
     usage = cast("UsagePanel", UsageWidget().create(context))
-    async with WidgetHostApp(usage).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(usage).run_test():
+        await wait_until(lambda: bool(plain_text(usage.content)), timeout=WAIT_SECONDS)
         rendered = usage.content
 
         await ticks.tick()

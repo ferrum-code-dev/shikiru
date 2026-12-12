@@ -165,18 +165,24 @@ def home(connection: Connection, reader: StateReader, tmp_path: Path) -> _Home:
     return _Home(app, plain, first, second, decisions)
 
 
-async def _settled(home: _Home, pilot: Pilot[None]) -> None:
+async def _settled(home: _Home) -> None:
     await wait_until(home.bar.allow_focus, timeout=UI_WAIT_SECONDS)
-    await pilot.pause()
+    await wait_until(lambda: bool(_task_rows(home)), timeout=UI_WAIT_SECONDS)
+
+
+def _highlighted_row_id(home: _Home) -> str | None:
+    highlighted = home.app.query_one(_TASK_LIST, ListView).highlighted_child
+    return None if highlighted is None else highlighted.id
 
 
 async def _select(home: _Home, pilot: Pilot[None], task: Task) -> None:
     for _ in range(_MAX_ROWS):
-        highlighted = home.app.query_one(_TASK_LIST, ListView).highlighted_child
-        if highlighted is not None and highlighted.id == f"task-row-{task.id}":
+        if _highlighted_row_id(home) == f"task-row-{task.id}":
             break
         await pilot.press("down")
-    await pilot.pause()
+    await wait_until(
+        lambda: _highlighted_row_id(home) == f"task-row-{task.id}", timeout=UI_WAIT_SECONDS
+    )
 
 
 @pytest.mark.parametrize("size", [_WIDE, _COMPACT])
@@ -188,7 +194,7 @@ async def test_bar_follows_the_selected_task_without_moving_focus_or_writing_com
     queue = CommandQueue(connection, FakeClock(_START))
     pending = len(queue.pending())
     async with home.app.run_test(size=size) as pilot:
-        await _settled(home, pilot)
+        await _settled(home)
         task_list = home.app.query_one(_TASK_LIST)
         await _select(home, pilot, home.second)
         await wait_until(
@@ -229,7 +235,7 @@ async def test_other_decisions_are_counted_only_while_any_remain(
     for escalation_id in list(home.decisions.values())[:resolved]:
         escalations.resolve(escalation_id, "closed before the bar is shown")
     async with home.app.run_test(size=_WIDE) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: bool(_task_rows(home)), timeout=UI_WAIT_SECONDS)
         await _select(home, pilot, home.plain)
         await wait_until(lambda: "No decision needed" in home.text(), timeout=UI_WAIT_SECONDS)
         assert home.other_decisions() == shown
@@ -239,7 +245,7 @@ async def test_enter_on_the_list_opens_the_resolution_of_the_followed_escalation
     home: _Home,
 ) -> None:
     async with home.app.run_test(size=_WIDE) as pilot:
-        await _settled(home, pilot)
+        await _settled(home)
         await _select(home, pilot, home.second)
         await wait_until(
             lambda: home.decisions[home.second.id] in home.text(), timeout=UI_WAIT_SECONDS
@@ -261,7 +267,7 @@ async def test_clicking_a_task_row_and_clearing_the_selection_move_the_bar(
     home: _Home,
 ) -> None:
     async with home.app.run_test(size=_WIDE) as pilot:
-        await _settled(home, pilot)
+        await _settled(home)
         await pilot.click(f"#task-row-{home.plain.id}")
         await wait_until(lambda: "No decision needed" in home.text(), timeout=UI_WAIT_SECONDS)
         await pilot.press("escape")
@@ -299,7 +305,7 @@ async def test_up_and_down_move_the_task_selection_one_step_from_every_home_stop
     stop: str,
 ) -> None:
     async with home.app.run_test(size=_COMPACT) as pilot:
-        await _settled(home, pilot)
+        await _settled(home)
         await _select(home, pilot, home.first)
         await _tab_to(home, pilot, stop)
         count = len(_task_rows(home))
@@ -314,7 +320,7 @@ async def test_up_and_down_move_the_task_selection_one_step_from_every_home_stop
 
 async def test_up_and_down_leave_the_task_selection_alone_in_the_search_input(home: _Home) -> None:
     async with home.app.run_test(size=_COMPACT) as pilot:
-        await _settled(home, pilot)
+        await _settled(home)
         await _select(home, pilot, home.first)
         selected = _selected_index(home)
         task_list = home.app.query_one(_TASK_LIST, ListView)
@@ -333,7 +339,7 @@ async def test_the_bar_ignores_keys_that_once_switched_or_opened_decisions(
     clock = FakeClock(_START)
     extra = _escalate(connection, clock, home.second, EscalationReason.AGENT_ERROR)
     async with home.app.run_test(size=_WIDE) as pilot:
-        await _settled(home, pilot)
+        await _settled(home)
         await _select(home, pilot, home.second)
         await wait_until(
             lambda: home.decisions[home.second.id] in home.text(), timeout=UI_WAIT_SECONDS

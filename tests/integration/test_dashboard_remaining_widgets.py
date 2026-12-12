@@ -90,7 +90,7 @@ from tests.support.dashboard import (
 from tests.support.git_repo import GIT_COMMAND_TIMEOUT
 from tests.support.render import plain_text
 from tests.support.store import seed_task
-from tests.support.waiting import PROCESS_WAIT_SECONDS, UI_WAIT_SECONDS, wait_until
+from tests.support.waiting import PROCESS_WAIT_SECONDS, UI_WAIT_SECONDS, wait_for, wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -493,9 +493,14 @@ async def test_escalations_list_every_open_decision_of_a_task_and_flag_unreadabl
     assert views[1].question == ""
 
     widget = cast("EscalationsPanel", EscalationsWidget().create(context))
-    async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
-        group_text = plain_text(widget.query_one("#escalation-panels").query(Static)[0].content)
+    async with WidgetHostApp(widget).run_test():
+        group_text = await wait_for(
+            lambda: plain_text(
+                widget.query_one("#escalation-panels").query(Static).first().content
+            ),
+            lambda value: "E-2" in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         assert group_text.count(task.id) == 1
         assert related.id in group_text
         assert "E-1 · Reuse the parser from" in group_text
@@ -702,9 +707,12 @@ async def test_dialogue_filters_noise_and_enter_shows_the_full_implementer_text(
 
     widget = cast("DialoguePanel", DialogueWidget().create(context))
     async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
+        table = await wait_for(
+            lambda: cast("DataTable[object]", widget.query_one("#dialogue-table", DataTable)),
+            lambda found: found.row_count > 1,
+            timeout=UI_WAIT_SECONDS,
+        )
         home = pilot.app.screen
-        table = cast("DataTable[object]", widget.query_one("#dialogue-table", DataTable))
         table.move_cursor(row=table.row_count - 2)
         await focus(pilot, table)
         await pilot.press("enter")
@@ -772,11 +780,12 @@ async def test_project_usage_widget_keeps_detailed_monetary_and_token_evidence(
     project_dir, clock, _ = populated_usage_environment
     context = widget_context(reader, project_dir, clock)
     widget = cast("UsagePanel", UsageWidget().create(context))
-    async with WidgetHostApp(widget).run_test(
-        size=(COMPACT_READOUT_WIDTH, USAGE_DETAIL_HEIGHT)
-    ) as pilot:
-        await pilot.pause()
-        text = "\n".join(_rendered_widget_lines(widget))
+    async with WidgetHostApp(widget).run_test(size=(COMPACT_READOUT_WIDTH, USAGE_DETAIL_HEIGHT)):
+        text = await wait_for(
+            lambda: "\n".join(_rendered_widget_lines(widget)),
+            lambda value: "est. $0.42" in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         by_agent, limits = text.split(USAGE_BY_AGENT_LABEL)[1].split(USAGE_LIMITS_LABEL)
         assert "est. $0.42" in text
         assert "$0.00 billed" in text
@@ -1032,9 +1041,12 @@ async def test_resource_sampling_failure_is_stale_and_task_navigation_still_work
         await wait_until(
             lambda: "Stale" in plain_text(resource_panel.content), timeout=UI_WAIT_SECONDS
         )
-        await pilot.pause()
+        resource_text = await wait_for(
+            lambda: "\n".join(_rendered_widget_lines(resource_panel)),
+            lambda value: "Shikiru CPU" in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         resource_lines = _rendered_widget_lines(resource_panel)
-        resource_text = "\n".join(resource_lines)
         assert "Stale" in resource_text
         assert "Host" in resource_text
         assert "Shikiru CPU" in resource_text

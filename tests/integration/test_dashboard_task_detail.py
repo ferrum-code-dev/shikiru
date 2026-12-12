@@ -837,7 +837,10 @@ async def test_legacy_usage_keeps_known_values_and_marks_default_zeros_unknown(
             clock=clock,
         )
         async with app.run_test(size=(90, 42)) as pilot:
-            await pilot.pause()
+            await wait_until(
+                lambda: task.id in _text(app.query_one(f"#{TASK_DETAIL_IDENTITY}", Static)),
+                timeout=UI_WAIT_SECONDS,
+            )
             await _open_task_view(app, pilot, TASK_VIEW_USAGE)
             sessions = app.screen.query_one("#task-detail-sessions", Static)
             await wait_until(
@@ -966,7 +969,6 @@ async def test_token_pair_keeps_reported_input_and_output_apart_at_wide_and_narr
                 lambda: "Helper" in plain_text(sessions.content),
                 timeout=UI_WAIT_SECONDS,
             )
-            await pilot.pause()
             wide = _painted_lines(sessions)
             assert any("Tokens i/o" in line and "Cache r/w" in line for line in wide)
             leader = _line_with(wide, "Leader")
@@ -2294,7 +2296,7 @@ async def test_compact_palette_form_keeps_visible_text_cursor_and_run_after_resi
             assert submit.region.y >= 0
             assert submit.region.bottom <= app.size.height
             await pilot.resize_terminal(48, 14)
-            await pilot.pause()
+            await wait_until(lambda: app.size == (48, 14), timeout=UI_WAIT_SECONDS)
             assert request.text == "visible request text\nsecond line"
             _assert_text_area_cursor_is_visible(request)
             assert "second line" in _visible_text_area_text(request)
@@ -2723,7 +2725,6 @@ async def test_each_fold_opens_by_key_or_click_without_creating_commands(
                 timeout=UI_WAIT_SECONDS,
             )
             await focus_inspector_details(pilot)
-            await pilot.pause()
             base = app.screen
             panel = app.query_one("#task-detail-panel", TaskDetailPanel)
             for case in (
@@ -2750,7 +2751,6 @@ async def _open_fold(
     if case.by_click:
         header = fold.header
         header.scroll_visible(animate=False, immediate=True)
-        await pilot.pause()
 
         def header_center_is_clickable() -> bool:
             click_x = header.region.x + header.size.width // 2

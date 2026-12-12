@@ -744,9 +744,7 @@ async def test_history_load_more_reconciles_a_new_task_before_watch_poll(
                 lambda: len(list_view.children) == PAGE_SIZE, timeout=SHORT_WAIT_SECONDS
             )
             await focus(pilot, list_view)
-            await pilot.pause()
             list_view.index = READING_INDEX
-            await pilot.pause()
             await wait_until(
                 lambda: selected.id in _visible_task_ids(list_view), timeout=SHORT_WAIT_SECONDS
             )

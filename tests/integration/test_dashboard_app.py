@@ -654,8 +654,8 @@ async def test_dashboard_mounts_the_default_widgets_and_fits_the_pane(
     try:
         app = _app(reader, project_dir, widget_names=settings.dashboard.widgets, clock=clock)
         async with app.run_test(size=size) as pilot:
-            await pilot.pause()
             queue_panel = app.query_one("#queue")
+            await wait_until(lambda: queue_panel.region.height > 0, timeout=UI_WAIT_SECONDS)
             assert queue_panel.region.y >= app.query_one("#focus-main").region.y
             if size == _WIDE_HOME_SIZE:
                 assert queue_panel.region.right <= app.query_one("#task-detail-panel").region.x
@@ -1467,7 +1467,6 @@ async def _assert_cached_resource_views(
         ),
         timeout=UI_WAIT_SECONDS,
     )
-    await pilot.pause()
     if size == _COMPACT_HOME_SIZE:
         readouts = app.query_one("#focus-readouts", VerticalScroll)
         assert not readouts.allow_focus()
@@ -1522,9 +1521,7 @@ async def _assert_cached_resource_views(
             timeout=UI_WAIT_SECONDS,
         )
         await pilot.press("enter")
-        await _assert_project_diagnostics_view(
-            app, pilot, expected_groups=expected_groups, size=size
-        )
+        await _assert_project_diagnostics_view(app, expected_groups=expected_groups, size=size)
         await pilot.press("escape")
         await wait_until(lambda: app.screen is home_screen, timeout=UI_WAIT_SECONDS)
         assert pilot.app.focused is home_resources
@@ -1534,9 +1531,7 @@ async def _assert_cached_resource_views(
         )
     else:
         assert await pilot.click("#resources")
-        await _assert_project_diagnostics_view(
-            app, pilot, expected_groups=expected_groups, size=size
-        )
+        await _assert_project_diagnostics_view(app, expected_groups=expected_groups, size=size)
     assert sampler.latest().sampled_at == sample.sampled_at
     cached = services.resource_sample()
     assert cached is not None
@@ -1547,7 +1542,6 @@ async def _assert_cached_resource_views(
 
 async def _assert_project_diagnostics_view(
     app: DashboardApp,
-    pilot: Pilot[None],
     *,
     expected_groups: tuple[str, ...],
     size: tuple[int, int],
@@ -1574,10 +1568,13 @@ async def _assert_project_diagnostics_view(
         timeout=UI_WAIT_SECONDS,
     )
     if size == _WIDE_HOME_SIZE:
-        home_text = plain_text(home_resources.content)
-        assert " · Shikiru CPU " in home_text
-        assert " · Agents CPU " in home_text
-    await pilot.pause()
+        await wait_until(
+            lambda: (
+                " · Shikiru CPU " in plain_text(home_resources.content)
+                and " · Agents CPU " in plain_text(home_resources.content)
+            ),
+            timeout=UI_WAIT_SECONDS,
+        )
     await wait_until(
         lambda: all(group in _exported_screen_text(app) for group in expected_groups),
         timeout=UI_WAIT_SECONDS,
@@ -1597,7 +1594,7 @@ async def test_focus_keeps_selected_task_and_reading_position_after_reorder(
     reader = StateReader(database, clock)
     try:
         app = _app(reader, project_dir, widget_names=["queue"], clock=FakeClock(_TEST_START))
-        async with app.run_test(size=(120, 40)) as pilot:
+        async with app.run_test(size=(120, 40)):
             list_view = app.query_one("#task-browser-list", ListView)
             await wait_until(lambda: len(list_view.children) == len(tasks), timeout=UI_WAIT_SECONDS)
             list_view.scroll_to(y=8, animate=False)
@@ -1607,7 +1604,12 @@ async def test_focus_keeps_selected_task_and_reading_position_after_reorder(
             await wait_until(
                 lambda: selected.title in _rendered_text(identity), timeout=UI_WAIT_SECONDS
             )
-            await pilot.pause()
+            await wait_until(
+                lambda: (
+                    list_view.index == 7 and list_view.scroll_y == 8 and list_view.region.height > 0
+                ),
+                timeout=UI_WAIT_SECONDS,
+            )
 
             def visible_anchor() -> tuple[str, int]:
                 visible = [
@@ -2272,7 +2274,6 @@ async def test_pending_history_keeps_recorded_queue_time_and_status_when_clock_a
                 lambda: status.display and summary_time in _rendered_text(status),
                 timeout=UI_WAIT_SECONDS,
             )
-            await pilot.pause()
             displayed = _rendered_text(status)
             clock.advance(_COMMAND_FEEDBACK_CLOCK_ADVANCE_SECONDS)
             await pilot.pause()
@@ -2425,7 +2426,6 @@ async def test_dashboard_restart_recovers_another_clients_rejected_command(
         )
         async with restarted_app.run_test(size=(120, 40)) as pilot:
             status = restarted_app.query_one("#workspace-command-status", Button)
-            await pilot.pause()
             await wait_until(
                 lambda: status.display and "Rejected: Prioritize T-404" in _rendered_text(status),
                 timeout=UI_WAIT_SECONDS,
@@ -2556,7 +2556,6 @@ async def _assert_command_feedback_footer(
         lambda: app.size.width == size[0] and status.region.bottom <= size[1],
         timeout=UI_WAIT_SECONDS,
     )
-    await pilot.pause()
     _assert_rendered_command_summary(app, status, mono=mono)
     home_screen = app.screen
     if mono:
@@ -2857,7 +2856,6 @@ async def _assert_command_history_last_page_and_refresh(
         ),
         timeout=UI_WAIT_SECONDS,
     )
-    await pilot.pause()
     await wait_until(
         lambda: history_scroll.scroll_y == history_scroll.max_scroll_y, timeout=UI_WAIT_SECONDS
     )
@@ -3477,7 +3475,10 @@ async def _assert_home_resize_matrix(
         _TINY_HOME_SIZE,
     ):
         await pilot.resize_terminal(width, height)
-        await pilot.pause()
+        await wait_until(
+            lambda size=(width, height): app.size == size and home_layout.region.width <= size[0],
+            timeout=UI_WAIT_SECONDS,
+        )
         assert app.focused is search
         assert search.value == task.id
         assert task.title in _rendered_text(identity)
@@ -3546,9 +3547,9 @@ async def _assert_tiny_home_task_routes(
     assert app.screen is home_screen
     await focus(pilot, list_view)
     await pilot.press("enter")
-    await pilot.pause()
-    assert app.screen is home_screen
     detail_identity = app.query_one("#task-detail-identity", Static)
+    await wait_until(lambda: task.title in _rendered_text(detail_identity), timeout=UI_WAIT_SECONDS)
+    assert app.screen is home_screen
     assert task.id in _rendered_text(detail_identity)
     assert task.title in _rendered_text(detail_identity)
     root.scroll_to_widget(detail_identity, animate=False, immediate=True)
@@ -3872,7 +3873,7 @@ async def _resize_blank_palette_text_area(
 ) -> None:
     for size in (*_PALETTE_ZERO_WIDTH_REPRODUCTION_SIZES, _TINY_HOME_SIZE, _WIDE_HOME_SIZE):
         await pilot.resize_terminal(*size)
-        await pilot.pause()
+        await wait_until(lambda expected=size: app.size == expected, timeout=UI_WAIT_SECONDS)
         assert text_area.text == ""
         assert queue.pending() == []
         if size != _PALETTE_ZERO_WIDTH_SIZE:
@@ -4311,8 +4312,8 @@ async def test_empty_home_footer_actions_are_mouse_reachable_and_read_only(
             search = app.query_one("#task-browser-search", Input)
             search.value = "no matching task"
             await focus(pilot, search)
-            await pilot.pause()
             detach = app.query_one("#focus-footer-detach", Button)
+            await wait_until(lambda: detach.disabled, timeout=UI_WAIT_SECONDS)
             assert detach.disabled
             assert not app.query("#focus-footer-inspect")
             for button_id in ("focus-footer-actions", "focus-footer-help"):
@@ -4807,8 +4808,7 @@ async def test_home_help_opens_by_key_or_mouse_and_closing_leaves_home_unchanged
         root = app.query_one("#focus-root", VerticalScroll)
         task_list = app.query_one("#task-browser-list", ListView)
         if gesture == _HELP_GESTURE_FOOTER:
-            app.query_one("#focus-footer-help", Button).focus()
-            await pilot.pause()
+            await focus(pilot, app.query_one("#focus-footer-help", Button))
         before = (root.scroll_y, task_list.index, _rendered_visible_home_origins(app, anchors))
 
         await _open_home_help(app, pilot, gesture)
@@ -5252,9 +5252,12 @@ async def test_dashboard_compact_footer_and_persisted_state_are_readable_without
     reader = StateReader(database, clock)
     try:
         app = _app(reader, project_dir, widget_names=["header"], clock=clock)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause()
+        async with app.run_test(size=size):
             footer = app.query_one("#focus-footer")
+            await wait_until(
+                lambda: app.focused is not None and footer.region.height > 0,
+                timeout=UI_WAIT_SECONDS,
+            )
             assert app.focused is not None
             assert app.focused.parent is footer
             assert footer.region.height >= 2
@@ -5680,7 +5683,8 @@ async def test_ctrl_p_carries_the_selected_browser_task(
             clock=clock,
         )
         async with app.run_test(size=(72, 32)) as pilot:
-            await pilot.pause()
+            identity = app.query_one("#task-detail-identity", Static)
+            await wait_until(lambda: task.id in _rendered_text(identity), timeout=UI_WAIT_SECONDS)
             await pilot.press("ctrl+p")
             await wait_until(lambda: len(opened) == 1, timeout=UI_WAIT_SECONDS)
             assert opened[0].task_id == task.id

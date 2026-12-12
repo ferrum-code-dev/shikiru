@@ -149,8 +149,8 @@ async def test_header_keeps_applied_settings_when_a_reload_is_invalid(
     clock = FakeClock(START)
     context = widget_context(reader, project_dir, clock, services=StubServices(engine_running=True))
     widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
+    async with WidgetHostApp(widget).run_test():
+        await wait_until(lambda: bool(_plain(widget.content)), timeout=SHORT_WAIT_SECONDS)
 
         _write_max_parallel(project_dir, '"two"')
         _start_engine(connection, clock)

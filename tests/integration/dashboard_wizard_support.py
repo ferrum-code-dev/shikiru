@@ -266,7 +266,6 @@ async def replace_input(pilot: Pilot[InitWizardResult | None], selector: str, va
     await focus(pilot, target)
     target.value = value
     target.cursor_position = len(value)
-    await pilot.pause()
 
 
 async def choose(pilot: Pilot[InitWizardResult | None], selector: str, value: str) -> None:
@@ -329,8 +328,6 @@ async def click_button(pilot: Pilot[InitWizardResult | None], selector: str) -> 
 
 
 async def click_ready_button(pilot: Pilot[InitWizardResult | None], button: Button) -> None:
-    await pilot.pause()
-
     def ready() -> bool:
         region = button.region
         x, y = region.x + region.width // 2, region.y
@@ -375,7 +372,6 @@ async def click_next(
             timeout=LONG_WAIT_SECONDS,
         )
         assert page.display, str(error.render()) or str(ladder_problem.render())
-        await pilot.pause()
 
 
 async def click_back(pilot: Pilot[InitWizardResult | None], expected_page: str) -> None:
@@ -383,7 +379,6 @@ async def click_back(pilot: Pilot[InitWizardResult | None], expected_page: str) 
     await wait_until(lambda: not button.has_class("-active"), timeout=UI_WAIT_SECONDS)
     await click_ready_button(pilot, button)
     await wait_until(lambda: pilot.app.query_one(expected_page).display, timeout=UI_WAIT_SECONDS)
-    await pilot.pause()
 
 
 async def assign_rung(

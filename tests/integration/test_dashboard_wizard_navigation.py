@@ -397,7 +397,10 @@ async def test_stale_input_change_does_not_replace_the_shown_ladder(
         await set_scope(pilot, LADDER_SCOPES[0])
         field = app.query_one("#ladder-input", Input)
         field.post_message(Input.Changed(field, ""))
-        await pilot.pause()
+        await wait_until(
+            lambda: not str(app.query_one("#ladder-problem", Static).render()).strip(),
+            timeout=UI_WAIT_SECONDS,
+        )
         await click_next(pilot, "#wizard-page-2")
         assert not str(app.query_one("#ladder-problem", Static).render()).strip()
         await click_button(pilot, "#wizard-cancel")
