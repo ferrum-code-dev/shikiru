@@ -2764,6 +2764,7 @@ async def _open_fold(
 
         async def click_header() -> bool:
             header.scroll_visible(animate=False, immediate=True)
+            await pilot.pause()
             if not header_center_is_clickable():
                 return False
             click_offset = (header.size.width // 2, header.size.height // 2)
