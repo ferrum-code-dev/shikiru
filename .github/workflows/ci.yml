@@ -82,7 +82,7 @@ jobs:
         shell: bash
         run: |
           if [[ "${RUNNER_OS}" == "macOS" ]]; then
-            SHIKIRU_TEST_CPUS_PER_WORKER=2 uv run --locked poe test \
+            uv run --locked poe test \
               --shard="${{ matrix.shard }}/${{ env.TEST_SHARDS }}" \
               --no-cov
           else
