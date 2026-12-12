@@ -32,6 +32,12 @@ from tests.support.feedback_rounds import (
 )
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 @pytest.mark.parametrize("lost_start_event", [False, True], ids=["recorded", "start-event-lost"])
 async def test_a_pull_request_merged_before_feedback_publication_keeps_the_local_feedback_commit(
     engine_env: EngineEnv,

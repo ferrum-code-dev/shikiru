@@ -38,6 +38,12 @@ _WRITABLE_DIRECTORY = 0o700
 TIMELINE_EVENT_LIMIT = 40
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 async def test_fake_cli_accept_writes_the_report_and_turn_files(
     engine_env: EngineEnv, tmux_server: TmuxServer
 ) -> None:

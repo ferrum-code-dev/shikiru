@@ -84,6 +84,12 @@ _UNIT_PASS = {
 }
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 async def _fail(pull: Any, github: FakeGitHub) -> None:
     head = await pull.remote_branch()
     github.set_fields(1, headRefOid=head, statusCheckRollup=[_FAIL])

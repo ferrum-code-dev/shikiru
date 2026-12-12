@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from shikiru.domain.events import EventKind
 from shikiru.domain.feedback import (
     FeedbackInput,
@@ -48,6 +50,12 @@ _TEMPLATES = {
     ReportKind.FEEDBACK_REWORK: PromptName.FEEDBACK_REWORK,
     ReportKind.FEEDBACK_VERDICT: PromptName.FEEDBACK_VERIFY,
 }
+
+
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
 
 
 def _source_url(source_id: str) -> str:

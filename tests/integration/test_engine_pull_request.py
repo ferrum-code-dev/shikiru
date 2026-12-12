@@ -60,6 +60,12 @@ _ACCEPTED_SUBJECT = "feat: fake change"
 _RUNNER = SubprocessRunner()
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 def _fetched(settings: Settings, project_root: Path) -> FetchedBaseRefs:
     return FetchedBaseRefs(
         Git(_RUNNER, command_timeout=GIT_COMMAND_TIMEOUT),

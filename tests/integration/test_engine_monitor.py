@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import psutil
+import pytest
 
 from shikiru.clock import SystemClock
 from shikiru.config.settings import AgentConfig
@@ -30,8 +31,6 @@ _TIMEOUT_20_SECONDS = 20
 _SESSION_LOG_FAULT = "Muse session log is missing"
 
 if TYPE_CHECKING:
-    import pytest
-
     from shikiru.agents.registry import AgentRegistry
     from tests.support.engine import EngineEnv
     from tests.support.tmux import TmuxServer
@@ -39,6 +38,12 @@ if TYPE_CHECKING:
 _FLOW_TIMEOUT_SECONDS = 60
 _SHORT_STALL_SECONDS = 2
 _BACKGROUND_STALL_SECONDS = 10
+
+
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
 
 
 async def test_monitor_records_quota_compaction_usage_and_turn_view(

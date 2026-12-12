@@ -2721,7 +2721,10 @@ async def test_each_fold_opens_by_key_or_click_without_creating_commands(
         app = _operator_task_app(reader, project_root, task.id, queue, clock)
         async with app.run_test(size=(100, 40)) as pilot:
             await wait_until(
-                lambda: task.title in _text(app.query_one(f"#{TASK_DETAIL_IDENTITY}", Static)),
+                lambda: (
+                    task.title in _text(app.query_one(f"#{TASK_DETAIL_IDENTITY}", Static))
+                    and bool(app.query_one(f"#{TASK_DETAIL_BRIEFING}", GatedStatic).content)
+                ),
                 timeout=UI_WAIT_SECONDS,
             )
             await focus_inspector_details(pilot)
@@ -2746,11 +2749,8 @@ async def _open_fold(
     app: DashboardApp, pilot: Pilot[None], panel: TaskDetailPanel, case: _SectionCase
 ) -> None:
     fold = _fold_of_view(panel, case.view)
-    click_offset: tuple[int, int] | None = None
-    click_succeeded: bool | None = None
     if case.by_click:
         header = fold.header
-        header.scroll_visible(animate=False, immediate=True)
 
         def header_center_is_clickable() -> bool:
             click_x = header.region.x + header.size.width // 2
@@ -2762,16 +2762,14 @@ async def _open_fold(
                 and app.get_widget_at(click_x, click_y)[0] is header
             )
 
-        await wait_until(
-            header_center_is_clickable,
-            timeout=UI_WAIT_SECONDS,
-        )
-        click_offset = (header.size.width // 2, header.size.height // 2)
-        click_succeeded = await pilot.click(header, offset=click_offset)
-        assert click_succeeded, (
-            f"click missed fold section={case.section.value!r} view={case.view!r} "
-            f"offset={click_offset!r} region={header.region!r}"
-        )
+        async def click_header() -> bool:
+            header.scroll_visible(animate=False, immediate=True)
+            if not header_center_is_clickable():
+                return False
+            click_offset = (header.size.width // 2, header.size.height // 2)
+            return case.view in panel.open_views or await pilot.click(header, offset=click_offset)
+
+        await wait_until(click_header, timeout=UI_WAIT_SECONDS)
     else:
         await choose_details_entry(pilot, case.view)
     try:
@@ -2798,8 +2796,7 @@ async def _open_fold(
             f"view={case.view!r} by_click={case.by_click} "
             f"open={case.view in panel.open_views} focus={focus_state!r} "
             f"focus_fold={focused_fold.view_id if focused_fold is not None else None!r} "
-            f"target={target_state!r} current_fold={current_fold.view_id!r} "
-            f"click_succeeded={click_succeeded!r} click_offset={click_offset!r}"
+            f"target={target_state!r} current_fold={current_fold.view_id!r}"
         )
         raise AssertionError(message) from error
 

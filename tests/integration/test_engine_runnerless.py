@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from shikiru.domain.decisions import derive_decisions
 from shikiru.domain.events import EventKind
 from shikiru.domain.tasks import EscalationReason, Status
@@ -11,14 +13,18 @@ from tests.support.feedback_rounds import land_remotely, open_pull
 from tests.support.github import MergeStyle
 
 if TYPE_CHECKING:
-    import pytest
-
     from tests.support.engine import EngineEnv
     from tests.support.github import FakeGitHub
 
 _RUN = 42
 _WORKFLOW = 9
 _STAMP = "2026-01-01T00:00:00Z"
+
+
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
 
 
 def _checks(job: int = 100) -> list[dict[str, str]]:

@@ -58,6 +58,12 @@ _FLOW_TIMEOUT_SECONDS = 60
 _RUNNER = SubprocessRunner()
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 class _RecordingClock(FakeClock):
     def __init__(self, start: datetime) -> None:
         super().__init__(start)

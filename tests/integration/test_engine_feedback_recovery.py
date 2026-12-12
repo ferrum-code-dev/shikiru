@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
+
 from shikiru.domain.events import EventKind
 from shikiru.domain.feedback_rounds import FeedbackStage
 from shikiru.domain.reports import (
@@ -25,8 +27,6 @@ from tests.support.github import (
 from tests.support.waiting import wait_until
 
 if TYPE_CHECKING:
-    import pytest
-
     from tests.support.engine import EngineEnv
     from tests.support.github import FakeGitHub
     from tests.support.tmux import TmuxServer
@@ -44,6 +44,12 @@ from tests.support.feedback_rounds import (
     verdict,
 )
 from tests.support.waiting import MEDIUM_WAIT_SECONDS
+
+
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
 
 
 async def test_an_interrupted_reply_is_found_by_its_marker_instead_of_posted_twice(

@@ -45,3 +45,11 @@ advances the clock until the task has ended, bounded by `ENGINE_STOP_SECONDS`. A
 `cancel()` hangs when the teardown sleeps on the fake clock. `wait_until_advancing` with `jump_while`
 jumps the clock to the next sleeper only while `jump_while()` is true and no subprocess call is in
 flight, so fake time does not outrun a tmux or git call that is still running.
+
+## Tmux servers
+
+Each test worker starts one private tmux server with its first test that needs one. Every
+`tmux_server` test gets a fresh `test` session on that server, and its sessions are killed afterwards.
+A test that changes server-wide state (options, global environment or key bindings) makes the server
+restart before the next test. Engine tests that do not assert pane decorations use
+`undecorated_engine_env`: it skips titles, colours and pane state, and keeps real pane creation.

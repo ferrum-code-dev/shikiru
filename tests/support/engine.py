@@ -58,6 +58,7 @@ from tests.support.git_repo import GIT_COMMAND_TIMEOUT
 from tests.support.waiting import wait_until
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from shikiru.clock import Clock
@@ -200,6 +201,50 @@ def build_decorator(tmux: Tmux) -> PaneDecorator:
     return PaneDecorator(tmux)
 
 
+class NoopPaneDecorator(PaneDecorator):
+    """A `PaneDecorator` that sends no decoration to tmux, for engine tests that never read it.
+
+    Pane and window creation stay real; only the titles, colours and state a decorator writes are
+    skipped, which saves a tmux call per status change.
+    """
+
+    def __init__(self) -> None:
+        """Hold no tmux client, because nothing is decorated."""
+
+    async def configure_formats(self, window_target: str) -> None:
+        """Skip the window formats."""
+
+    async def set_pane_title_styling(
+        self,
+        pane_target: str,
+        template: str,
+        fields: Mapping[str, object],
+        *,
+        field_colors: Mapping[str, str],
+        field_segments: Mapping[str, tuple[tuple[str, str], ...]],
+    ) -> None:
+        """Skip the pane title."""
+
+    async def set_pane_state(self, pane_target: str, *, color: str, glyph: str) -> None:
+        """Skip the pane state."""
+
+    async def refresh_window(
+        self,
+        window_target: str,
+        template: str,
+        fields: Mapping[str, object],
+        *,
+        color: str,
+        glyph: str,
+    ) -> None:
+        """Skip the window title and state."""
+
+    async def set_pane_title(
+        self, pane_target: str, template: str, fields: Mapping[str, object]
+    ) -> None:
+        """Skip the pane title."""
+
+
 async def new_agent_pane(tmux: Tmux, cwd: Path) -> str:
     """Create a pane in a task window on the fixture's private tmux server."""
     name = f"engine-test-{uuid.uuid4().hex[:_PANE_SUFFIX_LENGTH]}"
@@ -248,7 +293,7 @@ def build_turn_system(
     *,
     connection: Connection,
     project_root: Path,
-    tmux: Tmux,
+    decorator: PaneDecorator,
     runs: RunStore,
     settings: Settings,
     clock: Clock,
@@ -258,7 +303,6 @@ def build_turn_system(
     events = EventLog(connection, clock)
     quotas = QuotaStore(connection)
     windows = ContextWindowStore(connection)
-    decorator = build_decorator(tmux)
     tasks = TaskStore(connection, clock)
     schedule = QuotaSchedule()
     titles = build_titles(
@@ -339,6 +383,7 @@ class EngineEnv:
     """Stores and private tmux fixture shared by turn and flow integrations."""
 
     tmux: Tmux
+    decorator: PaneDecorator
     tasks: TaskStore
     runs: RunStore
     connection: Connection
@@ -357,7 +402,7 @@ class EngineEnv:
         return build_turn_system(
             connection=self.connection,
             project_root=self.project_root,
-            tmux=self.tmux,
+            decorator=self.decorator,
             runs=self.runs,
             settings=settings,
             clock=clock if clock is not None else self.clock,
@@ -385,30 +430,47 @@ class EngineEnv:
         return task
 
 
-@pytest.fixture
-async def engine_env(tmux_server: TmuxServer, connection: Connection, tmp_path: Path) -> EngineEnv:
-    """Provide a fake-clock task store, real SQLite and isolated tmux, plus the headless stack."""
+def build_engine_env(
+    tmux_server: TmuxServer, connection: Connection, project_root: Path, decorator: PaneDecorator
+) -> EngineEnv:
+    """An `EngineEnv` over `connection` whose turn stack decorates through `decorator`."""
     tmux = build_tmux(tmux_server)
     clock = FakeClock(TASK_CREATED_AT)
     tasks = TaskStore(connection, clock)
     runs = RunStore(connection, clock)
     turn_system = build_turn_system(
         connection=connection,
-        project_root=tmp_path,
-        tmux=tmux,
+        project_root=project_root,
+        decorator=decorator,
         runs=runs,
         settings=fake_engine_settings(),
         clock=clock,
     )
     return EngineEnv(
         tmux=tmux,
+        decorator=decorator,
         tasks=tasks,
         runs=runs,
         connection=connection,
-        project_root=tmp_path,
+        project_root=project_root,
         clock=clock,
         turn_system=turn_system,
     )
+
+
+@pytest.fixture
+async def engine_env(tmux_server: TmuxServer, connection: Connection, tmp_path: Path) -> EngineEnv:
+    """Provide a fake-clock task store, real SQLite and isolated tmux, plus the headless stack."""
+    decorator = build_decorator(build_tmux(tmux_server))
+    return build_engine_env(tmux_server, connection, tmp_path, decorator)
+
+
+@pytest.fixture
+async def undecorated_engine_env(
+    tmux_server: TmuxServer, connection: Connection, tmp_path: Path
+) -> EngineEnv:
+    """`engine_env` without tmux decorations, for tests that assert engine state, not titles."""
+    return build_engine_env(tmux_server, connection, tmp_path, NoopPaneDecorator())
 
 
 def build_reconciler(
