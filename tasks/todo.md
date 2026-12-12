@@ -544,6 +544,8 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 ### Test performance and macOS stability (T-218)
 
 - [x] Share one private tmux server per xdist worker, with a fresh session per test.
-  - Acceptance: `tests/support/tmux.py` starts one server per worker and kills it at worker exit; a test that leaves server-wide state behind gets a restarted server; `test_tmux_session.py` and `test_tmux_decorator.py` pass together in one worker.
+  - Acceptance: `tests/support/tmux.py` starts one server per worker and kills it at worker exit; the server state (including server options) is read in one tmux call per test and a test that changes it gets a restarted server; `test_tmux_session.py` and `test_tmux_decorator.py` pass together in one worker.
 - [x] Skip tmux decoration in engine integration tests that do not assert it.
   - Acceptance: `undecorated_engine_env` backs the listed engine files and the other engine files that never read decorations; the listed files pass with decoration skipped and make 5,696 fewer tmux spawns.
+- [x] Read server-wide tmux state in one batched call per test, capturing the baseline once per server start.
+  - Acceptance: `test_engine_holds.py` makes 54 tmux spawns, down from 134, with the server-state check at one spawn per test.

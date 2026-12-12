@@ -127,26 +127,36 @@ def _clean_env() -> dict[str, str]:
     }
 
 
+@dataclass(slots=True)
+class _WorkerServer:
+    """The worker's server, and the server-wide state it had when it last started clean."""
+
+    server: TmuxServer
+    clean_state: str | None = None
+
+
 @pytest.fixture(scope="session")
-def tmux_worker_server(private_tmux_directory: Path) -> Iterator[TmuxServer]:
+def tmux_worker_server(private_tmux_directory: Path) -> Iterator[_WorkerServer]:
     """The worker's private tmux server, started by its first test and killed at worker exit."""
     del private_tmux_directory
-    server = TmuxServer(f"shikiru-test-{uuid.uuid4().hex}", _clean_env())
+    worker = _WorkerServer(TmuxServer(f"shikiru-test-{uuid.uuid4().hex}", _clean_env()))
     try:
-        yield server
+        yield worker
     finally:
-        asyncio.run(server.run("kill-server", check=False))
+        asyncio.run(worker.server.run("kill-server", check=False))
 
 
 @pytest.fixture
-async def tmux_server(tmux_worker_server: TmuxServer) -> AsyncGenerator[TmuxServer]:
+async def tmux_server(tmux_worker_server: _WorkerServer) -> AsyncGenerator[TmuxServer]:
     """A fresh session on the worker's tmux server, killed after the test.
 
     A test that changes server-wide state (options, environment or key bindings) makes the server
-    restart for the next test, so no test sees another's settings.
+    restart for the next test, so no test sees another's settings. The state the server has after
+    it starts is the baseline, read in the same tmux call that starts it.
     """
-    server = tmux_worker_server
-    await server.run(
+    worker = tmux_worker_server
+    server = worker.server
+    started = await server.run(
         "-f",
         _NULL_CONFIG_FILE,
         "set-option",
@@ -167,28 +177,61 @@ async def tmux_server(tmux_worker_server: TmuxServer) -> AsyncGenerator[TmuxServ
         _SESSION_WIDTH,
         "-y",
         _SESSION_HEIGHT,
+        *_state_query_args(),
     )
-    before: tuple[str, ...] = ()
+    if worker.clean_state is None:
+        worker.clean_state = _split_inspection(started.stdout)[1]
     try:
-        before = await _server_wide_state(server)
         yield server
     finally:
-        await _kill_sessions(server)
-        if await _server_wide_state(server) != before:
+        sessions, state = await _inspect(server)
+        clean = state is not None and state == worker.clean_state
+        if sessions:
+            killed = await server.run(*_kill_session_args(sessions), check=False)
+            clean = clean and killed.returncode == 0
+        if not clean:
             await server.run("kill-server", check=False)
+            worker.clean_state = None
 
 
-async def _kill_sessions(server: TmuxServer) -> None:
-    result = await server.run("list-sessions", "-F", _SESSION_NAME_FORMAT, check=False)
-    for name in result.stdout.splitlines():
-        await server.run("kill-session", "-t", f"={name}", check=False)
+_STATE_MARKER = "shikiru-state-section"
+_STATE_MARKER_LINE = f"{_STATE_MARKER}\n"
+_SERVER_STATE_QUERIES = (
+    ("show-options", "-g"),
+    ("show-options", "-s"),
+    ("show-window-options", "-g"),
+    ("show-environment", "-g"),
+    ("list-keys",),
+)
 
 
-async def _server_wide_state(server: TmuxServer) -> tuple[str, ...]:
-    """Return the server-wide options, environment and key bindings, which outlive a session."""
-    return (
-        (await server.run("show-options", "-g", check=False)).stdout,
-        (await server.run("show-window-options", "-g", check=False)).stdout,
-        (await server.run("show-environment", "-g", check=False)).stdout,
-        (await server.run("list-keys", check=False)).stdout,
+def _state_query_args() -> list[str]:
+    """Tmux arguments that print each server-wide state query after a marker line."""
+    args: list[str] = []
+    for query in _SERVER_STATE_QUERIES:
+        args += [";", "display-message", "-p", _STATE_MARKER, ";", *query]
+    return args
+
+
+def _split_inspection(stdout: str) -> tuple[list[str], str]:
+    """Split output of `_state_query_args` into the lines before the first marker and the state."""
+    before, _, state = stdout.partition(_STATE_MARKER_LINE)
+    return before.splitlines(), state
+
+
+async def _inspect(server: TmuxServer) -> tuple[list[str], str | None]:
+    """Return the session names and the server-wide state, or no state when tmux cannot answer."""
+    result = await server.run(
+        "list-sessions", "-F", _SESSION_NAME_FORMAT, *_state_query_args(), check=False
     )
+    if result.returncode != 0:
+        return [], None
+    names, state = _split_inspection(result.stdout)
+    return names, state
+
+
+def _kill_session_args(names: list[str]) -> list[str]:
+    args = ["kill-session", "-t", f"={names[0]}"]
+    for name in names[1:]:
+        args += [";", "kill-session", "-t", f"={name}"]
+    return args
