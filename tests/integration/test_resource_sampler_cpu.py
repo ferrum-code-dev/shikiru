@@ -18,16 +18,17 @@ from tests.support.waiting import wait_until
 if TYPE_CHECKING:
     from tests.support.tmux import TmuxServer
 
-BURN_CPU_SECONDS = 1.0
+BURST_CPU_SECONDS = 0.1
 BURN_SOURCE = (
-    "import time\n"
-    f"end = time.process_time() + {BURN_CPU_SECONDS}\n"
-    "while time.process_time() < end: pass"
+    "import signal, time\n"
+    f"end = time.process_time() + {BURST_CPU_SECONDS}\n"
+    "while time.process_time() < end: pass\n"
+    "signal.pause()"
 )
 BURNER_COMMAND = shlex.join([sys.executable, "-c", BURN_SOURCE])
 WRAPPER_LINGER_SECONDS = 60
 TWO_BURNERS_WRAPPER = f"{BURNER_COMMAND}; {BURNER_COMMAND}; sleep {WRAPPER_LINGER_SECONDS}"
-MIN_BURNED_SECONDS = 0.5
+MIN_BURNED_SECONDS = 0.05
 WAIT_SECONDS = 30.0
 MAX_DUTY_FRACTION = 1.5
 SAMPLE_CADENCE_SECONDS = 0.05

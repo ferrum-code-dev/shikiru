@@ -579,8 +579,8 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 
 ### Noisy real-OS integration tests (T-220)
 
-- [x] Replace the endless CPU burner in the ResourceSampler integration test with two bounded burners of one CPU-second each.
-  - Acceptance: `tests/integration/test_resource_sampler_cpu.py` contains no `while True` loop and passes in each of three serial runs (about 1.3 s each); a busy child's first sample and its replacement's first sample stay above zero and below 1.5 times one core's share.
+- [x] Replace the endless CPU burner in the ResourceSampler integration test with two burners that each spin for 0.1 CPU-second and then block until the test kills them.
+  - Acceptance: `tests/integration/test_resource_sampler_cpu.py` contains no `while True` loop, no burner exits before the test kills it, and it passes in repeated serial runs (about 0.5 s each) and under `-n 4`; a busy child's first sample and its replacement's first sample stay above zero and below 1.5 times one core's share.
 - [x] Scale the SQLite lock wait in the command lock test with `scaled`.
   - Acceptance: `PRAGMA busy_timeout` is set to the scaled 50 ms; the test still expects a Shikiru database error while another connection holds the write lock. `wait_until` already scales its own timeouts, so the other waits in `test_operator_services.py` are unchanged.
 - [x] Run CLI routing, selection, quoting and error-path attach tests over pipes with a fake `tmux`, keeping a real PTY for the tmux-attachment boundary.
