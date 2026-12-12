@@ -32,12 +32,12 @@ def test_no_job_if_references_matrix() -> None:
 def test_matrix_consumers_use_the_platforms_output() -> None:
     text = _text()
 
-    assert text.count("fromJSON(needs.platforms.outputs.os)") == 3
+    assert text.count("fromJSON(needs.platforms.outputs.os)") == 2
     assert "os: ${{ steps.set.outputs.os }}" in text
     assert "needs: platforms" in text
-    assert "needs: [platforms, tests]" in text
+    assert "needs: [tests]" in text
     assert "shard: [1, 2, 3]" in text
-    assert "needs: [static, tests, check, smoke]" in text
+    assert "needs: [static, tests, coverage, release-readiness]" in text
 
 
 def _set_script() -> str:

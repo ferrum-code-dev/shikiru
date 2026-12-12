@@ -94,7 +94,7 @@ dead-code = "vulture"
 soak = "python -m tests.soak"
 comments = "python -m tests.support.comment_rule"
 literals = "python -m tests.support.literal_rule"
-test = "pytest -m 'not e2e and not ci_scripts'"
+test = "pytest -m 'not e2e and not ci_scripts and not soak'"
 e2e = "pytest -m e2e --no-cov -n 0"
 ci-scripts = "pytest -m ci_scripts --no-cov -n 0"
 
@@ -354,6 +354,7 @@ markers = [
   "e2e: real-agent scenarios excluded from the default gate (poe e2e)",
   "real_e2e: real Claude and Codex scenarios requiring SHIKIRU_E2E=1",
   "ci_scripts: the scripts CI runs, excluded from the default gate (poe ci-scripts, needs jq)",
+  "soak: real-clock soak tests excluded from the default gate (poe soak)",
 ]
 addopts = "-n auto --cov=shikiru --cov-report=term-missing --cov-fail-under=80"
 filterwarnings = ["error"]
@@ -365,7 +366,6 @@ tmp_path_retention_policy = "failed"
 [tool.coverage.run]
 branch = true
 parallel = true
-patch = ["subprocess"]
 source = ["shikiru"]
 omit = ["tests/*"]
 

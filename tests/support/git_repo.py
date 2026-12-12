@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from tests.support.waiting import scaled
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -34,7 +36,7 @@ async def run_git(runner: SubprocessRunner, cwd: Path | None, *args: str) -> str
     """Run `git args` in `cwd` under the neutral git config and return its stripped stdout."""
     result = await runner.run(
         [GIT_COMMAND, *args],
-        timeout=_GIT_COMMAND_TIMEOUT_SECONDS,
+        timeout=scaled(_GIT_COMMAND_TIMEOUT_SECONDS),
         cwd=cwd,
         env=_NEUTRAL_GIT_CONFIG_ENV,
         check=True,

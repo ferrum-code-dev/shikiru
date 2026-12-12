@@ -47,7 +47,7 @@ def _platform_jobs(os_name: str, **conclusions: str) -> list[Job]:
     return [
         *shard_jobs,
         _job(os_name, conclusions.get("check", "success")),
-        _job(f"smoke ({os_name})", conclusions.get("smoke", "success")),
+        _job(f"release-readiness ({os_name})", conclusions.get("smoke", "success")),
     ]
 
 
@@ -73,7 +73,9 @@ def _macos(*shards: str | None, check: str, smoke: str | None = None) -> list[Jo
     return [
         *(_macos_shard(number, conclusion) for number, conclusion in enumerate(shards, 1)),
         _job(MACOS, check),
-        _no_runner(f"smoke ({MACOS})") if smoke is None else _job(f"smoke ({MACOS})", smoke),
+        _no_runner(f"release-readiness ({MACOS})")
+        if smoke is None
+        else _job(f"release-readiness ({MACOS})", smoke),
     ]
 
 
@@ -85,7 +87,7 @@ def _macos_skipped() -> list[Job]:
     return [
         *(_job(f"tests ({MACOS}, shard {shard})", "skipped") for shard in SHARDS),
         _job(MACOS, "skipped"),
-        _job(f"smoke ({MACOS})", "skipped"),
+        _job(f"release-readiness ({MACOS})", "skipped"),
     ]
 
 
@@ -164,7 +166,7 @@ async def test_gate_names_the_macos_jobs_it_excused() -> None:
     result = await _run(_run_of(*_platform_jobs(UBUNTU), *_macos_without_runners()))
 
     warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
-    assert any(f"title=smoke ({MACOS})::" in line for line in warnings)
+    assert any(f"title=release-readiness ({MACOS})::" in line for line in warnings)
     assert any(f"title={MACOS}::" in line for line in warnings)
 
 

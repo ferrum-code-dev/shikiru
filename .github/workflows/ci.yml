@@ -79,15 +79,24 @@ jobs:
           host-tools: "true"
 
       - name: Run tests
-        run: >-
-          uv run --locked poe test
-          --shard=${{ matrix.shard }}/${{ env.TEST_SHARDS }}
-          --cov-fail-under=0
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            SHIKIRU_TEST_CPUS_PER_WORKER=2 uv run --locked poe test \
+              --shard="${{ matrix.shard }}/${{ env.TEST_SHARDS }}" \
+              --no-cov
+          else
+            uv run --locked poe test \
+              --shard="${{ matrix.shard }}/${{ env.TEST_SHARDS }}" \
+              --cov-fail-under=0
+          fi
 
       - name: Name the coverage data after the shard
+        if: runner.os == 'Linux'
         run: mv .coverage "coverage-data.${{ matrix.shard }}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
         with:
           name: coverage-${{ matrix.os }}-${{ matrix.shard }}
           path: coverage-data.${{ matrix.shard }}
@@ -95,16 +104,12 @@ jobs:
           overwrite: true
           retention-days: 1
 
-  check:
-    name: ${{ matrix.os }}
-    needs: [platforms, tests]
+  coverage:
+    name: coverage
+    needs: [tests]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.platforms.outputs.os) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,7 +121,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: coverage-${{ matrix.os }}-*
+          pattern: coverage-ubuntu-24.04-*
           path: coverage-data
           merge-multiple: true
 
@@ -131,8 +136,8 @@ jobs:
           uv run --locked coverage combine "${data[@]}"
           uv run --locked coverage report --show-missing
 
-  smoke:
-    name: smoke (${{ matrix.os }})
+  release-readiness:
+    name: release-readiness (${{ matrix.os }})
     needs: platforms
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -157,7 +162,7 @@ jobs:
 
   gate:
     name: gate
-    needs: [static, tests, check, smoke]
+    needs: [static, tests, coverage, release-readiness]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

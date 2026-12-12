@@ -11,6 +11,8 @@ import pytest
 from shikiru.process import SubprocessRunner
 from tests.support.git_repo import run_git
 
+pytestmark = pytest.mark.ci_scripts
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 GIT_COMMAND = "git"
 UV_COMMAND = "uv"

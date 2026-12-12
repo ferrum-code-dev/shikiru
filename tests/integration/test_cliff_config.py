@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 CLIFF_CONFIG = Path(__file__).resolve().parents[2] / "cliff.toml"
+pytestmark = pytest.mark.ci_scripts
 BREAKING_GROUP = "Breaking changes"
 CATCH_ALL_MESSAGE = ".*"
 
