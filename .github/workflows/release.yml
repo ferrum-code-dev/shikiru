@@ -158,9 +158,38 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  soak:
+    name: Run soak tests
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      UV_NO_PROGRESS: "true"
+      TERM: xterm-256color
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          host-tools: "true"
+
+      - name: Run soak smoke test
+        run: uv run --locked pytest -m soak --no-cov -n 0
+
+      - name: Run full soak
+        run: uv run --locked poe soak
+
   pypi:
     name: Publish to PyPI
-    needs: [prepare, build]
+    needs: [prepare, build, soak]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
