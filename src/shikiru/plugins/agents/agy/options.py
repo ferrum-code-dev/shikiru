@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 AGY_COMMAND = "agy"
 PROMPT_FILENAME = "prompt.md"
+COMPACT_PROMPT = "/compact"
 PRINT_FLAG = "-p"
 OUTPUT_FORMAT_FLAG = "--output-format"
 STREAM_JSON_VALUE = "stream-json"
