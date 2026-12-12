@@ -549,3 +549,5 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: `undecorated_engine_env` backs the listed engine files and the other engine files that never read decorations; the listed files pass with decoration skipped and make 5,696 fewer tmux spawns.
 - [x] Read server-wide tmux state in one batched call per test, capturing the baseline once per server start.
   - Acceptance: `test_engine_holds.py` makes 54 tmux spawns, down from 134, with the server-state check at one spawn per test.
+- [x] Retry the fold header click until it lands, after the task briefing renders (CI shard 1 flake on PR #21).
+  - Acceptance: `test_each_fold_opens_by_key_or_click_without_creating_commands` waits for the briefing and retries the click inside `wait_until`; it passes eight times in a row locally.
