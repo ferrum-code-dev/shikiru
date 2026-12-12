@@ -5,6 +5,7 @@ from __future__ import annotations
 import stat
 from typing import TYPE_CHECKING
 
+import pytest
 from fake_agent.agent import create as create_fake_agent
 from fake_agent.scripted import FAKE_CHANGE_FILENAME, FAKE_PLAN_CONTENT
 
@@ -37,6 +38,12 @@ if TYPE_CHECKING:
 
 _TRACKER = "tasks/todo.md"
 _RUNNER = SubprocessRunner()
+
+
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
 
 
 class _RecordingAgent:

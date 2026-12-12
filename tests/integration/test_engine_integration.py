@@ -78,6 +78,12 @@ TIMELINE_EVENT_LIMIT = 40
 _STALE_CONFLICT_TURN = "01-integrate-i0"
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 async def _repo(path: Path, filename: str = "README.md") -> Path:
     await init_repo(_RUNNER, path)
     (path / filename).write_text("base\n")

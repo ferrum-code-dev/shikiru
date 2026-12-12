@@ -540,3 +540,10 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 
 - [x] Show agy `usage --json` model-group windows in Project usage → Limits, display only.
   - Acceptance: a fake-agy regression through the real Project usage popup shows both groups, duplicate window types, a percentage and an absent reset with no task recorded; a failed command or a sign-in without model groups shows `usage unavailable` with no figure; the read runs in the background once per `agent_limits_cache_seconds`; agy windows are never stored as quota readings, so blocks, reconciliation and ladder choice are unaffected.
+
+### Test performance and macOS stability (T-218)
+
+- [x] Share one private tmux server per xdist worker, with a fresh session per test.
+  - Acceptance: `tests/support/tmux.py` starts one server per worker and kills it at worker exit; a test that leaves server-wide state behind gets a restarted server; `test_tmux_session.py` and `test_tmux_decorator.py` pass together in one worker.
+- [x] Skip tmux decoration in engine integration tests that do not assert it.
+  - Acceptance: `undecorated_engine_env` backs the listed engine files and the other engine files that never read decorations; the listed files pass with decoration skipped and make 5,696 fewer tmux spawns.

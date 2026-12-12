@@ -57,6 +57,12 @@ SECOND_ANSWER = "use the v2 API"
 LATER_REVIEW = "R2"
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 async def test_an_accepted_change_is_published_while_a_clarify_thread_gets_its_question(
     engine_env: EngineEnv,
     fake_github: FakeGitHub,

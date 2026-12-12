@@ -39,6 +39,12 @@ _HIGH_RUNG = Rung(agent=FAKE_AGENT_NAME, model="fake-high", effort=None)
 _PINNED_RUNG = Rung(agent=FAKE_AGENT_NAME, model="fake-pinned", effort=None)
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 def _role_models(flow_env: FlowEnv, task_id: str, role: Role) -> list[str]:
     started = flow_env.events.since(0, kinds=[EventKind.TURN_STARTED], task_id=task_id)
     return [str(e.data["model"]) for e in started if e.data["role"] == role.value]

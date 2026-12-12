@@ -46,6 +46,12 @@ _OPERATOR_DECISION_HEADING = "## Decision from the Operator"
 _IMPLEMENTER_QUESTION_HEADING = "## Implementer's question"
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 async def _run_flow(env: EngineEnv, task_id: str, settings: Settings) -> FlowEnv:
     flow_env = build_flow(env, settings)
     await finish_within(flow_env.flow.run(task_id), timeout=_TIMEOUT_SECONDS)

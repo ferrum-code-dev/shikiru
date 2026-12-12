@@ -49,6 +49,12 @@ _TASK_FILE = "task-output.txt"
 _HOLDS = {"paused": Hold.PAUSED, "intervention": Hold.INTERVENTION}
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 def _worktree(env: EngineEnv, task: Task) -> Path:
     return env.project_root / ".shikiru" / "worktrees" / task.id
 

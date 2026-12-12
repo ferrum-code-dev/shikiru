@@ -38,6 +38,12 @@ _LINGER = {"stall_after_report": True}
 _REPLACEMENT = {"title": "redo it properly", "request": "redo"}
 
 
+@pytest.fixture
+async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+    """Skip tmux decoration: these tests assert engine state, not pane titles."""
+    return undecorated_engine_env
+
+
 def _settings(*, grace: float = 0, shutdown: float | None = None) -> Settings:
     settings = flow_settings()
     update: dict[str, float] = {"report_grace_seconds": grace}
