@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from shikiru.process import SubprocessRunner
+from tests.support.fake_cli_environment import is_fake_cli_variable
 from tests.support.shards import SHARD_OPTION, parse_shard
 from tests.support.spawn_hook import spawn_hook
 from tests.support.waiting import SHORT_WAIT_SECONDS, scaled
@@ -81,14 +82,7 @@ def _configured_timeout(config: pytest.Config) -> float | None:
 
 @pytest.fixture(autouse=True)
 def clear_fake_cli_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    def isolated(name: str) -> bool:
-        return name.startswith("SHIKIRU_FAKE_") or name in {
-            "SHIKIRU_TASK",
-            "SHIKIRU_PROJECT",
-            "SHIKIRU_SLOT",
-        }
-
-    inherited = {name: value for name, value in os.environ.items() if isolated(name)}
+    inherited = {name: value for name, value in os.environ.items() if is_fake_cli_variable(name)}
     for name in inherited:
         del os.environ[name]
     try:
@@ -96,7 +90,7 @@ def clear_fake_cli_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None
     finally:
         monkeypatch.undo()
         for name in tuple(os.environ):
-            if isolated(name):
+            if is_fake_cli_variable(name):
                 del os.environ[name]
         os.environ.update(inherited)
 
