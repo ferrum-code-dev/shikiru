@@ -61,8 +61,11 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
     if shard is None or not collection_path.is_relative_to(config.rootpath):
         return None
     name = collection_path.relative_to(config.rootpath).as_posix()
-    suite_files = _suite_file_weights(config.rootpath)
-    return name in suite_files and name not in _own_files(config.rootpath, shard)
+    if name in _suite_file_weights(config.rootpath) and name not in _own_files(
+        config.rootpath, shard
+    ):
+        return True
+    return None
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
