@@ -19,6 +19,7 @@ from shikiru.plugins.agents.agy.options import (
     PRINT_FLAG,
     STREAM_JSON_VALUE,
 )
+from shikiru.plugins.agents.agy.sandbox import helper_roots, sandboxed_args
 
 if TYPE_CHECKING:
     from datetime import timedelta
@@ -43,10 +44,13 @@ _COMPACT_SEPARATORS = (",", ":")
 class AgyHeadless:
     """Runs Antigravity CLI's `stream-json` mode with a structured output schema."""
 
-    def __init__(self, runner: SubprocessRunner, environment: Mapping[str, str]) -> None:
+    def __init__(
+        self, runner: SubprocessRunner, environment: Mapping[str, str], *, sandboxed: bool = False
+    ) -> None:
         """Use `runner` and the operator's inherited Antigravity CLI environment."""
         self._runner = runner
         self._environment = dict(environment)
+        self._sandboxed = sandboxed
 
     async def ask(
         self,
@@ -58,13 +62,16 @@ class AgyHeadless:
         timeout: timedelta,
     ) -> Mapping[str, Any]:
         """Return Antigravity CLI's schema-constrained structured output object."""
+        session_args = (
+            sandboxed_args(DEFAULT_ARGS, helper_roots(cwd)) if self._sandboxed else DEFAULT_ARGS
+        )
         argv: list[str] = [
             AGY_COMMAND,
             OUTPUT_FORMAT_FLAG,
             STREAM_JSON_VALUE,
             JSON_SCHEMA_FLAG,
             json.dumps(strict_schema(schema), separators=_COMPACT_SEPARATORS),
-            *DEFAULT_ARGS,
+            *session_args,
         ]
         if model != RUNTIME_DEFAULT_MODEL:
             argv.extend((MODEL_FLAG, model))

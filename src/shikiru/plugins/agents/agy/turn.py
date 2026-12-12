@@ -52,6 +52,7 @@ from shikiru.plugins.agents.agy.options import (
     auto_compact_override,
 )
 from shikiru.plugins.agents.agy.pricing import priced_name
+from shikiru.plugins.agents.agy.sandbox import sandboxed_args, turn_roots
 from shikiru.plugins.agents.agy.transcript import (
     priced_calls,
     transcript_records,
@@ -477,8 +478,10 @@ class AgyTurnSequence(TurnProcessSequence):
         prices: Mapping[str, Any] | None = None,
         pricer: PriceUsage | None = None,
         model_map: Mapping[str, str] | None = None,
+        sandboxed: bool = False,
     ) -> None:
         self._args = tuple(args)
+        self._sandboxed = sandboxed
         self._base_environment = base_environment
         self._clock = clock
         self._compact_at_pct = compact_at_pct
@@ -544,9 +547,14 @@ class AgyTurnSequence(TurnProcessSequence):
             argv.extend((EFFORT_FLAG, spec.rung.effort))
         if self._session_id is not None:
             argv.extend((CONVERSATION_FLAG, self._session_id))
-        argv.extend(self._args)
+        argv.extend(self._session_args(spec))
         argv.extend((PRINT_FLAG, prompt))
         return tuple(argv)
+
+    def _session_args(self, spec: TurnSpec) -> tuple[str, ...]:
+        if not self._sandboxed:
+            return self._args
+        return sandboxed_args(self._args, turn_roots(spec.cwd, spec.run_dir, spec.add_dirs))
 
     def _remember_state(self, signals: Sequence[AgentSignal]) -> None:
         for signal in signals:

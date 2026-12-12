@@ -35,6 +35,7 @@ from shikiru.plugins.agents.agy.options import (
     MODEL_CATALOG_ARGS_DETAIL,
     MODEL_CATALOG_SELECTOR_FLAGS,
     MODEL_FLAG,
+    SANDBOX_ON,
     TESTED_AGY_VERSION,
     USAGE_ARGV,
     USAGE_TIMEOUT_SECONDS,
@@ -42,6 +43,7 @@ from shikiru.plugins.agents.agy.options import (
     AgyOptions,
     auto_compact_override,
 )
+from shikiru.plugins.agents.agy.sandbox import sandboxed_args, takeover_roots
 from shikiru.plugins.agents.agy.turn import AgyTurnSequence
 from shikiru.plugins.agents.agy.usage import parse_usage_windows
 from shikiru.plugins.agents.shared_settings import options_error
@@ -99,6 +101,7 @@ class AgyAgent:
             else UNKNOWN_BILLING_DECLARATION
         )
         self._cached_model_catalog: ModelCatalog | None = None
+        self._sandboxed = options.sandbox == SANDBOX_ON
 
     @property
     def billing_declaration(self) -> BillingDeclaration:
@@ -154,11 +157,11 @@ class AgyAgent:
             prices=prices,
             pricer=self._pricer,
             model_map=model_map,
+            sandboxed=self._sandboxed,
         )
 
     def interactive_command(self, session_id: str, run_dir: Path, rung: Rung) -> Sequence[str]:
         """Return Antigravity CLI's interactive resume command for a session and rung."""
-        del run_dir
         argv: list[str] = [
             _ENV_COMMAND,
             f"{AUTO_COMPACT_OVERRIDE_ENV_VAR}={self._compact_override()}",
@@ -170,7 +173,10 @@ class AgyAgent:
             argv.extend((MODEL_FLAG, rung.model))
         if rung.effort is not None:
             argv.extend((EFFORT_FLAG, rung.effort))
-        argv.extend(self._options.args)
+        if self._sandboxed:
+            argv.extend(sandboxed_args(self._options.args, takeover_roots(run_dir)))
+        else:
+            argv.extend(self._options.args)
         return tuple(argv)
 
     async def doctor(self, models: Sequence[str]) -> list[CheckResult]:
@@ -194,7 +200,7 @@ class AgyAgent:
     def headless(self) -> HeadlessAgent | None:
         """Return Antigravity CLI's schema-constrained headless client."""
         environment = {**self._subprocess_environment(), **self._compact_environment()}
-        return AgyHeadless(self._runner, environment)
+        return AgyHeadless(self._runner, environment, sandboxed=self._sandboxed)
 
     def _subprocess_environment(self) -> dict[str, str]:
         return dict(os.environ)

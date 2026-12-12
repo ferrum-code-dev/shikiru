@@ -640,12 +640,35 @@ Agents run with the Operator's privileges and environment. Claude Code defaults 
 `bypassPermissions`; Codex turns use `--dangerously-bypass-approvals-and-sandbox`. Muse defaults
 to `--trust-workspace --disable-sandbox --disable-approval`. Agents have the Operator's filesystem
 and network access, including outside the task worktree. Explicit Codex `options.args` replace its
-default arguments and must include the bypass flag to retain that access. Approval prompts are off because an
+default arguments and must include the bypass flag to retain that access. Antigravity CLI is
+unsandboxed by default; its `sandbox = "on"` option confines it as described under Antigravity CLI sandbox below. Approval prompts are off because an
 unattended turn has no one to answer an escalation. Worktree separation is a convention, not
 enforced host isolation. Owner-only state files protect against other local users, not an agent
 running as the Operator. Project instructions, provider tools and notification commands can execute with those
 privileges; reports/exports may contain sensitive project data. Agent review is assistance, not a
 correctness or security proof.
+
+### Antigravity CLI sandbox
+
+`[agents.agy.options] sandbox = "on"` runs Leader, Implementer and Helper calls, and interactive take-over,
+in Antigravity CLI's native sandbox (`--sandbox`, with `enableTerminalSandbox`, `toolPermission:
+"proceed-in-sandbox"` and `allowNonWorkspaceAccess: false` in a per-process `--settings` object). The
+session's `permissions.allow` rules are its only mounts: `write_file` for the task worktree, the
+repository's shared Git directory (`<common>` of a linked worktree), the task's run directory and the
+plans directory, and `read_file` for the Shikiru state directory and the Python prefixes that run
+`shikiru report`. The default session settings (`--dangerously-skip-permissions`, and
+`allowNonWorkspaceAccess: true`) are dropped in this mode, because a permission bypass lets
+sandboxed-out commands run unprompted; other `args` are kept. Live checks in a disposable repository with a
+linked worktree (Antigravity CLI 1.5.28, `claude-sonnet-5-5`, low effort) showed: a bypassed session
+wrote to `$HOME` unrestricted; with the bypass dropped the same write failed with `operation not
+permitted`; a sandboxed turn committed in the linked worktree, wrote a plan and a report under the
+run directory and submitted it with `shikiru report`, and a headless network request failed at DNS
+without stalling the turn. The commit and report also worked with the `.git` and interpreter rules
+removed, so those rules are explicit rather than proven necessary. Temporary directories stay writable
+inside the sandbox, so an unrelated scratch write there is not denied. An interactive take-over starts
+under the same settings and then shows Antigravity CLI's own trust prompt for a new folder; it was not
+exercised through a handback. `doctor --probe` runs its live turns with the configured options, so
+the probe exercises the configured mode.
 
 Implementation boundaries keep decisions auditable: pure domain rules; SQL in `store`; subprocesses
 through `process.SubprocessRunner`; time through `clock.Clock`; constructor-injected dependencies;
