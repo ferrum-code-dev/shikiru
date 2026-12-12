@@ -535,3 +535,8 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
 - [x] Reconcile anonymous stream writes without double-counting logged writes, and require matching per-model call counts before assigning a residual.
   - Acceptance: process-boundary cases cover overlapping anonymous writes, anonymous writes with an unlogged call, and equal command totals with mismatched model calls.
 - [x] Document that estimates cover only the usage Shikiru can price, and state the cache-write reconciliation rule in `docs/design.md`.
+
+### Antigravity CLI quota in Project usage (T-225)
+
+- [x] Show agy `usage --json` model-group windows in Project usage → Limits, display only.
+  - Acceptance: a fake-agy regression through the real Project usage popup shows both groups, duplicate window types, a percentage and an absent reset with no task recorded; a failed command or a sign-in without model groups shows `usage unavailable` with no figure; the read runs in the background once per `agent_limits_cache_seconds`; agy windows are never stored as quota readings, so blocks, reconciliation and ladder choice are unaffected.

@@ -36,11 +36,14 @@ from shikiru.plugins.agents.agy.options import (
     MODEL_CATALOG_SELECTOR_FLAGS,
     MODEL_FLAG,
     TESTED_AGY_VERSION,
+    USAGE_ARGV,
+    USAGE_TIMEOUT_SECONDS,
     VERSION_ARGV,
     AgyOptions,
     auto_compact_override,
 )
 from shikiru.plugins.agents.agy.turn import AgyTurnSequence
+from shikiru.plugins.agents.agy.usage import parse_usage_windows
 from shikiru.plugins.agents.shared_settings import options_error
 
 if TYPE_CHECKING:
@@ -51,6 +54,7 @@ if TYPE_CHECKING:
         AgentContext,
         HeadlessAgent,
         PriceUsage,
+        QuotaWindow,
         Rung,
         Turn,
         TurnSpec,
@@ -106,6 +110,19 @@ class AgyAgent:
         if self._cached_model_catalog is None:
             self._cached_model_catalog = await self._read_model_catalog()
         return self._cached_model_catalog
+
+    async def usage_limits(self) -> tuple[QuotaWindow, ...]:
+        """Return the model-group windows `agy usage --json` reports, for display only."""
+        try:
+            result = await self._runner.run(
+                USAGE_ARGV,
+                timeout=USAGE_TIMEOUT_SECONDS,
+                env=self._subprocess_environment(),
+                check=True,
+            )
+        except FileNotFoundError as error:
+            raise ShikiruError(str(error)) from error
+        return parse_usage_windows(result.stdout, self._clock.now())
 
     async def start_turn(self, spec: TurnSpec) -> Turn:
         """Start one fresh Antigravity CLI process-per-turn exchange."""

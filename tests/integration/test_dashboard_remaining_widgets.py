@@ -83,6 +83,7 @@ from tests.support.dashboard import (
     WidgetHostApp,
     fixed_settings,
     focus,
+    live_agent_limits,
     live_work_service,
     open_project_diagnostics,
     widget_context,
@@ -227,6 +228,7 @@ def _dashboard_views(
             reader, project_dir, live_settings, RoleViewTail(settings.dashboard.last_words_chars)
         ),
         work=live_work_service(clock, settings),
+        agent_limits=live_agent_limits(clock, settings),
     )
 
 

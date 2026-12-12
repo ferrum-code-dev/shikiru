@@ -833,6 +833,7 @@ class AgentUsageView:
     api_equivalent_cost_usd: float | None = None
     api_equivalent_cost_runs: int = 0
     unknown_cost_runs: int = 0
+    limits_unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -1063,6 +1064,14 @@ class DashboardViews(Protocol):
 
     def usage(self, task_id: str | None = None) -> list[AgentUsageView]:
         """Return project usage or usage recorded for one task."""
+        ...
+
+    def refresh_agent_limits(self) -> None:
+        """Start background reads of agents' display-only usage limits that are due; never waits."""
+        ...
+
+    def on_agent_limits_changed(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call `listener` when a limits read finishes, and return the function that removes it."""
         ...
 
     def quota_blocks(self) -> list[QuotaBlockView]:

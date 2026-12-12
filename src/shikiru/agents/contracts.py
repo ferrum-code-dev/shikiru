@@ -15,7 +15,7 @@ from shikiru.errors import ConfigError
 from shikiru.process import ignore_started
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
     from datetime import datetime, timedelta
     from pathlib import Path
 
@@ -505,6 +505,18 @@ class QuotaProbe(Protocol):
         never interrupts it. An unreadable source raises `ShikiruError`.
         """
         ...
+
+
+def usage_limits_for(agent: Agent) -> Callable[[], Awaitable[tuple[QuotaWindow, ...]]] | None:
+    """Return an agent's optional display-only usage limits reader, or `None` when it has none.
+
+    The windows are for the dashboard alone: they are never stored as quota readings, so they
+    cannot block dispatch, release a block or choose a ladder rung. The reader must be bounded.
+    """
+    reader: object = getattr(agent, "usage_limits", None)
+    if not callable(reader):
+        return None
+    return cast("Callable[[], Awaitable[tuple[QuotaWindow, ...]]]", reader)
 
 
 class ModelCatalogProvider(Protocol):

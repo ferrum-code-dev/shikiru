@@ -57,6 +57,7 @@ from tests.support.dashboard import (
     StubServices,
     enter_text,
     fixed_settings,
+    live_agent_limits,
     live_work_service,
     open_command_history,
 )
@@ -204,6 +205,7 @@ class WorkspaceRuntime:
                 RoleViewTail(self.settings.dashboard.last_words_chars),
             ),
             work=live_work_service(self.clock, self.settings),
+            agent_limits=live_agent_limits(self.clock, self.settings),
         )
         app_ref: list[DashboardApp] = []
         resolution_screen = resolution_factory(self.commands, self.queries, self.clock, self.reader)
