@@ -398,7 +398,7 @@ async def _exercise_paged_relationship_navigation(
 ) -> None:
     app = _task_detail_app(reader, project_dir, clock, StubServices())
     async with app.run_test(size=(110, 70)) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: bool(app.query("ListItem")), timeout=UI_WAIT_SECONDS)
         await _open_browser_task(app, pilot, tasks.superseded.title, tasks.superseded.id)
         panel = await _open_relationships(
             app.screen.query_one("#task-detail-panel", TaskDetailPanel), pilot
@@ -512,10 +512,12 @@ async def test_nested_family_navigation_returns_through_each_detail_to_the_selec
     app = _task_detail_app(reader, project_dir, clock, StubServices())
 
     async with app.run_test(size=(110, 70)) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: bool(app.query("ListItem")), timeout=UI_WAIT_SECONDS)
         search = app.query_one("#task-browser-search", Input)
         search.value = root.title
-        await pilot.pause()
+        await wait_until(
+            lambda: _search_filter_applied(app, root.title, root.id), timeout=SHORT_WAIT_SECONDS
+        )
         app.route_task_palette(root.id, TaskPaletteRoute.INSPECT)
         await wait_until(
             lambda: (
@@ -664,10 +666,13 @@ async def test_blocked_dependency_navigation_returns_to_the_original_browser_sel
     app = _task_detail_app(reader, project_dir, clock, services)
 
     async with app.run_test(size=(110, 70)) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: bool(app.query("ListItem")), timeout=UI_WAIT_SECONDS)
         search = app.query_one("#task-browser-search", Input)
         search.value = blocked.title
-        await pilot.pause()
+        await wait_until(
+            lambda: _search_filter_applied(app, blocked.title, blocked.id),
+            timeout=SHORT_WAIT_SECONDS,
+        )
         app.route_task_palette(blocked.id, TaskPaletteRoute.INSPECT)
         await wait_until(
             lambda: (
@@ -697,7 +702,10 @@ async def test_blocked_dependency_navigation_returns_to_the_original_browser_sel
             timeout=SHORT_WAIT_SECONDS,
         )
         await pilot.press("escape")
-        await pilot.pause()
+        await wait_until(
+            lambda: blocked.id in _static_text(app.query_one(f"#{TASK_DETAIL_IDENTITY}", Static)),
+            timeout=SHORT_WAIT_SECONDS,
+        )
 
         assert blocked.id in _static_text(app.query_one(f"#{TASK_DETAIL_IDENTITY}", Static))
         assert app.query_one("#task-browser-search", Input).value == blocked.title

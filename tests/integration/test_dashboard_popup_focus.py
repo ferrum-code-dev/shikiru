@@ -59,34 +59,35 @@ _OVERFLOWING_WORDS = 800
 _PROJECT_NAME = "popup-focus"
 
 
-async def _await_popup(app: DashboardApp, pilot: Pilot[None], origin: Screen[Any]) -> Screen[Any]:
-    await wait_until(lambda: app.screen is not origin, timeout=UI_WAIT_SECONDS)
-    await pilot.pause()
+async def _await_popup(app: DashboardApp, origin: Screen[Any]) -> Screen[Any]:
+    await wait_until(
+        lambda: app.screen is not origin and app.screen.is_mounted, timeout=UI_WAIT_SECONDS
+    )
     return origin
 
 
 async def _open_help(app: DashboardApp, pilot: Pilot[None]) -> Screen[Any]:
     origin = app.screen
     await pilot.press("?")
-    return await _await_popup(app, pilot, origin)
+    return await _await_popup(app, origin)
 
 
 async def _open_command_history(app: DashboardApp, pilot: Pilot[None]) -> Screen[Any]:
     origin = app.screen
     await open_command_history(pilot)
-    return await _await_popup(app, pilot, origin)
+    return await _await_popup(app, origin)
 
 
 async def _open_usage_details(app: DashboardApp, pilot: Pilot[None]) -> Screen[Any]:
     origin = app.screen
     await open_usage_details(pilot)
-    return await _await_popup(app, pilot, origin)
+    return await _await_popup(app, origin)
 
 
 async def _open_standalone_palette(app: DashboardApp, pilot: Pilot[None]) -> Screen[Any]:
     origin = app.screen
     await pilot.press("ctrl+p")
-    return await _await_popup(app, pilot, origin)
+    return await _await_popup(app, origin)
 
 
 _ROUTES = (
@@ -188,8 +189,12 @@ async def test_popup_starts_on_its_useful_control_and_closes_with_escape_or_its_
     target: str,
 ) -> None:
     async with popup_app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: popup_app.focused is not None, timeout=UI_WAIT_SECONDS)
         origin = await open_popup(popup_app, pilot)
+        await wait_until(
+            lambda: popup_app.focused is popup_app.screen.query_one(target),
+            timeout=UI_WAIT_SECONDS,
+        )
         assert popup_app.focused is popup_app.screen.query_one(target)
         await pilot.press("escape")
         await wait_until(lambda: popup_app.screen is origin, timeout=UI_WAIT_SECONDS)
@@ -225,7 +230,7 @@ async def test_popup_key_names_are_steel_blue_and_their_labels_are_not(
     label: str,
 ) -> None:
     async with popup_app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: popup_app.focused is not None, timeout=UI_WAIT_SECONDS)
         await open_popup(popup_app, pilot)
         widget = popup_app.screen.query_one(selector)
         assert set(foregrounds(widget, key)) == {STEEL_BLUE}
@@ -240,7 +245,7 @@ async def test_popup_bodies_and_task_lists_use_the_one_column_scrollbar(
     popup_app: DashboardApp,
 ) -> None:
     async with popup_app.run_test(size=_APP_SIZE) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: popup_app.focused is not None, timeout=UI_WAIT_SECONDS)
         home = popup_app.screen
         assert _scrollbar_width(popup_app.query_one("#task-browser-list", ListView)) == (
             SCROLLBAR_WIDTH
@@ -300,7 +305,7 @@ async def test_help_opens_on_its_context_tab_and_left_right_switch_the_keys_from
         focus_task=task_id if standalone else None,
     )
     async with app.run_test(size=_OVERFLOWING_HELP_SIZE) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: app.focused is not None, timeout=UI_WAIT_SECONDS)
         await pilot.press("?")
         await wait_until(
             lambda: bool(app.screen.query("#workspace-help-copy")), timeout=UI_WAIT_SECONDS
@@ -374,16 +379,18 @@ async def test_help_body_scrolls_from_its_initial_focus_without_resizing_the_fra
     popup_app: DashboardApp,
 ) -> None:
     async with popup_app.run_test(size=_OVERFLOWING_HELP_SIZE) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: popup_app.focused is not None, timeout=UI_WAIT_SECONDS)
         await pilot.press("?")
         await wait_until(
             lambda: bool(popup_app.screen.query("#workspace-help-scroll")),
             timeout=UI_WAIT_SECONDS,
         )
-        await pilot.pause()
         help_screen = popup_app.screen
         body = help_screen.query_one("#workspace-help-scroll", VerticalScroll)
         frame = help_screen.query_one("#workspace-help-frame")
+        await wait_until(
+            lambda: frame.region.height > 0 and body.max_scroll_y > 0, timeout=UI_WAIT_SECONDS
+        )
         frame_region = frame.region
         await pilot.press("pagedown")
         await wait_until(lambda: body.scroll_y > 0, timeout=UI_WAIT_SECONDS)

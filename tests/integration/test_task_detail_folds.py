@@ -350,8 +350,6 @@ async def test_clicking_fold_header_enters_its_list_and_closes_back_to_the_heade
             )
             header = _fold_header(panel, EVENTS_FOLD)
             await wait_until(partial(is_hit_at_center, pilot.app, header), timeout=UI_WAIT_SECONDS)
-            await pilot.pause()
-            await wait_until(partial(is_hit_at_center, pilot.app, header), timeout=UI_WAIT_SECONDS)
             click_offset = (header.size.width // 2, header.size.height // 2)
             assert await pilot.click(header, offset=click_offset)
             await wait_until(lambda: EVENTS_FOLD in panel.open_views, timeout=UI_WAIT_SECONDS)
@@ -359,8 +357,6 @@ async def test_clicking_fold_header_enters_its_list_and_closes_back_to_the_heade
                 lambda: _focused_stop(pilot) == TASK_DETAIL_TIMELINE_LIST,
                 timeout=UI_WAIT_SECONDS,
             )
-            await wait_until(partial(is_hit_at_center, pilot.app, header), timeout=UI_WAIT_SECONDS)
-            await pilot.pause()
             await wait_until(partial(is_hit_at_center, pilot.app, header), timeout=UI_WAIT_SECONDS)
             assert await pilot.click(header, offset=click_offset)
             await wait_until(lambda: EVENTS_FOLD not in panel.open_views, timeout=UI_WAIT_SECONDS)

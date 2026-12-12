@@ -1783,6 +1783,10 @@ async def test_focus_attention_up_and_down_keep_the_first_group_among_many(
             panel = app.query_one(EscalationsPanel)
             scroll = panel.query_one("#escalation-panels", VerticalScroll)
             await focus(pilot, panel)
+            await wait_until(
+                lambda: first_escalation_id in plain_text(scroll.query_one(Static).content),
+                timeout=UI_WAIT_SECONDS,
+            )
             await pilot.press(*("down" for _ in range(8)))
             await pilot.pause()
             assert first_escalation_id in plain_text(scroll.query_one(Static).content)

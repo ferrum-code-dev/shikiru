@@ -33,7 +33,7 @@ from tests.support.config import write_minimal_project
 from tests.support.dashboard import StubServices, WidgetHostApp, state_views, widget_context
 from tests.support.render import plain_text
 from tests.support.store import seed_task
-from tests.support.waiting import SHORT_WAIT_SECONDS, UI_WAIT_SECONDS, wait_until
+from tests.support.waiting import SHORT_WAIT_SECONDS, UI_WAIT_SECONDS, wait_for, wait_until
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -106,9 +106,12 @@ async def test_header_shows_project_name_engine_state_and_slots(
         reader, project_dir, FakeClock(START), services=StubServices(engine_running=True)
     )
     widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
-        text = _plain(widget.content)
+    async with WidgetHostApp(widget).run_test():
+        text = await wait_for(
+            lambda: _plain(widget.content),
+            lambda value: "Running 1 · Waiting 0" in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         assert "demo" in text
         assert "Engine running · Uptime unavailable" in text
         assert "Running 1 · Waiting 0" in text
@@ -172,9 +175,12 @@ async def test_header_preserves_stale_and_unavailable_checkout_facts(
             services=StubServices(repo_status_value=repo_status),
         )
         widget = cast("HeaderPanel", HeaderWidget().create(context))
-        async with WidgetHostApp(widget).run_test() as pilot:
-            await pilot.pause()
-            rendered = _plain(widget.content)
+        async with WidgetHostApp(widget).run_test():
+            rendered = await wait_for(
+                lambda current=widget: _plain(current.content),
+                lambda value, facts=expected_facts: all(fact in value for fact in facts),
+                timeout=UI_WAIT_SECONDS,
+            )
             assert re.search(r"SHIKIRU v\d+\.\d+\.\d+.* · demo", rendered)
             assert str(project_dir.resolve()) in rendered
             assert all(fact in rendered for fact in expected_facts)
@@ -304,9 +310,12 @@ async def test_header_shows_an_open_fault_streak_and_the_age_of_the_oldest_escal
 
     context = widget_context(reader, project_dir, FakeClock(START))
     widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
-        text = _plain(widget.content)
+    async with WidgetHostApp(widget).run_test():
+        text = await wait_for(
+            lambda: _plain(widget.content),
+            lambda value: "oldest escalation 0:00:00" in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         assert "engine tick: CommandFailed x3" in text
         assert "oldest escalation 0:00:00" in text
 
@@ -345,9 +354,12 @@ async def test_header_states_whether_the_base_is_published(
         services=StubServices(repo_status_value=checkout),
     )
     widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
-        rendered = _plain(widget.content)
+    async with WidgetHostApp(widget).run_test():
+        rendered = await wait_for(
+            lambda: _plain(widget.content),
+            lambda value: expected in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         assert expected in rendered
         assert ("✓ in sync with origin" in rendered) is in_sync
 
@@ -471,9 +483,12 @@ async def test_header_shows_the_push_time_only_while_the_remote_is_configured(
         services=StubServices(repo_status_value=checkout),
     )
     widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
-        rendered = _plain(widget.content)
+    async with WidgetHostApp(widget).run_test():
+        rendered = await wait_for(
+            lambda: _plain(widget.content),
+            lambda value: "origin unavailable" in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         assert "origin unavailable" in rendered
         assert ("push at" in rendered) is push_time_shown
 
@@ -503,9 +518,12 @@ async def test_strips_shows_the_active_task_at_its_current_step(
 
     context = widget_context(reader, project_dir, FakeClock(START))
     widget = cast("StripsPanel", StripsWidget().create(context))
-    async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
-        text = _plain(widget.content)
+    async with WidgetHostApp(widget).run_test():
+        text = await wait_for(
+            lambda: _plain(widget.content),
+            lambda value: task_id in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         assert task_id in text
         assert "Implement" in text
 
@@ -519,9 +537,12 @@ async def test_strips_shows_only_a_triage_panel_before_the_mode_is_decided(
 
     context = widget_context(reader, project_dir, FakeClock(START))
     widget = cast("StripsPanel", StripsWidget().create(context))
-    async with WidgetHostApp(widget).run_test() as pilot:
-        await pilot.pause()
-        text = _plain(widget.content)
+    async with WidgetHostApp(widget).run_test():
+        text = await wait_for(
+            lambda: _plain(widget.content),
+            lambda value: task_id in value,
+            timeout=UI_WAIT_SECONDS,
+        )
         assert task_id in text
         assert "Triage" in text
         assert "Implement" not in text
@@ -537,9 +558,12 @@ async def test_strips_renders_the_narrow_form_in_a_narrow_pane(
 
     context = widget_context(reader, project_dir, FakeClock(START))
     widget = cast("StripsPanel", StripsWidget().create(context))
-    async with WidgetHostApp(widget).run_test(size=(30, 24)) as pilot:
-        await pilot.pause()
-        text = _plain(widget.content)
+    async with WidgetHostApp(widget).run_test(size=(30, 24)):
+        text = await wait_for(
+            lambda: _plain(widget.content),
+            bool,
+            timeout=UI_WAIT_SECONDS,
+        )
         assert "|" not in text
         for line in text.splitlines():
             assert cell_len(line) <= 30

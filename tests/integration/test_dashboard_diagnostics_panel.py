@@ -442,7 +442,21 @@ async def test_every_configured_diagnostics_widget_is_rendered_in_configured_ord
             ENGINE_SECTION_ID,
             *expected_ids,
         ]
-        await pilot.pause()
+        screen = app.screen
+        await wait_until(
+            lambda: all(
+                _section_lines(screen, section_id)
+                for section_id in (RESOURCES_SECTION_ID, ENGINE_SECTION_ID, *expected_ids)
+            ),
+            timeout=_WAIT_SECONDS,
+        )
+        await wait_until(
+            lambda: (
+                all(heading in _exported_text(app) for heading in ("Resources", "Engine"))
+                and ("Docker" in _exported_text(app)) is ("docker" in expected_ids)
+            ),
+            timeout=_WAIT_SECONDS,
+        )
         screen_text = _exported_text(app)
         assert ("Docker" in screen_text) is ("docker" in expected_ids)
         assert "not configured" not in screen_text
@@ -534,7 +548,10 @@ async def test_the_popup_is_usable_at_the_smallest_terminal_size(
         seen: list[str] = []
         for offset in range(int(content.max_scroll_y) + 1):
             content.scroll_to(y=offset, animate=False, immediate=True)
-            await pilot.pause()
+            await wait_until(
+                lambda offset=offset: content.scroll_y == offset, timeout=_WAIT_SECONDS
+            )
+            await pilot.wait_for_scheduled_animations()
             seen.append(_exported_text(app))
         reached = " ".join(seen)
         for fact in ("Resources", "Host", "Engine", "Not", "running", "None open", "Disk"):
@@ -591,9 +608,10 @@ async def _wait_for_settled_cards(app: DashboardApp, pilot: Pilot[None], count: 
 
 
 async def _toggle_details(app: DashboardApp, pilot: Pilot[None], card: int) -> None:
-    await focus(pilot, app.screen.query(FaultCard)[card].query_one("CollapsibleTitle"))
+    fault_card = app.screen.query(FaultCard)[card]
+    await focus(pilot, fault_card.query_one("CollapsibleTitle"))
     await pilot.press("enter")
-    await pilot.pause()
+    await wait_until(lambda: not fault_card.query_one(Collapsible).collapsed, timeout=_WAIT_SECONDS)
 
 
 async def test_each_fault_is_a_card_whose_details_open_independently(

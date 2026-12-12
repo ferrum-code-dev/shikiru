@@ -387,7 +387,6 @@ async def test_doctor_report_renders_after_an_attempt_before_layout(
         report_widget.update("")
         app._doctor_report_width = None  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         page.display = False
-        await pilot.pause()
         app._update_doctor_report()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         page.display = True
         await wait_until(lambda: bool(doctor_text(report_widget).strip()), timeout=UI_WAIT_SECONDS)

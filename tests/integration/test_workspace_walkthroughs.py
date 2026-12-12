@@ -439,7 +439,6 @@ async def test_fake_agent_workspace_finds_verdict_and_applies_contextual_message
             await pilot.press("/")
             assert app.focused is search
             search.value = title
-            await pilot.pause()
             await runtime.wait_for(lambda: bool(app.query_one(f"#task-row-{task_id}")))
             task_list = app.query_one("#task-browser-list", ListView)
             await pilot.press("enter")
