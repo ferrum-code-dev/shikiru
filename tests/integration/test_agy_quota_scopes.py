@@ -190,11 +190,11 @@ async def test_each_group_window_is_recorded_under_its_own_scope(
     quotas = QuotaStore(connection)
     assert sorted(window.name for window in quotas.windows_for(_GEMINI)) == [
         f"{_GEMINI_GROUP} 5h",
-        f"{_GEMINI_GROUP} weekly",
+        f"{_GEMINI_GROUP} 7d",
     ]
     assert sorted(window.name for window in quotas.windows_for(_CLAUDE_GPT)) == [
         f"{_CLAUDE_GROUP} 5h",
-        f"{_CLAUDE_GROUP} weekly",
+        f"{_CLAUDE_GROUP} 7d",
     ]
     assert quotas.windows_for(_AGENT_WIDE) == []
 

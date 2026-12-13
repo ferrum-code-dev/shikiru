@@ -16,6 +16,8 @@ from shikiru.agents.contracts import (
     COST_BASIS_API_EQUIVALENT,
     COST_BASIS_BILLED,
     COST_BASIS_UNKNOWN,
+    QUOTA_WINDOW_FIVE_HOUR,
+    QUOTA_WINDOW_SEVEN_DAY,
 )
 from shikiru.domain.escalation import escalation_reason_label
 from shikiru.domain.levels import UsageLevel
@@ -92,6 +94,7 @@ USAGE_TOKENS_UNKNOWN = "tokens unknown"
 USAGE_COST_UNKNOWN = "cost unknown"
 USAGE_RESETS_WORD = "resets"
 USAGE_UNAVAILABLE_TEXT = "usage unavailable"
+GROUP_HEADER_INDENT = 2
 USAGE_RESET_UNKNOWN = "unknown"
 RESOURCE_FAILED = "failed"
 RESOURCE_UNAVAILABLE = "unavailable"
@@ -1116,25 +1119,64 @@ class AgentQuotaLimits:
         windows = [(usage.agent, quota) for usage in self.usages for quota in usage.quotas]
         observed = {quota.observed_ago for _, quota in windows}
         shared = len(observed) == 1
-        rows: list[Row] = []
+        entries: list[Row | Text] = []
         for usage in self.usages:
             if not usage.quotas:
                 unavailable = grey(USAGE_UNAVAILABLE_TEXT)
-                rows.append((Text(usage.agent, style=_BOLD_PRIMARY), (unavailable,)))
+                entries.append((Text(usage.agent, style=_BOLD_PRIMARY), (unavailable,)))
                 continue
-            for index, quota in enumerate(usage.quotas):
-                label = Text(usage.agent, style=_BOLD_PRIMARY) if index == 0 else Text()
-                gauge = Gauge(quota.name, quota.used_pct, self.warn_pct, self.alert_pct).render()
-                gauge.append(f" {USAGE_RESETS_WORD} {quota.resets_in}", style=SECONDARY_TEXT_COLOR)
-                if not shared:
-                    gauge.append(
-                        f" · {observed_text(quota.observed_ago)}", style=SECONDARY_TEXT_COLOR
-                    )
-                rows.append((label, (gauge,)))
-        label_width = max(cell_len(label.plain) for label, _ in rows)
-        yield labelled_rows(rows, options.max_width, label_width)
+            entries.extend(self._agent_entries(usage, shared))
+        label_width = max((cell_len(usage.agent) for usage in self.usages), default=0)
+        yield _limit_lines(entries, options.max_width, label_width)
         if shared:
             yield grey(observed_text(next(iter(observed))))
+
+    def _agent_entries(self, usage: _AgentQuotas, shared: bool) -> list[Row | Text]:
+        grouped = any(_split_window_name(quota.name)[0] for quota in usage.quotas)
+        entries: list[Row | Text] = []
+        if grouped:
+            entries.append(Text(usage.agent, style=_BOLD_PRIMARY))
+        current_group = ""
+        for index, quota in enumerate(usage.quotas):
+            group, window = _split_window_name(quota.name)
+            if group and group != current_group:
+                header = " " * GROUP_HEADER_INDENT + group
+                entries.append(grey(header))
+            current_group = group
+            label = Text(usage.agent, style=_BOLD_PRIMARY) if index == 0 and not grouped else Text()
+            entries.append((label, (self._gauge(quota, window, shared),)))
+        return entries
+
+    def _gauge(self, quota: _QuotaWindow, window: str, shared: bool) -> Text:
+        gauge = Gauge(window, quota.used_pct, self.warn_pct, self.alert_pct).render()
+        gauge.append(f" {USAGE_RESETS_WORD} {quota.resets_in}", style=SECONDARY_TEXT_COLOR)
+        if not shared:
+            gauge.append(f" · {observed_text(quota.observed_ago)}", style=SECONDARY_TEXT_COLOR)
+        return gauge
+
+
+def _split_window_name(name: str) -> tuple[str, str]:
+    for window in (QUOTA_WINDOW_FIVE_HOUR, QUOTA_WINDOW_SEVEN_DAY):
+        suffix = f" {window}"
+        if name.endswith(suffix):
+            return name.removesuffix(suffix), window
+    return "", name
+
+
+def _limit_lines(entries: Sequence[Row | Text], width: int, label_width: int) -> RenderableType:
+    blocks: list[RenderableType] = []
+    rows: list[Row] = []
+    for entry in entries:
+        if isinstance(entry, Text):
+            if rows:
+                blocks.append(labelled_rows(rows, width, label_width))
+                rows = []
+            blocks.append(entry)
+        else:
+            rows.append(entry)
+    if rows:
+        blocks.append(labelled_rows(rows, width, label_width))
+    return Group(*blocks)
 
 
 @dataclass(frozen=True)

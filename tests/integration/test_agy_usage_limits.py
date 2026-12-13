@@ -31,10 +31,13 @@ _USAGE_JSON = (
     Path(__file__).parents[1] / "fixtures" / "agents" / "agy" / "usage_two_groups.json"
 ).read_text(encoding="utf-8")
 _LIMITS = [
-    f"agy Gemini Models weekly {GAUGE_GLYPHS[1]} 25% resets 6d 15h 24m",
-    f"    Gemini Models 5h {GAUGE_GLYPHS[2]} 50% resets 1d 1h 12m",
-    f"    Claude and GPT models weekly {GAUGE_GLYPHS[0]} 0% resets unknown",
-    f"    Claude and GPT models 5h {GAUGE_GLYPHS[0]} 10% resets 1d 1h 47m",
+    "agy",
+    "  Gemini Models",
+    f"    5h {GAUGE_GLYPHS[2]} 50% resets 1d 1h 12m",
+    f"    7d {GAUGE_GLYPHS[1]} 25% resets 6d 15h 24m",
+    "  Claude and GPT models",
+    f"    5h {GAUGE_GLYPHS[0]} 10% resets 1d 1h 47m",
+    f"    7d {GAUGE_GLYPHS[0]} 0% resets unknown",
     "observed now",
 ]
 _UNAVAILABLE = ["agy usage unavailable"]

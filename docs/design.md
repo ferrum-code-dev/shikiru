@@ -622,7 +622,8 @@ and quota readings can be stale. A window whose known reset has passed shows as 
 `resets unknown`) until a newer reading replaces it; stored readings still drive blocks and JSON.
 Antigravity CLI's model-group windows come from `agy usage --json`, read by a plugin's optional
 `usage_limits()` capability in the background and cached for `[dashboard] agent_limits_cache_seconds`.
-They show as Limits rows, one per group and window, with `usage unavailable` when a read fails. The
+They show as Limits rows: the agent's name on its own line, then each group as an indented header
+with its `5h` row followed by its `7d` row, and `usage unavailable` when a read fails. The
 popup reads them for display only and stores nothing; the quota probe above reads the same report
 only while a block is in effect, and stores each group's windows under its group scope.
 An active quota block shows as a banner in the home usage section
