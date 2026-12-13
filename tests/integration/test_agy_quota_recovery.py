@@ -10,7 +10,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from shikiru.agents.contracts import RUNTIME_DEFAULT_MODEL, FailureKind, Rung, Usage
+from shikiru.agents.contracts import (
+    QUOTA_WINDOW_FIVE_HOUR,
+    QUOTA_WINDOW_SEVEN_DAY,
+    RUNTIME_DEFAULT_MODEL,
+    FailureKind,
+    Rung,
+    Usage,
+)
 from shikiru.agents.registry import AgentRegistry
 from shikiru.config.loader import load_settings
 from shikiru.domain.events import EventKind
@@ -46,6 +53,7 @@ _START = datetime(2026, 12, 13, tzinfo=UTC)
 _WEEKLY_RESET = _START + timedelta(days=2)
 _FIVE_HOUR_RESET = _START + timedelta(hours=5)
 _RESETS = {"weekly": _WEEKLY_RESET, "5h": _FIVE_HOUR_RESET}
+_STORED_NAMES = {"weekly": QUOTA_WINDOW_SEVEN_DAY, "5h": QUOTA_WINDOW_FIVE_HOUR}
 _AGY_PROJECT = "\n[agents.agy]\n"
 _GEMINI_GROUP = "Gemini Models"
 _CLAUDE_GROUP = "Claude and GPT models"
@@ -192,10 +200,10 @@ async def test_exhausting_a_group_reads_usage_once_and_moves_to_the_other_group(
     assert gemini_block.until == _WEEKLY_RESET + QUOTA_MARGIN
     assert quotas.block_for(_CLAUDE_SCOPE) is None
     assert {window.name for window in quotas.windows_for(_GEMINI_SCOPE)} == {
-        f"{_GEMINI_GROUP} {window}" for window in _RESETS
+        f"{_GEMINI_GROUP} {_STORED_NAMES[window]}" for window in _RESETS
     }
     assert {window.name for window in quotas.windows_for(_CLAUDE_SCOPE)} == {
-        f"{_CLAUDE_GROUP} {window}" for window in _RESETS
+        f"{_CLAUDE_GROUP} {_STORED_NAMES[window]}" for window in _RESETS
     }
 
 

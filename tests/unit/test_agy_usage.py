@@ -35,10 +35,10 @@ def test_fixture_reports_one_window_per_group_bucket_with_used_percent_and_optio
     windows = parse_usage_windows(_FIXTURE.read_text(encoding="utf-8"), _OBSERVED)
 
     assert [(window.name, round(window.used_pct, 6), window.resets_at) for window in windows] == [
-        ("Gemini Models weekly", 25.0, datetime(2026, 12, 18, 15, 24, 55, tzinfo=UTC)),
         ("Gemini Models 5h", 50.0, datetime(2026, 12, 13, 1, 12, 47, tzinfo=UTC)),
-        ("Claude and GPT models weekly", 0.0, None),
+        ("Gemini Models 7d", 25.0, datetime(2026, 12, 18, 15, 24, 55, tzinfo=UTC)),
         ("Claude and GPT models 5h", 10.0, datetime(2026, 12, 13, 1, 47, 19, tzinfo=UTC)),
+        ("Claude and GPT models 7d", 0.0, None),
     ]
     assert {window.observed_at for window in windows} == {_OBSERVED}
 
