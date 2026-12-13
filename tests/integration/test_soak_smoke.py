@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from shikiru.domain.tasks import Mode
@@ -14,6 +16,9 @@ from tests.soak.model import (
     TaskPlan,
 )
 from tests.soak.scenarios import Schedule, Submission
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _TIMEOUT_240_SECONDS = 240
 
@@ -42,9 +47,15 @@ def _schedule(_seed: str, _mode: IntegrationMode, _intake: float) -> Schedule:
 
 
 @pytest.mark.timeout(_TIMEOUT_240_SECONDS)
-async def test_a_short_soak_with_an_engine_kill_ends_with_every_invariant_held() -> None:
+async def test_a_short_soak_with_an_engine_kill_ends_with_every_invariant_held(
+    tmp_path: Path,
+) -> None:
     result: SoakResult = await run_soak(
-        SEED, timing=TIMING, modes=(IntegrationMode.MERGE,), schedule_for=_schedule
+        SEED,
+        timing=TIMING,
+        modes=(IntegrationMode.MERGE,),
+        schedule_for=_schedule,
+        workspace=tmp_path / "soak",
     )
 
     assert [str(violation) for _, violation in result.reporter.violations] == []
