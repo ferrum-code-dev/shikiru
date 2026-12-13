@@ -576,3 +576,12 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Acceptance: the 13 listed files (271 tests) pass on `in_process_undecorated_engine_env` or, for the scheduler test that drives real turns, `in_process_engine_env`; `test_engine_report_handoff.py`, `test_turn_processes.py` and `test_agent_sdk_turn.py` keep the subprocess fake.
 - [x] Keep the `shikiru report` command as a subprocess, so report submission still runs the real CLI.
   - Acceptance: the in-process turn submits reports through `shikiru report` with the turn's environment; `ProcessOnlyStepError` refuses the two steps that need a real process.
+
+### Noisy real-OS integration tests (T-220)
+
+- [x] Replace the endless CPU burner in the ResourceSampler integration test with two burners that each spin for 0.1 CPU-second and then block until the test kills them.
+  - Acceptance: `tests/integration/test_resource_sampler_cpu.py` contains no `while True` loop, no burner exits before the test kills it, and it passes in repeated serial runs (about 0.5 s each) and under `-n 4`; a busy child's first sample and its replacement's first sample stay above zero and below 1.5 times one core's share.
+- [x] Scale the SQLite lock wait in the command lock test with `scaled`.
+  - Acceptance: `PRAGMA busy_timeout` is set to the scaled 50 ms; the test still expects a Shikiru database error while another connection holds the write lock. `wait_until` already scales its own timeouts, so the other waits in `test_operator_services.py` are unchanged.
+- [x] Run CLI routing, selection, quoting and error-path attach tests over pipes with a fake `tmux`, keeping a real PTY for the tmux-attachment boundary.
+  - Acceptance: the attach CLI tests that used to attach through a PTY now run through `SubprocessRunner.run` with stdin input; the ambiguous-selection retry test asserts the guarded `attach-session` target from the fake `tmux` capture. Real PTYs remain only in tests that need a live tmux client (managed attach, no-op attach, busy refusal, concurrent admission, guarded switch, remote admission) and in the Ctrl-C-at-the-prompt test, because the interrupt is delivered by the terminal driver.
