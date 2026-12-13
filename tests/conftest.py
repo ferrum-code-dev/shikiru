@@ -14,9 +14,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from shikiru.process import SubprocessRunner
+from tests.support.e2e_root import E2E_PROJECTS_PARENT
 from tests.support.fake_cli_environment import is_fake_cli_variable
 from tests.support.shards import SHARD_OPTION, Shard, parse_shard
 from tests.support.spawn_hook import spawn_hook
+from tests.support.state_guard import confine_state_databases
 from tests.support.waiting import SHORT_WAIT_SECONDS, scaled
 from tests.support.xdist_workers import CPUS_PER_WORKER_ENV, worker_count
 
@@ -138,6 +140,13 @@ def local_timezone(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], 
 def colour_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep Textual from monochrome-filtering renders in tests that assert rendered colours."""
     monkeypatch.delenv("NO_COLOR", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def state_databases_confined(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    confine_state_databases(monkeypatch, (tmp_path_factory.getbasetemp(), E2E_PROJECTS_PARENT))
 
 
 @pytest.fixture(autouse=True, scope="session")
