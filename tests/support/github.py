@@ -105,7 +105,9 @@ class FakeGitHub:
     def argv(self, subcommand: str) -> list[list[str]]:
         """The argv of every `gh pr <subcommand>` call, failed and blocked ones included."""
         log = self.state / fake_gh.CALLS_LOG
-        lines = log.read_text().splitlines() if log.exists() else []
+        text = log.read_text() if log.exists() else ""
+        complete, _, _ = text.rpartition("\n")
+        lines = complete.splitlines() if complete else []
         prefix = [fake_gh.PR_COMMAND, subcommand]
         calls = [json.loads(line) for line in lines]
         return [call for call in calls if call[: len(prefix)] == prefix]
