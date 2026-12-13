@@ -17,6 +17,7 @@ from shikiru.domain.tasks import EscalationReason, Hold, Mode, Status
 from shikiru.plugins.widgets.header import HeaderPanel, HeaderWidget
 from shikiru.plugins.widgets.queue import QueuePanel, QueueWidget
 from shikiru.plugins.widgets.strips import StripsPanel, StripsWidget
+from shikiru.process import ProcessIdentity
 from shikiru.store.escalations import EscalationStore
 from shikiru.store.events import EventLog
 from shikiru.store.pushes import PushTargets
@@ -122,6 +123,41 @@ async def test_header_shows_project_name_engine_state_and_slots(
         assert "untracked count unavailable" in text
         assert "+1/-0" not in text
         assert "2 dirty" not in text
+
+
+async def test_header_shows_engine_uptime_while_running_and_the_last_run_after_it_stops(
+    connection: Connection, reader: StateReader, tmp_path: Path
+) -> None:
+    project_dir = write_minimal_project(tmp_path)
+    clock = FakeClock(START)
+    identity = ProcessIdentity(4321, 1_700_000_000.0)
+    engine_data = {
+        "engine_pid": identity.pid,
+        "engine_process_started_at": identity.started_at,
+    }
+    events = EventLog(connection, clock)
+    events.append(EventKind.ENGINE_STARTED, message="engine started", data=engine_data)
+    clock.advance(12)
+
+    running = widget_context(
+        reader,
+        project_dir,
+        clock,
+        services=StubServices(engine_running=True, engine_process_identity=identity),
+    )
+    running_widget = cast("HeaderPanel", HeaderWidget().create(running))
+    async with WidgetHostApp(running_widget).run_test():
+        await wait_until(
+            lambda: "Uptime 12s" in _plain(running_widget.content), timeout=SHORT_WAIT_SECONDS
+        )
+
+    events.append(EventKind.ENGINE_STOPPED, message="engine stopped", data=engine_data)
+    stopped = widget_context(reader, project_dir, clock, services=StubServices())
+    stopped_widget = cast("HeaderPanel", HeaderWidget().create(stopped))
+    async with WidgetHostApp(stopped_widget).run_test():
+        await wait_until(
+            lambda: "Last 12s" in _plain(stopped_widget.content), timeout=SHORT_WAIT_SECONDS
+        )
 
 
 async def test_header_preserves_stale_and_unavailable_checkout_facts(

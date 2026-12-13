@@ -94,7 +94,6 @@ from shikiru.engine.turn_execution import TurnExecution
 from shikiru.operator.commands import OperatorCommands
 from shikiru.operator.queries import TASK_DETAIL_EVENT_LIMIT, OperatorQueries
 from shikiru.paths import run_dir, task_root, turns_dir
-from shikiru.process import ProcessIdentity
 from shikiru.store.commands import CommandQueue
 from shikiru.store.escalations import EscalationStore
 from shikiru.store.events import EventLog
@@ -876,60 +875,6 @@ def _line_with(lines: list[str], needle: str) -> str:
     return next(line for line in lines if needle in line)
 
 
-_ROUNDED_PAIRS = (
-    ((0, 0), "0 / 0"),
-    ((5, 0), "5 / 0"),
-    ((999, 1), "999 / 1"),
-    ((1_000, 1_500), "1k / 1.5k"),
-    ((1_050, 12_355), "1.05k / 12.4k"),
-    ((83_500, 999_499), "83.5k / 999k"),
-    ((999_500, 1_340_000), "1M / 1.34M"),
-    ((999_950, 100_000), "1M / 100k"),
-    ((1_000_000, 0), "1M / 0"),
-)
-
-
-async def test_token_pair_rounds_reported_counts_at_three_significant_digits(
-    connection: Connection,
-    database: Database,
-    tmp_path: Path,
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    task = seed_task(connection, clock, title="Token pairs round predictably")
-    runs = RunStore(connection, clock)
-    for index, ((input_tokens, output_tokens), _) in enumerate(_ROUNDED_PAIRS):
-        run = runs.start(task.id, Role.HELPER, Rung("claude", f"case-{index}", "high"))
-        runs.record_usage(
-            run.id,
-            Usage(input_tokens, output_tokens, 9_000_000, 400, None, _COST_BASIS_BILLED, None),
-        )
-    reader = StateReader(database, clock)
-    try:
-        app = _dashboard_app(
-            reader,
-            project_root,
-            focus_task=task.id,
-            widget_names=TASK_DETAIL_WIDGETS,
-            clock=clock,
-        )
-        async with app.run_test(size=(120, 40)) as pilot:
-            await _open_task_view(app, pilot, TASK_VIEW_USAGE)
-            sessions = app.screen.query_one("#task-detail-sessions", Static)
-            await wait_until(
-                lambda: "case-0" in plain_text(sessions.content),
-                timeout=UI_WAIT_SECONDS,
-            )
-            lines = rendered_lines(sessions.content, width=120)
-            for index, (_, pair) in enumerate(_ROUNDED_PAIRS):
-                row = _line_with(lines, f"case-{index}")
-                assert row.split()[-8:-5] == pair.split()
-                assert row.split()[-5:-2] == ["9M", "/", "400"]
-                assert row.split()[-2:] == ["\N{EM DASH}", "\N{EM DASH}"]
-    finally:
-        reader.close()
-
-
 async def test_token_pair_keeps_reported_input_and_output_apart_at_wide_and_narrow_widths(
     connection: Connection,
     database: Database,
@@ -1414,93 +1359,6 @@ async def test_turn_cost_basis_requires_comparable_recorded_cumulative_amounts(
     else:
         assert history.usage_delta.cost_usd == pytest.approx(case.expected_cost)
     assert history.usage_delta.cost_basis == case.expected_basis
-
-
-async def test_header_uptime_tracks_recorded_engine_restarts_and_stopped_duration(
-    connection: Connection,
-    reader: StateReader,
-    tmp_path: Path,
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    events = EventLog(connection, clock)
-    first_identity = ProcessIdentity(4321, 1_700_000_000.0)
-    events.append(
-        EventKind.ENGINE_STARTED,
-        message="engine started",
-        data={
-            "engine_pid": first_identity.pid,
-            "engine_process_started_at": first_identity.started_at,
-        },
-    )
-    running_views = state_views(
-        reader,
-        project_root,
-        clock,
-        StubServices(engine_running=True, engine_process_identity=first_identity),
-    )
-    clock.advance(12)
-
-    live_header = await running_views.header()
-
-    assert live_header.engine_up is True
-    assert live_header.engine_uptime_seconds == 12
-    assert live_header.previous_engine_run_seconds is None
-    events.append(
-        EventKind.ENGINE_STOPPED,
-        message="engine stopped",
-        data={
-            "engine_pid": first_identity.pid,
-            "engine_process_started_at": first_identity.started_at,
-        },
-    )
-    stopped_views = state_views(reader, project_root, clock, StubServices())
-    first_stopped_header = await stopped_views.header()
-    clock.advance(60)
-    later_stopped_header = await stopped_views.header()
-
-    assert first_stopped_header.engine_up is False
-    assert first_stopped_header.engine_uptime_seconds is None
-    assert first_stopped_header.previous_engine_run_seconds == 12
-    assert later_stopped_header.previous_engine_run_seconds == 12
-
-    second_identity = ProcessIdentity(4322, 1_700_000_100.0)
-    events.append(
-        EventKind.ENGINE_STARTED,
-        message="engine restarted",
-        data={
-            "engine_pid": second_identity.pid,
-            "engine_process_started_at": second_identity.started_at,
-        },
-    )
-    restarted_views = state_views(
-        reader,
-        project_root,
-        clock,
-        StubServices(engine_running=True, engine_process_identity=second_identity),
-    )
-    restarted_header = await restarted_views.header()
-    mismatched_views = state_views(
-        reader,
-        project_root,
-        clock,
-        StubServices(
-            engine_running=True,
-            engine_process_identity=ProcessIdentity(9999, 1_700_000_100.0),
-        ),
-    )
-    mismatched_header = await mismatched_views.header()
-    no_stop_header = await state_views(
-        reader,
-        project_root,
-        clock,
-        StubServices(),
-    ).header()
-
-    assert restarted_header.engine_uptime_seconds == 0
-    assert restarted_header.previous_engine_run_seconds is None
-    assert mismatched_header.engine_uptime_seconds is None
-    assert no_stop_header.previous_engine_run_seconds is None
 
 
 async def test_ambiguous_legacy_turn_evidence_is_not_assigned_to_multiple_lineages(

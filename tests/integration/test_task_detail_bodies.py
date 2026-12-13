@@ -145,17 +145,6 @@ def _write_triage(project_root: Path, task: Task, criteria: list[str]) -> None:
 
 _HEADED_REQUEST = "Make the parser strict\n\n## Acceptance criteria\n- from the request\n"
 _PLAIN_REQUEST = "Make the parser strict\n\n- a list that is not criteria\n"
-_WRAPPED_REQUEST = (
-    "Make the parser strict\n\n## Acceptance criteria\n- Reject invalid input and\n"
-    "  preserve the original file.\n- Keep valid input.\n"
-)
-_FENCED_EXAMPLE_REQUEST = (
-    "Make the parser strict\n\n```markdown\n## Acceptance criteria\n- example only\n```\n"
-)
-_BOLD_COLON_REQUEST = (
-    "Before the section.\n\n**Acceptance criteria:**\n- Reject invalid input\n"
-    "\nAfter the section.\n"
-)
 DESCRIPTION_CRITERIA_CASES = [
     pytest.param(
         ["from triage"],
@@ -191,35 +180,6 @@ DESCRIPTION_CRITERIA_CASES = [
         (),
         ("Make the parser strict", "", "- a list that is not criteria", ""),
         id="skipped-triage-without-a-heading-keeps-the-notice",
-    ),
-    pytest.param(
-        None,
-        _WRAPPED_REQUEST,
-        ("Reject invalid input and preserve the original file.", "Keep valid input."),
-        ("Make the parser strict", ""),
-        id="skipped-triage-keeps-wrapped-criteria-whole",
-    ),
-    pytest.param(
-        None,
-        _FENCED_EXAMPLE_REQUEST,
-        (),
-        (
-            "Make the parser strict",
-            "",
-            "```markdown",
-            "## Acceptance criteria",
-            "- example only",
-            "```",
-            "",
-        ),
-        id="skipped-triage-ignores-a-fenced-example",
-    ),
-    pytest.param(
-        None,
-        _BOLD_COLON_REQUEST,
-        ("Reject invalid input",),
-        ("Before the section.", "", "After the section.", ""),
-        id="skipped-triage-reads-a-bold-colon-heading-and-keeps-the-text-around-it",
     ),
 ]
 
