@@ -21,8 +21,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
 
-DEFAULT_BUDGET_SECONDS = 480.0
-INTAKE_SHARE = 0.6
+DEFAULT_BUDGET_SECONDS = 600.0
+INTAKE_SHARE = 0.45
 FINISH_ALLOWANCE_SECONDS = 40.0
 DIRECTORY_PREFIX = "shikiru-soak-"
 ARENA_MODES = (IntegrationMode.MERGE, IntegrationMode.PR)

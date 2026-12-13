@@ -753,6 +753,8 @@ class PullRequest:
             message = f"{request.task_id} has no accepted pull request description; retry review"
             raise MissingPullRequestDescription(message)
         lease = await self._publication_lease(request, branch_sha)
+        if self._feedback is not None:
+            self._feedback.record_pushed(request.task_id, repo.branch, branch_sha)
         try:
             await self._git.push(self._project_root, self._remote, repo.branch, lease=lease)
         except CommandFailed, CommandTimeoutError:
@@ -814,7 +816,17 @@ class PullRequest:
                 raise FeedbackPending
             message = f"remote head {lease} has not been accepted for {repo.branch}"
             raise IntegrationBlocked(message)
-        if opened is None and lease is not None and lease != branch_sha:
+        known_branch_heads: set[str] = (
+            self._feedback.known_heads(request.task_id, repo.branch)
+            if self._feedback is not None
+            else set()
+        )
+        if (
+            opened is None
+            and lease is not None
+            and lease != branch_sha
+            and lease not in known_branch_heads
+        ):
             message = f"remote head {lease} has not been accepted for {repo.branch}"
             raise IntegrationBlocked(message)
         return lease

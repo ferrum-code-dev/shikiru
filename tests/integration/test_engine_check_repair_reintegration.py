@@ -6,21 +6,25 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from shikiru.domain.tasks import EscalationReason, Role, Status
+from shikiru.domain.tasks import EscalationReason, Mode, Role, Status
 from shikiru.store.escalations import fetch_open_escalations
 from tests.support.check_repair import FAIL, UNIT_PASS, push_external_fix, start_failed_round
+from tests.support.clock import FakeClock
 from tests.support.engine import set_role_script
 from tests.support.fake_gh import URL_PREFIX
 from tests.support.feedback_rounds import (
     BASE_FILE,
     WAIT_SECONDS,
+    FeedbackPull,
     decision,
     feedback_analysis,
     git,
     open_pull,
     verdict,
 )
+from tests.support.flow import build_flow_task, flow_settings, init_project_repo
 from tests.support.git_repo import COMMIT_IDENTITY_ARGS
+from tests.support.github import add_bare_remote
 from tests.support.waiting import wait_until
 
 if TYPE_CHECKING:
@@ -233,6 +237,43 @@ async def test_head_not_pushed_by_shikiru_after_reintegration_is_queued_for_anal
     assert pending is not None
     assert pending.foreign_sha == foreign
     assert await pull.remote_branch() == foreign
+    await pull.stop()
+
+
+async def test_initial_push_crash_before_pr_opened_recovers_after_base_moves(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    settings = flow_settings()
+    await init_project_repo(engine_env.project_root)
+    remote_dir = tmp_path_factory.mktemp("remote") / "origin.git"
+    await add_bare_remote(engine_env.project_root, remote_dir, settings.repo.remote)
+    task = await build_flow_task(engine_env, mode=Mode.IMPLEMENT)
+    engine_env.connection.execute(
+        "CREATE TRIGGER stop_before_pr_opened BEFORE INSERT ON events "
+        "WHEN NEW.kind = 'pr_opened' BEGIN SELECT RAISE(ABORT, 'engine stopped'); END"
+    )
+    pull = FeedbackPull(
+        engine_env,
+        settings,
+        fake_github,
+        remote_dir,
+        task,
+        clock=FakeClock(engine_env.clock.now()),
+        auto_merge=None,
+    )
+    await pull.until(pull.flow.done)
+    engine_env.connection.execute("DROP TRIGGER stop_before_pr_opened")
+    first_pushed = await pull.remote_branch()
+    assert first_pushed
+
+    await _move_base(engine_env, pull, "base moved\n")
+    pull.retry(fetch_open_escalations(engine_env.connection)[-1].reason)
+    await pull.until(pull.waiting)
+    rebased = await pull.remote_branch()
+    assert rebased != first_pushed
+    assert not pull.escalated()
     await pull.stop()
 
 
