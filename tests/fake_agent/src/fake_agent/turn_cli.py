@@ -184,14 +184,14 @@ def _session_started(host: TurnHost, session_id: str) -> None:
     host.emit({"event": _EVENT_SESSION_STARTED, "session_id": session_id})
 
 
-def _emit_evidence_fault(host: TurnHost, message: str | None) -> None:
+def _emit_evidence_fault(host: TurnHost, message: str | None, scope: str | None) -> None:
     if message is not None:
-        host.emit({"event": _EVENT_EVIDENCE_FAULT, "message": message})
+        host.emit({"event": _EVENT_EVIDENCE_FAULT, "message": message, "scope": scope})
 
 
-def _emit_evidence_recovered(host: TurnHost, recovered: bool) -> None:
+def _emit_evidence_recovered(host: TurnHost, recovered: bool, scope: str | None) -> None:
     if recovered:
-        host.emit({"event": _EVENT_EVIDENCE_RECOVERED})
+        host.emit({"event": _EVENT_EVIDENCE_RECOVERED, "scope": scope})
 
 
 def _failure_entry(kind: FailureKind, resets_at: str | None) -> dict[str, object]:
@@ -387,8 +387,8 @@ async def run_prompt(
                 "windows": [window.model_dump() for window in step.quota_windows],
             }
         )
-    _emit_evidence_fault(host, step.evidence_fault)
-    _emit_evidence_recovered(host, step.evidence_recovered)
+    _emit_evidence_fault(host, step.evidence_fault, step.evidence_scope)
+    _emit_evidence_recovered(host, step.evidence_recovered, step.evidence_scope)
     if isinstance(step, CrashStep):
         host.write_stderr(CRASH_STDERR + "\n")
         return 1

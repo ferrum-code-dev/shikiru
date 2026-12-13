@@ -201,11 +201,11 @@ def _compacted(entry: Mapping[str, Any]) -> AgentSignal:
 
 
 def _evidence_fault(entry: Mapping[str, Any]) -> AgentSignal:
-    return EvidenceFault(entry["message"])
+    return EvidenceFault(entry["message"], entry["scope"])
 
 
-def _evidence_recovered(_entry: Mapping[str, Any]) -> AgentSignal:
-    return EvidenceRecovered()
+def _evidence_recovered(entry: Mapping[str, Any]) -> AgentSignal:
+    return EvidenceRecovered(entry["scope"])
 
 
 def _turn_ended(entry: Mapping[str, Any]) -> AgentSignal:

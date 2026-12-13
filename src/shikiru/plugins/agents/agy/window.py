@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from shikiru.agents.contracts import AgentSignal, Rung, TurnSpec
     from shikiru.process import LineChannel, SubprocessRunner
 
+CONTEXT_WINDOW_SCOPE = "context window"
 _MODEL_EFFORT_SEPARATOR = "-"
 _CONVERSATIONS_SUBDIRECTORY = "conversations"
 _BRAIN_SUBDIRECTORY = "brain"
@@ -121,15 +122,17 @@ async def turn_window(spec: TurnSpec, lookup: WindowLookup) -> TurnWindow:
     A failed lookup does not fail the turn; it is reported as an `EvidenceFault`.
     """
     if spec.context_window is not None:
-        return TurnWindow(spec.context_window)
+        return TurnWindow(spec.context_window, (EvidenceRecovered(scope=CONTEXT_WINDOW_SCOPE),))
     model_id = lookup_model_id(spec.rung)
     if model_id is None:
         return TurnWindow(None)
     try:
         tokens = await lookup.read(model_id, spec.cwd)
     except (OSError, ShikiruError, UnicodeDecodeError) as error:
-        return TurnWindow(None, (EvidenceFault(f"{_LOOKUP_FAILED_PREFIX}{error}"),))
-    return TurnWindow(tokens, (ContextWindowReported(tokens), EvidenceRecovered()))
+        fault = EvidenceFault(f"{_LOOKUP_FAILED_PREFIX}{error}", scope=CONTEXT_WINDOW_SCOPE)
+        return TurnWindow(None, (fault,))
+    recovered = EvidenceRecovered(scope=CONTEXT_WINDOW_SCOPE)
+    return TurnWindow(tokens, (ContextWindowReported(tokens), recovered))
 
 
 async def _converse(channel: LineChannel, *, exchange: _Exchange, model_id: str, cwd: Path) -> None:

@@ -22,6 +22,7 @@ from shikiru.agents.contracts import (
 from shikiru.plugins.agents.agy import window as window_module
 from shikiru.plugins.agents.agy.agent import create
 from shikiru.plugins.agents.agy.transcript import transcript_path
+from shikiru.plugins.agents.agy.window import CONTEXT_WINDOW_SCOPE
 from shikiru.process import SubprocessRunner
 from tests.integration.fake_agy import (
     install_fake_acp,
@@ -190,6 +191,7 @@ async def test_the_first_turn_on_a_model_reports_its_window_and_its_last_calls_s
     )
 
     assert signals.index(ContextWindowReported(_WINDOW)) < signals.index(TurnEnded("Done.\n"))
+    assert EvidenceRecovered(scope=CONTEXT_WINDOW_SCOPE) in signals
     assert _model_ids_set(log) == [_MODEL_ID]
     assert _usage_of(signals).context_used_pct == pytest.approx(_TURN_SHARE_PCT)
     assert _usage_of(signals).context_used_pct != pytest.approx(_CUMULATIVE_SHARE_PCT)
@@ -223,6 +225,7 @@ async def test_a_stored_window_is_used_without_a_lookup(
 
     assert _acp_runs(log) == []
     assert not any(isinstance(signal, ContextWindowReported) for signal in signals)
+    assert EvidenceRecovered(scope=CONTEXT_WINDOW_SCOPE) in signals
     assert _usage_of(signals).context_used_pct == pytest.approx(_TURN_SHARE_PCT)
 
 
@@ -273,6 +276,7 @@ async def test_a_refused_model_switch_leaves_the_window_unknown_and_the_turn_com
     faults = [signal for signal in signals if isinstance(signal, EvidenceFault)]
     assert len(faults) == 1
     assert faults[0].message.startswith(_LOOKUP_PREFIX)
+    assert faults[0].scope == CONTEXT_WINDOW_SCOPE
     assert "Unknown model ID" in faults[0].message
     assert signals[-1] == TurnEnded("Done.\n")
     assert _usage_of(signals).context_used_pct is None
@@ -289,6 +293,7 @@ async def test_a_lookup_that_never_answers_is_stopped_and_its_session_removed(
     faults = [signal for signal in signals if isinstance(signal, EvidenceFault)]
     assert len(faults) == 1
     assert faults[0].message.startswith(_LOOKUP_PREFIX)
+    assert faults[0].scope == CONTEXT_WINDOW_SCOPE
     assert signals[-1] == TurnEnded("Done.\n")
     started = _acp_events(log, _ACP_STARTED)
     assert not psutil.pid_exists(cast("int", started[0]["pid"]))
@@ -303,5 +308,5 @@ async def test_a_turn_without_a_transcript_reports_the_window_but_no_share(
     signals, _, _ = await _run(tmp_path, monkeypatch, _spec(tmp_path))
 
     assert ContextWindowReported(_WINDOW) in signals
-    assert EvidenceRecovered() in signals
+    assert EvidenceRecovered(scope=CONTEXT_WINDOW_SCOPE) in signals
     assert _usage_of(signals).context_used_pct is None

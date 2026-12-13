@@ -393,7 +393,7 @@ class TurnMonitor:
                 task_id=task.id,
                 message=f"{task.id} {role.value} {signal.message}",
                 data={
-                    SCOPE_KEY: f"{role.value} {_EVIDENCE_SCOPE_SUFFIX}",
+                    SCOPE_KEY: _evidence_scope(role, signal.scope),
                     ERROR_KEY: EvidenceFault.__name__,
                     RECOVERABLE_KEY: True,
                     REPEAT_KEY: 1,
@@ -401,7 +401,7 @@ class TurnMonitor:
                 },
             )
         elif isinstance(signal, EvidenceRecovered):
-            scope = f"{role.value} {_EVIDENCE_SCOPE_SUFFIX}"
+            scope = _evidence_scope(role, signal.scope)
             open_faults = open_fault_streaks(
                 self._events.since(
                     0,
@@ -444,6 +444,10 @@ class TurnMonitor:
             **asdict(signal),
         }
         append_private_text(path, json.dumps(row, default=_json_value) + _LINE_ENDING)
+
+
+def _evidence_scope(role: Role, scope: str | None) -> str:
+    return f"{role.value} {scope or _EVIDENCE_SCOPE_SUFFIX}"
 
 
 def _json_value(value: object) -> str:

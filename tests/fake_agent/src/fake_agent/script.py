@@ -25,6 +25,7 @@ class _StepModel(BaseModel):
     quota_windows: list[QuotaWindowStep] = Field(default_factory=list)
     evidence_fault: str | None = None
     evidence_recovered: bool = False
+    evidence_scope: str | None = None
     release_fifo: str = ""
     stall_after_report: bool = False
     chatter_after_report: bool = False
