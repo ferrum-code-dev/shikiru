@@ -35,9 +35,9 @@ def prompt_for_session(rows: Sequence[SessionRow], host: str | None) -> SessionR
             ("q", BOLD_STEEL),
             (SESSION_PROMPT_SUFFIX, SECONDARY_TEXT_COLOR),
         )
-        console.print(prompt, end="")
         previous_handler = signal.signal(signal.SIGINT, _interrupt_input)
         try:
+            console.print(prompt, end="")
             answer = input().strip()
         except (EOFError, KeyboardInterrupt) as error:
             raise UsageError(SESSION_CANCELLED) from error
