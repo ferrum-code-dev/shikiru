@@ -29,7 +29,13 @@ from shikiru.bootstrap import (
     run_init_wizard,
     run_palette,
 )
-from shikiru.cli.context import CliState, project_root, selected_project_dir, state_from
+from shikiru.cli.context import (
+    CliState,
+    enclosing_directories,
+    project_root,
+    selected_project_dir,
+    state_from,
+)
 from shikiru.cli.escalation import escalation_command
 from shikiru.cli.execution import emit_ack, emit_value, fail, run_async
 from shikiru.cli.remote import dispatch_to_host
@@ -405,13 +411,14 @@ def attach(
 def _attach_project_root(state: CliState) -> Path | None:
     if state.project is not None:
         return project_root(state)
-    root = Path.cwd().resolve()
-    while True:
-        if project_config_path(root).is_file():
-            return root
-        if root.parent == root:
-            return None
-        root = root.parent
+    return next(
+        (
+            directory
+            for directory in enclosing_directories(Path.cwd())
+            if project_config_path(directory).is_file()
+        ),
+        None,
+    )
 
 
 async def _attach_from_cli(

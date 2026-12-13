@@ -93,7 +93,8 @@ Use `init --yes` for editable defaults, then replace the models and run `doctor`
 
 ## CLI
 
-Commands find the nearest `.shikiru/` above the current directory.
+Commands find the nearest `.shikiru/` above the current directory, except inside a task worktree
+(`.shikiru/worktrees/`), where they need `--project`.
 Use `--project VALUE` for a live project name or a directory path.
 A value starting with `/`, `~`, `./` or `../` is always a path.
 Run `--help` for options and exit codes.

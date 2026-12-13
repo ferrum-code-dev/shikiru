@@ -23,7 +23,8 @@ Built-in agent plugins are Claude Code (`claude`), OpenAI Codex (`codex`), Meta 
 provider-specific command-line tools.
 
 The project is one committed Git repository. Each task receives its own branch and worktree under
-`.shikiru/worktrees/`, keeping concurrent task files separate. Tracker files are optional project
+`.shikiru/worktrees/`, keeping concurrent task files separate. Project discovery never climbs out of
+that directory, so a command run inside a task worktree names its owning project with `--project`. Tracker files are optional project
 plans/checklists included in agent context and updated as work proceeds. When a project configures no
 trackers, every prompt shows the untracked `<project root>/.shikiru/plans/` folder instead of a
 `Trackers:` line and passes that folder to every agent turn as an extra writable directory. A plan
