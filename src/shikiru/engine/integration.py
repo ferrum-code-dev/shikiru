@@ -340,6 +340,18 @@ class FeedbackIntake(Protocol):
         """Record `sha`, a head pushed to `url` by an integration, as the head it was left on."""
         ...
 
+    def latest_accepted_sha(self, task_id: str, url: str) -> str | None:
+        """Return the head last accepted for the pull request."""
+        ...
+
+    def known_heads(self, task_id: str, url: str) -> set[str]:
+        """Return heads previously left on the pull request by Shikiru."""
+        ...
+
+    def start_foreign_head(self, task_id: str, url: str, sha: str, previous: str) -> None:
+        """Persist a foreign head for a Leader analysis turn."""
+        ...
+
 
 class BasePublication(Protocol):
     """Where a completed local integration registers its base branch for a later push."""
@@ -364,6 +376,29 @@ class IntegrationCoordinator(Protocol):
 
     async def continue_rebase(self, task: Task) -> None:
         """Continue `task`'s rebase after its conflicts were resolved, if one is in progress."""
+        ...
+
+    async def rebase_foreign(
+        self,
+        task: Task,
+        *,
+        previous: str,
+        foreign: str,
+        original: str,
+        resolve_conflicts: ConflictResolver,
+        conflict_recovery: ConflictRecoveryLoader,
+    ) -> Task:
+        """Replay unpublished task commits onto an analysed foreign head."""
+        ...
+
+    async def publish_replayed(
+        self,
+        task: Task,
+        resolve_conflicts: ConflictResolver,
+        metadata: IntegrationMetadata,
+        conflict_recovery: ConflictRecoveryLoader,
+    ) -> Task:
+        """Publish reviewed local commits replayed on an adopted pull request head."""
         ...
 
     async def prepare_publication(
@@ -717,8 +752,12 @@ class PullRequest:
         if not request.pr_description.strip():
             message = f"{request.task_id} has no accepted pull request description; retry review"
             raise MissingPullRequestDescription(message)
-        lease = await self._git.remote_branch_sha(self._project_root, self._remote, repo.branch)
-        await self._git.push(self._project_root, self._remote, repo.branch, lease=lease)
+        lease = await self._publication_lease(request, branch_sha)
+        try:
+            await self._git.push(self._project_root, self._remote, repo.branch, lease=lease)
+        except CommandFailed, CommandTimeoutError:
+            await self._publication_lease(request, branch_sha)
+            raise
         title = task_commit_subject(request.subject, request.task_id)
         url = await self._github.open_pull_request(
             self._project_root, base=repo.base, head=repo.branch
@@ -752,6 +791,34 @@ class PullRequest:
         )
         return Landing(commits, integration=PULL_REQUEST_INTEGRATION, changes=changes)
 
+    async def _publication_lease(self, request: MergeRequest, branch_sha: str) -> str | None:
+        repo = request.repo
+        opened = self._open_pull_request(request.task_id)
+        if opened is None:
+            opened = _open_pull_request(self._events, request.task_id, frozenset())
+        expected = opened.branch_sha if opened is not None else None
+        if opened is not None and self._feedback is not None:
+            accepted = self._feedback.latest_accepted_sha(request.task_id, opened.url)
+            if accepted is not None:
+                expected = accepted
+        lease = await self._git.fetch_remote_branch(
+            self._project_root,
+            self._remote,
+            repo.branch,
+            timeout=self._settings.network.fetch_timeout_seconds,
+        )
+        if opened is not None and lease != expected:
+            await self._withdraw_auto_merge(request.task_id, opened.url)
+            if self._feedback is not None and lease is not None and expected is not None:
+                self._feedback.start_foreign_head(request.task_id, opened.url, lease, expected)
+                raise FeedbackPending
+            message = f"remote head {lease} has not been accepted for {repo.branch}"
+            raise IntegrationBlocked(message)
+        if opened is None and lease is not None and lease != branch_sha:
+            message = f"remote head {lease} has not been accepted for {repo.branch}"
+            raise IntegrationBlocked(message)
+        return lease
+
     async def settle(
         self, task_id: str, repo: RepoState, held: Callable[[], bool]
     ) -> Landing | None:
@@ -783,9 +850,7 @@ class PullRequest:
             ready = await self._check_wait(
                 task_id, opened.url, status, held=held, expired=self._clock.now() >= deadline
             )
-            requested_status = (
-                await self._request_auto_merge(task_id, opened, status) if ready else None
-            )
+            requested_status = await self._request_auto_merge(task_id, opened) if ready else None
             if requested_status is not None and requested_status.state is not PullRequestState.OPEN:
                 status = requested_status
                 break
@@ -817,15 +882,18 @@ class PullRequest:
             raise
 
     async def _request_auto_merge(
-        self, task_id: str, opened: _OpenPullRequest, status: PullRequestStatus
+        self, task_id: str, opened: _OpenPullRequest
     ) -> PullRequestStatus | None:
         if self._auto_merge is None:
             return None
-        head = opened.branch_sha or status.head_sha
+        accepted = (
+            self._feedback.latest_accepted_sha(task_id, opened.url)
+            if self._feedback is not None
+            else None
+        )
+        head = accepted or opened.branch_sha
         if head is None:
-            self._tasks.set_wait_reason(task_id, None)
-            message = f"{task_id} has no known head to request auto-merge for {opened.url}"
-            raise IntegrationBlocked(message)
+            return None
         try:
             return await self._auto_merge.request(self._tasks.require(task_id), opened.url, head)
         except IntegrationBlocked:
@@ -863,6 +931,7 @@ class PullRequest:
         held: Callable[[], bool],
         expired: bool,
     ) -> bool:
+        await self._check_foreign_head(task_id, url, status.head_sha)
         await self._check_conflict(task_id, url, status.conflicting)
         if expired:
             self._tasks.set_wait_reason(task_id, None)
@@ -896,6 +965,29 @@ class PullRequest:
                 await self._withdraw_auto_merge(task_id, url)
                 raise FeedbackPending
         return available
+
+    async def _check_foreign_head(self, task_id: str, url: str, head: str | None) -> None:
+        if head is None:
+            await self._withdraw_auto_merge(task_id, url)
+            return
+        known: set[str] = (
+            self._feedback.known_heads(task_id, url) if self._feedback is not None else set()
+        )
+        for event in self._events.since(0, kinds=(EventKind.PR_OPENED,), task_id=task_id):
+            recorded = event.data.get(_PR_BRANCH_SHA_KEY)
+            if event.data.get("url") == url and isinstance(recorded, str):
+                known.add(recorded)
+        legacy = pushed_head(self._events, task_id, url)
+        if head in known or head == legacy:
+            return
+        await self._withdraw_auto_merge(task_id, url)
+        self._tasks.set_wait_reason(task_id, None)
+        if self._feedback is not None and legacy is not None:
+            previous = self._feedback.latest_accepted_sha(task_id, url)
+            self._feedback.start_foreign_head(task_id, url, head, previous or legacy)
+            raise FeedbackPending
+        message = f"remote head {head} has not been analysed for {url}"
+        raise IntegrationBlocked(message)
 
     async def _check_conflict(self, task_id: str, url: str, conflicting: bool) -> None:
         attempts = self._conflict_attempts(task_id)
@@ -1370,6 +1462,22 @@ class Integrator:
             )
             return current, current_metadata, landing
 
+    async def publish_replayed(
+        self,
+        task: Task,
+        resolve_conflicts: ConflictResolver,
+        metadata: IntegrationMetadata,
+        conflict_recovery: ConflictRecoveryLoader,
+    ) -> Task:
+        """Publish reviewed local commits replayed on an adopted pull request head."""
+        if task.repo is None:
+            message = f"{task.id} has no task root to publish"
+            raise InvariantError(message)
+        current, _, _ = await self._apply(
+            task, task.repo, resolve_conflicts, metadata, conflict_recovery
+        )
+        return current
+
     async def prepare_publication(
         self,
         task: Task,
@@ -1483,6 +1591,62 @@ class Integrator:
     async def continue_rebase(self, task: Task) -> None:
         """Continue `task`'s rebase after its conflicts were resolved, if one is in progress."""
         await self._continue_rebase(task.id, task_root(self._project_root, task.id))
+
+    async def rebase_foreign(
+        self,
+        task: Task,
+        *,
+        previous: str,
+        foreign: str,
+        original: str,
+        resolve_conflicts: ConflictResolver,
+        conflict_recovery: ConflictRecoveryLoader,
+    ) -> Task:
+        """Replay unpublished task commits onto an analysed foreign head."""
+        repo = task.repo
+        if repo is None:
+            message = f"{task.id} has no task root to rebase"
+            raise InvariantError(message)
+        task_dir = task_root(self._project_root, task.id)
+        async with self._lock:
+            self._require_not_held(task.id)
+            recovery = conflict_recovery(task)
+            in_progress = await self._git.is_rebase_in_progress(task_dir)
+            if not in_progress:
+                await self._require_integrable(task, repo, task_dir)
+                local = await self._git.rev_parse(task_dir, repo.branch)
+                if local != original:
+                    if await self._git.merge_base_is_ancestor(task_dir, foreign, local):
+                        return task
+                    message = f"{task.id} task branch moved during foreign-head replay"
+                    raise IntegrationBlocked(message)
+                self._events.append(
+                    EventKind.FEEDBACK_REBASE_STARTED,
+                    task_id=task.id,
+                    message=f"{task.id} started replaying work on its pull request head",
+                    data={"branch": repo.branch, "base": foreign},
+                )
+                recovery = ConflictRecovery(force_new_turn=recovery.force_new_turn)
+                try:
+                    await self._git.rebase_onto(task_dir, foreign, previous)
+                except CommandTimeoutError, asyncio.CancelledError:
+                    await self._abort_interrupted_rebase(task_dir)
+                    raise
+                except CommandFailed as error:
+                    if not await self._git.unmerged_paths(task_dir):
+                        raise IntegrationBlocked(
+                            _git_failure_message(task.id, "rebase", error)
+                        ) from error
+                    in_progress = True
+            if in_progress:
+                current, _ = await resolve_conflicts(
+                    task,
+                    lambda: self._continue_rebase(task.id, task_dir),
+                    recovery,
+                )
+                await self._continue_rebase(current.id, task_dir)
+                return current
+            return task
 
     async def _try_rebase(
         self,

@@ -85,6 +85,19 @@ class _NoOpIntegrationCoordinator:
     async def continue_rebase(self, task: Task) -> None:
         del task
 
+    async def rebase_foreign(
+        self,
+        task: Task,
+        *,
+        previous: str,
+        foreign: str,
+        original: str,
+        resolve_conflicts: object,
+        conflict_recovery: Callable[[Task], ConflictRecovery],
+    ) -> Task:
+        del previous, foreign, original, resolve_conflicts, conflict_recovery
+        return task
+
     async def prepare_publication(
         self,
         task: Task,
@@ -94,6 +107,16 @@ class _NoOpIntegrationCoordinator:
     ) -> tuple[Task, IntegrationMetadata]:
         del resolve_conflicts, conflict_recovery
         return task, metadata
+
+    async def publish_replayed(
+        self,
+        task: Task,
+        resolve_conflicts: object,
+        metadata: IntegrationMetadata,
+        conflict_recovery: Callable[[Task], ConflictRecovery],
+    ) -> Task:
+        del resolve_conflicts, metadata, conflict_recovery
+        return task
 
 
 def flow_settings(

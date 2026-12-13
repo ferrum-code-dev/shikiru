@@ -56,6 +56,7 @@ class PromptName(StrEnum):
     FEEDBACK_REWORK = auto()
     FEEDBACK_VERIFY = auto()
     PULL_REQUEST_DESCRIPTION = auto()
+    FOREIGN_HEAD = auto()
 
 
 class PromptRenderer:

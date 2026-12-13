@@ -107,10 +107,10 @@ class IntegrationTurns:
 
         try:
             metadata = self._history.integration_metadata(task)
-            current = task
-            if self._feedback is not None and self._feedback.pending(task.id):
-                if task.slot is None:
-                    self._queue(task)
+            current = await self._run_foreign(task, resolve_conflicts)
+            if self._feedback is not None and self._feedback.pending(current.id):
+                if current.slot is None:
+                    self._queue(current)
                     return
 
                 async def prepare(candidate: Task) -> Task:
@@ -119,7 +119,7 @@ class IntegrationTurns:
                     )
                     return prepared
 
-                await self._feedback.run(task, prepare)
+                await self._feedback.run(current, prepare)
                 current = self._tasks.require(task.id)
             await self._integrate(current, metadata, resolve_conflicts)
         except FeedbackPending:
@@ -136,6 +136,33 @@ class IntegrationTurns:
             current = self._tasks.require(task.id)
             transition = Transition.escalate(current, error.reason, step=Step.INTEGRATE)
             await self._escalations.escalate(current, transition, None, question=str(error))
+
+    async def _run_foreign(self, task: Task, resolve_conflicts: ConflictResolver) -> Task:
+        if self._feedback is None or not self._feedback.foreign_pending(task.id):
+            return task
+        if task.slot is None:
+            raise FeedbackPending
+
+        async def replay(candidate: Task, previous: str, foreign: str, original: str) -> Task:
+            return await self._coordinator.rebase_foreign(
+                candidate,
+                previous=previous,
+                foreign=foreign,
+                original=original,
+                resolve_conflicts=resolve_conflicts,
+                conflict_recovery=self._conflict_recovery,
+            )
+
+        async def publish(candidate: Task) -> Task:
+            return await self._coordinator.publish_replayed(
+                candidate,
+                resolve_conflicts,
+                self._history.integration_metadata(candidate),
+                self._conflict_recovery,
+            )
+
+        await self._feedback.run_foreign(task, replay, publish)
+        return self._tasks.require(task.id)
 
     async def _integrate(
         self, task: Task, metadata: IntegrationMetadata, resolve_conflicts: ConflictResolver

@@ -337,6 +337,10 @@ class Git:
         """Rebase the current branch onto `base`, raising when git reports a conflict."""
         await self._run(repo_dir, "rebase", base, mutating=True)
 
+    async def rebase_onto(self, repo_dir: Path, target: str, upstream: str) -> None:
+        """Replay commits after `upstream` onto `target`."""
+        await self._run(repo_dir, "rebase", "--onto", target, upstream, mutating=True)
+
     async def rebase_abort(self, repo_dir: Path) -> None:
         """Abort the rebase in progress, restoring the branch to where it was before it began."""
         await self._run(repo_dir, "rebase", "--abort", mutating=True)
@@ -348,6 +352,10 @@ class Git:
     async def merge_ff_only(self, repo_dir: Path, branch: str) -> None:
         """Fast-forward the checked-out base branch to `branch` only."""
         await self._run(repo_dir, "merge", "--ff-only", branch, mutating=True)
+
+    async def reset_hard(self, repo_dir: Path, ref: str) -> None:
+        """Reset the checked-out branch and worktree to `ref`."""
+        await self._run(repo_dir, "reset", "--hard", ref, mutating=True)
 
     async def fast_forward_checked_out(self, repo_dir: Path, base: str, target: str) -> None:
         """Fast-forward the checked-out `base` to `target`, ignoring inherited merge options.

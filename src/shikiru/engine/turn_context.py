@@ -145,6 +145,7 @@ class TurnContextPreparer:
                 PromptName.VERIFY,
                 PromptName.CONFLICTS,
                 PromptName.PULL_REQUEST_DESCRIPTION,
+                PromptName.FOREIGN_HEAD,
                 *FEEDBACK_TEMPLATES,
             )
             or handoff
@@ -153,6 +154,7 @@ class TurnContextPreparer:
         if handoff and template not in (
             *FEEDBACK_TEMPLATES,
             PromptName.PULL_REQUEST_DESCRIPTION,
+            PromptName.FOREIGN_HEAD,
             PromptName.TRIAGE,
         ):
             template = PromptName.HANDOFF
@@ -165,7 +167,7 @@ class TurnContextPreparer:
             context[ContextKey.FINAL_ROUND] = (
                 task.iteration >= self._settings.orchestration.max_iterations
             )
-        if template is PromptName.CONFLICTS:
+        if template in (PromptName.CONFLICTS, PromptName.FOREIGN_HEAD):
             context[ContextKey.CONFLICT] = conflict_context or ""
         return TurnRequest(
             step=step,

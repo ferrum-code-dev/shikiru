@@ -368,7 +368,7 @@ def _build_report(
         return _plan_report(step, prompt_text, commits)
     if kind is ReportKind.CONSULT:
         return _consult_report(step, prompt_text)
-    if kind in (ReportKind.VERDICT, ReportKind.PULL_REQUEST_DESCRIPTION):
+    if kind in (ReportKind.VERDICT, ReportKind.PULL_REQUEST_DESCRIPTION, ReportKind.FOREIGN_HEAD):
         return _verdict_report(step, prompt_text)
     return _implementation_report(step, prompt_text, commits)
 

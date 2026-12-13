@@ -1044,3 +1044,48 @@ async def test_a_pr_that_ends_while_conflict_recovery_is_queued_is_not_republish
         [escalation] = fetch_open_escalations(engine_env.connection)
         assert escalation.reason is EscalationReason.PR_CLOSED
     assert await _git(remote, "rev-parse", task.repo.branch) == head
+
+
+async def test_reintegration_preserves_commits_pushed_by_another_clone(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    settings = flow_settings()
+    root = engine_env.project_root
+    await init_project_repo(root)
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    await add_bare_remote(root, remote, settings.repo.remote)
+    task = await build_flow_task(
+        engine_env, mode=Mode.IMPLEMENT, base_refs=_fetched(settings, root)
+    )
+    assert task.repo is not None
+    run = _Run(engine_env, settings, task.id)
+    await _await_poll(fake_github, run.clock, 1)
+    fake_github.set_fields(1, mergeable="CONFLICTING")
+    await _land(run.clock, run.flow)
+
+    clone = tmp_path_factory.mktemp("other") / "clone"
+    await _git(clone.parent, "clone", "--branch", task.repo.branch, str(remote), str(clone))
+    (clone / "foreign.txt").write_text("foreign work\n")
+    await commit_all(_RUNNER, clone, "foreign work")
+    foreign = await _git(clone, "rev-parse", "HEAD")
+    await _git(clone, "push", "origin", task.repo.branch)
+    await _git(root, "fetch", settings.repo.remote, task.repo.branch)
+
+    queued = engine_env.tasks.require(task.id)
+    engine_env.tasks.apply_transition(
+        task.id, Transition.stay(queued, step=queued.step, status=Status.INTEGRATING)
+    )
+    engine_env.tasks.set_slot(task.id, _RETRY_SLOT)
+    fake_github.set_fields(1, mergeable="MERGEABLE", headRefOid=foreign)
+    views = fake_github.views() + 1
+    run.start()
+    await wait_until(
+        lambda: run.flow.done() or (fake_github.views() >= views and run.clock.has_pending_sleep()),
+        _WAIT_SECONDS,
+    )
+    preserved = await _contains(remote, task.repo.branch, foreign)
+    if not run.flow.done():
+        await stop_engine(run.flow, run.clock)
+    assert preserved

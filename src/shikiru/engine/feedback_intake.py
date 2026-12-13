@@ -116,6 +116,20 @@ class FeedbackIntake:
         """Record a head an integration pushed to the pull request as the head it was left on."""
         self._store.record_pushed(task_id, url, sha)
 
+    def latest_accepted_sha(self, task_id: str, url: str) -> str | None:
+        """Return the head last accepted for the pull request."""
+        return self._store.latest_accepted_sha(task_id, url)
+
+    def known_heads(self, task_id: str, url: str) -> set[str]:
+        """Return heads previously left on the pull request by Shikiru."""
+        return self._store.known_heads(task_id, url)
+
+    def start_foreign_head(self, task_id: str, url: str, sha: str, previous: str) -> None:
+        """Persist a foreign head for a Leader analysis turn."""
+        current = self._store.foreign_head(task_id)
+        if current is None or current.foreign_sha != sha or current.pull_request_url != url:
+            self._store.start_foreign_head(task_id, url, sha, previous)
+
     def checks_arrived(self, task_id: str, url: str, status: PullRequestStatus, limit: int) -> bool:
         """Start one round for a settled failing head, or wait for the published head."""
         if status.checks_pending:

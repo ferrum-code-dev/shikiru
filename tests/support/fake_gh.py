@@ -157,6 +157,12 @@ def _create(state: Path, options: list[str]) -> str:
     values = _flag_values(options)
     pulls = state / PULLS_DIR
     number = len(list(pulls.glob("*.json"))) + 1
+    branch_ref = Path.cwd() / ".git" / "refs" / "heads" / values["--head"]
+    head = (
+        branch_ref.read_text().strip()
+        if branch_ref.is_file()
+        else "head000000000000000000000000000000000001"
+    )
     record: dict[str, Any] = {
         "state": _OPEN,
         "mergeCommit": None,
@@ -166,7 +172,7 @@ def _create(state: Path, options: list[str]) -> str:
         "head": values["--head"],
         "title": values["--title"],
         "body": values["--body"],
-        "headRefOid": "head000000000000000000000000000000000001",
+        "headRefOid": head,
         "autoMerge": None,
         "reviews": [],
         "reviewThreads": [],

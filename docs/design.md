@@ -281,7 +281,10 @@ tip; a base checked out nowhere moves by a compare-and-swap ref update. Local co
 uncommitted changes in files the merge changes, block the sync, so nothing is reset or overwritten;
 the task escalates as integration blocked, and an Operator retry completes the sync before done.
 Dependent tasks start from the synced remote base. Conflicts, failed checks, closure and timeout are
-handled explicitly. The GitHub status adapter (`workspace.github`) retains failing check evidence
+handled explicitly. An open PR that conflicts with its base withdraws auto-merge and queues for
+a slot to rebase, repair and verify; repeated conflicting polls are bounded. The recovery state
+survives a restart, and a PR that closes or merges while queued is settled before publication.
+The GitHub status adapter (`workspace.github`) retains failing check evidence
 alongside the `checks_failing`/`checks_pending` booleans: the head the evidence describes, and for
 each settled failure its name, result, available detail link and GitHub kind (`CheckRun` with
 `name`/`conclusion`/`detailsUrl`, `StatusContext` with `context`/`state`/`targetUrl`; an absent
@@ -313,7 +316,15 @@ re-integration (after a conflict or an Operator retry), recorded before its `pr_
 newest record is the accepted head, and checks run on it. While GitHub reports a head Shikiru
 previously recorded, intake waits instead of escalating. A pushed head with no record, such as one
 pushed before this rule, is accepted on the next poll when Shikiru's own `pr_opened` or published
-event names it. Any other head still escalates as a remote change and is never overwritten.
+event names it. An unknown head withdraws auto-merge and starts a persisted foreign-head round.
+The Leader compares its commits and diff, including commits dropped by a rewrite, with the task
+goal and acceptance criteria. An accepted head is adopted, by fast-forward or a clean reset for a
+rewrite, and recorded before polling continues. If it contradicts the goal or drops required work,
+the Operator can answer `keep: <revised goal>` to adopt it and change the goal, or `replace` to
+authorize replacing it with a lease on the observed head. A head that moves during analysis starts a
+new round. Unpublished task commits are replayed onto an accepted foreign head, with bounded
+conflict repair and a further Leader review of the replay before publication. The replay starts
+after the previous accepted head, so a rewritten branch does not silently regain older work.
 When evidence is unavailable the round blocks with the current head and runs. A round that ends
 without a repair is not an attempt and does not count toward the limit. A later failure starts a new round even on a previously repaired head, preserving earlier evidence
 and publication history; a head that moved after the engine published is stopped as normal intake
@@ -434,7 +445,12 @@ integration blocked with GitHub's reason. Shikiru never uses `--admin`, a direct
 bypass of repository rules. The repository must allow auto-merge and squash merging, and required
 status checks must be configured on the base branch before the setting is enabled: without them GitHub
 considers a new pull request mergeable at once. Accepted limitation: feedback that arrives shortly
-before the last requirement is met may not be processed, because GitHub can merge first.
+before the last requirement is met may not be processed, because GitHub can merge first. A foreign
+commit pushed between polls can also merge before Shikiru sees and withdraws auto-merge. GitHub
+[disables auto-merge for pushes by people without write permission](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request),
+but does not promise this for writers; the CLI's
+[`--match-head-commit`](https://cli.github.com/manual/gh_pr_merge) checks the head when the merge
+request is made, not throughout the interval between polls.
 
 In merge and squash modes a push service publishes locally integrated bases to `repo.remote`. Each completed
 integration is registered with the base's durable pending state in the same transaction that

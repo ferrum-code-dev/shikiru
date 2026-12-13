@@ -180,6 +180,20 @@ async def test_a_conflicting_pr_withdraws_auto_merge_before_queuing_recovery(
     assert _disable_requests(fake_github)
 
 
+async def test_an_unknown_pr_head_withdraws_auto_merge_before_other_processing(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory, auto_merge=True)
+    requests = len(_enable_requests(fake_github))
+    fake_github.set_fields(_PULL_NUMBER, headRefOid="foreign-head")
+    await pull.until(pull.flow.done)
+    assert fake_github.auto_merge(_PULL_NUMBER) is None
+    assert len(_enable_requests(fake_github)) == requests
+    assert _disable_requests(fake_github)
+
+
 async def test_a_republished_round_withdraws_the_request_and_requests_its_new_values(
     engine_env: EngineEnv,
     fake_github: FakeGitHub,
