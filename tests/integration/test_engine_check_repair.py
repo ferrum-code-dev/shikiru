@@ -709,6 +709,7 @@ async def test_review_feedback_finishes_before_check_repair(
     active = pull.store.active(pull.task.id)
     assert active is not None
     assert active.snapshot.sources
+    fake_github.set_fields(1, statusCheckRollup=[_PENDING])
     await pull.dispatch()
     await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
     assert len(pull.replies()) == 2
