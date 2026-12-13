@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from shikiru.agents.contracts import (
     COST_BASIS_UNKNOWN,
+    PERCENT,
     RUNTIME_DEFAULT_MODEL,
     TOOL_DETAIL_MAX_CHARS,
     AgentSignal,
@@ -54,10 +55,12 @@ from shikiru.plugins.agents.agy.options import (
 from shikiru.plugins.agents.agy.pricing import priced_name
 from shikiru.plugins.agents.agy.sandbox import sandboxed_args, turn_roots
 from shikiru.plugins.agents.agy.transcript import (
+    last_call_context_tokens,
     priced_calls,
     transcript_records,
     usage_record_count,
 )
+from shikiru.plugins.agents.agy.window import TurnWindow
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -168,6 +171,8 @@ class AgyTurnParser:
         pricer: PriceUsage | None = None,
         model_map: Mapping[str, str] | None = None,
         compaction_of: TurnFailed | None = None,
+        context_window: int | None = None,
+        announcements: Sequence[AgentSignal] = (),
     ) -> None:
         self._clock = clock
         self._initial_usage = initial_usage or Usage(0, 0, 0, 0, None, COST_BASIS_UNKNOWN, None)
@@ -177,6 +182,8 @@ class AgyTurnParser:
         self._session_id = session_id
         self._model_map = model_map or {}
         self._compaction_of = compaction_of
+        self._context_window = context_window
+        self._announcements = tuple(announcements)
         self._initial_record_count = self._snapshot_record_count()
         self._input_tokens = 0
         self._output_tokens = 0
@@ -258,10 +265,10 @@ class AgyTurnParser:
         session_id = _text(record, _CONVERSATION_ID_KEY)
         self._init_seen = True
         self._session_id = session_id
-        return [SessionStarted(session_id)]
+        return [SessionStarted(session_id), *self._announcements]
 
     def _snapshot_record_count(self) -> int | None:
-        if self._pricer is None or self._session_id is None:
+        if self._session_id is None:
             return 0
         records = transcript_records(self._home, self._session_id)
         return None if records is None else usage_record_count(records)
@@ -401,9 +408,20 @@ class AgyTurnParser:
             base.cache_write_tokens + self._cache_write_tokens,
             None,
             COST_BASIS_UNKNOWN,
-            None,
+            self._context_used_pct(),
         )
         return [UsageReported(self._price_usage(usage))]
+
+    def _context_used_pct(self) -> float | None:
+        if self._context_window is None or self._initial_record_count is None:
+            return None
+        records = transcript_records(self._home, self._session_id)
+        if records is None:
+            return None
+        tokens = last_call_context_tokens(records, self._initial_record_count)
+        if tokens is None:
+            return None
+        return tokens / self._context_window * PERCENT
 
     def _price_usage(self, usage: Usage) -> Usage:
         if self._pricer is None:
@@ -479,6 +497,7 @@ class AgyTurnSequence(TurnProcessSequence):
         pricer: PriceUsage | None = None,
         model_map: Mapping[str, str] | None = None,
         sandboxed: bool = False,
+        window: TurnWindow | None = None,
     ) -> None:
         self._args = tuple(args)
         self._sandboxed = sandboxed
@@ -489,6 +508,8 @@ class AgyTurnSequence(TurnProcessSequence):
         self._prices = prices or {}
         self._pricer = pricer
         self._model_map = model_map or {}
+        self._window = window or TurnWindow(None)
+        self._announcements = self._window.signals
         self._session_id: str | None = None
         self._usage: Usage | None = None
         self._recovered = False
@@ -522,6 +543,7 @@ class AgyTurnSequence(TurnProcessSequence):
             **spec.env,
             AUTO_COMPACT_OVERRIDE_ENV_VAR: auto_compact_override(self._compact_at_pct),
         }
+        announcements, self._announcements = self._announcements, ()
         parser = AgyTurnParser(
             self._clock,
             self._usage,
@@ -531,6 +553,8 @@ class AgyTurnSequence(TurnProcessSequence):
             pricer=self._pricer,
             model_map=self._model_map,
             compaction_of=compaction_of,
+            context_window=self._window.tokens,
+            announcements=announcements,
         )
         return TurnProcess(
             argv=self._argv(spec, prompt),

@@ -9,6 +9,7 @@ import pytest
 
 from shikiru.plugins.agents.agy.transcript import (
     TranscriptCall,
+    last_call_context_tokens,
     priced_calls,
     transcript_path,
     transcript_records,
@@ -147,3 +148,39 @@ def test_a_reported_cache_write_count_is_carried_into_the_call() -> None:
     record["cache_write_tokens"] = 7
 
     assert priced_calls([record], 0) == [TranscriptCall(_MODEL, 1, 3, 2, 7)]
+
+
+def _planner_without_output() -> dict[str, Any]:
+    record = _planner(1, 2, 3)
+    del record["output_tokens"]
+    return record
+
+
+@pytest.mark.parametrize(
+    ("records", "initial_count", "expected"),
+    [
+        pytest.param(
+            [_planner(9795, 0, 113), _planner(2194, 7756, 54)],
+            0,
+            2194 + 7756 + 54,
+            id="last-call-counts-input-cache-read-and-output",
+        ),
+        pytest.param(
+            [_planner(1, 2, 3), _tool_call(), _planner(4, 5, 6)],
+            1,
+            4 + 5 + 6,
+            id="calls-before-the-snapshot-are-not-the-turns-last-call",
+        ),
+        pytest.param([_planner(1, 2, 3)], 1, None, id="a-turn-without-a-call-has-no-context"),
+        pytest.param(
+            [_planner(1, 2, 3), _planner_without_output()],
+            0,
+            None,
+            id="a-last-call-missing-a-count-is-unknown",
+        ),
+    ],
+)
+def test_context_tokens_come_from_the_turns_last_call(
+    records: list[dict[str, Any]], initial_count: int, expected: int | None
+) -> None:
+    assert last_call_context_tokens(records, initial_count) == expected

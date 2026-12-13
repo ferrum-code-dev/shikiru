@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from tests.support.store import Database
     from tests.support.tmux import TmuxServer
 
+_STALE_HEAD_POLLS = 3
 _FINAL_FAIL = {
     "__typename": "CheckRun",
     "name": "integration tests",
@@ -713,6 +714,16 @@ async def test_review_feedback_finishes_before_check_repair(
     await pull.dispatch()
     await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
     assert len(pull.replies()) == 2
+    stale_views = fake_github.views()
+    await pull.until(
+        lambda: (
+            fake_github.views() >= stale_views + _STALE_HEAD_POLLS
+            or bool(pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1"))
+        )
+    )
+    assert pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1") == []
+    assert fake_github.views() >= stale_views + _STALE_HEAD_POLLS
+    assert pull.waiting()
     fake_github.set_fields(1, headRefOid=await pull.remote_branch(), statusCheckRollup=[FAIL])
     await pull.until(pull.flow.done)
     await pull.dispatch()

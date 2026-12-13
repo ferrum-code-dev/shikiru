@@ -357,14 +357,23 @@ class ContextWindowReported:
 
 @dataclass(frozen=True)
 class EvidenceFault:
-    """Evidence the agent keeps for the turn could not be read; the turn's result still stands."""
+    """Evidence the agent keeps for the turn could not be read; the turn's result still stands.
+
+    `scope` names the evidence that failed; `None` is the agent's session log.
+    """
 
     message: str
+    scope: str | None = None
 
 
 @dataclass(frozen=True)
 class EvidenceRecovered:
-    """Evidence the agent keeps for the turn is readable again."""
+    """Evidence the agent keeps for the turn is readable again.
+
+    `scope` names the evidence that is readable again; `None` is the agent's session log.
+    """
+
+    scope: str | None = None
 
 
 @dataclass(frozen=True)

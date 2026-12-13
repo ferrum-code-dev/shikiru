@@ -29,6 +29,8 @@ from tests.support.waiting import MEDIUM_WAIT_SECONDS, finish_within, stop_engin
 
 _TIMEOUT_20_SECONDS = 20
 _SESSION_LOG_FAULT = "Muse session log is missing"
+_CONTEXT_WINDOW_SCOPE = "context window"
+_WINDOW_LOOKUP_FAULT = "context window lookup failed"
 
 if TYPE_CHECKING:
     from shikiru.agents.registry import AgentRegistry
@@ -123,6 +125,42 @@ async def test_monitor_records_unreadable_session_evidence_as_an_engine_fault(
     role_path = run_dir(engine_env.project_root, task.id) / "implementer"
     rows = [json.loads(line) for line in (role_path / "view.jsonl").read_text().splitlines()]
     assert "EvidenceFault" in [row["signal"] for row in rows]
+
+
+async def test_a_scoped_recovery_closes_only_its_own_fault(
+    engine_env: EngineEnv, tmux_server: TmuxServer
+) -> None:
+    await init_project_repo(engine_env.project_root)
+    task = await build_flow_task(engine_env, mode=Mode.IMPLEMENT)
+    await set_role_script(
+        tmux_server,
+        Role.IMPLEMENTER,
+        [
+            {
+                "kind": "needs_decision",
+                "evidence_fault": _WINDOW_LOOKUP_FAULT,
+                "evidence_scope": _CONTEXT_WINDOW_SCOPE,
+            },
+            {"kind": "needs_decision", "evidence_fault": _SESSION_LOG_FAULT},
+            {
+                "kind": "accept",
+                "evidence_recovered": True,
+                "evidence_scope": _CONTEXT_WINDOW_SCOPE,
+            },
+        ],
+    )
+    flow_env = build_flow(engine_env, flow_settings())
+
+    await finish_within(flow_env.flow.run(task.id), timeout=_FLOW_TIMEOUT_SECONDS)
+
+    recoveries = flow_env.events.since(0, kinds=[EventKind.ENGINE_RECOVERED], task_id=task.id)
+    assert [event.data["scope"] for event in recoveries] == ["implementer context window"]
+    open_faults = open_fault_streaks(
+        flow_env.events.since(
+            0, kinds=[EventKind.ENGINE_FAULT, EventKind.ENGINE_RECOVERED], task_id=task.id
+        )
+    )
+    assert [fault.scope for fault in open_faults] == ["implementer session log"]
 
 
 async def test_stalled_turn_is_stopped_then_resumed_with_continue(

@@ -32,6 +32,10 @@ _USAGE_EXIT_ENV = "FAKE_AGY_USAGE_EXIT"
 _STREAM_ENV = "FAKE_AGY_STREAM"
 _STREAM_EXIT_ENV = "FAKE_AGY_STREAM_EXIT"
 _STREAM_SCRIPT_ENV = "FAKE_AGY_STREAM_SCRIPT"
+_ACP_MODE_ENV = "FAKE_AGY_ACP_MODE"
+_ACP_SIZE_ENV = "FAKE_AGY_ACP_SIZE"
+_GEMINI_HOME_ENV = "GEMINI_HOME"
+_DEFAULT_ACP_SIZE = 1_000_000
 ARGV_LOG_ENV = "FAKE_AGY_ARGV_LOG"
 HOLD_SECONDS_ENV = "FAKE_AGY_HOLD_SECONDS"
 ENGINE_MODE_ENV = "FAKE_AGY_ENGINE_MODE"
@@ -43,6 +47,7 @@ import os
 import signal
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 def log_record(record):
@@ -166,6 +171,53 @@ def engine_turn(argv):
         raise SystemExit(result.returncode)
     signal.pause()
 
+def write_message(message):
+    sys.stdout.write(json.dumps(message) + "\\n")
+    sys.stdout.flush()
+
+def notify(session_id, update):
+    params = {"sessionId": session_id, "update": update}
+    write_message({"jsonrpc": "2.0", "method": "session/update", "params": params})
+
+def create_session_files(home, session_id):
+    (home / "conversations").mkdir(parents=True, exist_ok=True)
+    (home / "conversations" / (session_id + ".db")).write_text("", encoding="utf-8")
+    (home / "brain" / session_id / "scratch").mkdir(parents=True, exist_ok=True)
+
+def acp_event(event, **fields):
+    log_record({"argv": ["acp", event], "event": event, **fields})
+
+def run_acp():
+    mode = os.environ.get("FAKE_AGY_ACP_MODE", "ok")
+    size = int(os.environ.get("FAKE_AGY_ACP_SIZE", "1000000"))
+    home = Path(os.environ["GEMINI_HOME"])
+    session_id = str(uuid.uuid4())
+    acp_event("started", pid=os.getpid())
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return
+        request = json.loads(line)
+        method = request["method"]
+        if method == "initialize":
+            write_message({"jsonrpc": "2.0", "id": request["id"], "result": {"protocolVersion": 1}})
+        elif method == "session/new":
+            create_session_files(home, session_id)
+            result = {"sessionId": session_id}
+            write_message({"jsonrpc": "2.0", "id": request["id"], "result": result})
+        elif method == "session/set_model":
+            model_id = request["params"]["modelId"]
+            acp_event("set-model", modelId=model_id)
+            if mode == "hang":
+                signal.pause()
+            if mode == "reject_model":
+                refusal = {"code": -32602, "message": "Unknown model ID: " + model_id}
+                write_message({"jsonrpc": "2.0", "id": request["id"], "error": refusal})
+            else:
+                write_message({"jsonrpc": "2.0", "id": request["id"], "result": {}})
+            notify(session_id, {"sessionUpdate": "config_option_update", "configOptions": []})
+            notify(session_id, {"sessionUpdate": "usage_update", "used": 0, "size": size})
+
 argv = sys.argv[1:]
 headless = "--output-format" in argv and "stream-json" in argv
 if os.environ.get("FAKE_AGY_ARGV_LOG"):
@@ -190,6 +242,9 @@ if argv == ["models"]:
 if argv == ["usage", "--json"]:
     sys.stdout.write(os.environ["FAKE_AGY_USAGE_STDOUT"])
     sys.exit(int(os.environ["FAKE_AGY_USAGE_EXIT"]))
+if argv == ["acp"]:
+    run_acp()
+    sys.exit(0)
 if "--output-format" in argv and "stream-json" in argv:
     if os.environ.get("FAKE_AGY_ENGINE_MODE"):
         engine_turn(argv)
@@ -228,7 +283,17 @@ def install_fake_agy(
     monkeypatch.setenv(_MODELS_EXIT_ENV, "0")
     monkeypatch.setenv(_STREAM_ENV, "")
     monkeypatch.setenv(_STREAM_EXIT_ENV, "0")
+    monkeypatch.setenv(_GEMINI_HOME_ENV, str(tmp_path / "agy-home"))
+    install_fake_acp(monkeypatch)
     install_fake_usage(monkeypatch, stdout="", exit_code=1)
+
+
+def install_fake_acp(
+    monkeypatch: pytest.MonkeyPatch, *, mode: str = "ok", size: int = _DEFAULT_ACP_SIZE
+) -> None:
+    """Make `agy acp` report `size` as the window; `mode` is `ok`, `reject_model` or `hang`."""
+    monkeypatch.setenv(_ACP_MODE_ENV, mode)
+    monkeypatch.setenv(_ACP_SIZE_ENV, str(size))
 
 
 def install_fake_usage(monkeypatch: pytest.MonkeyPatch, *, stdout: str, exit_code: int = 0) -> None:

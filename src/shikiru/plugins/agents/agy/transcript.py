@@ -86,18 +86,39 @@ def priced_calls(records: Sequence[Mapping[str, Any]], initial_count: int) -> li
     without a model can not be priced but does not wipe out the other calls.
     """
     calls: list[TranscriptCall] = []
-    seen = 0
-    for record in records:
-        if not _bears_usage(record):
-            continue
-        if seen < initial_count:
-            seen += 1
-            continue
+    for record in _turn_records(records, initial_count):
         counts = _call(record)
         if counts is not None:
             calls.append(counts)
-        seen += 1
     return calls
+
+
+def last_call_context_tokens(
+    records: Sequence[Mapping[str, Any]], initial_count: int
+) -> int | None:
+    """Return the context a turn's last model call filled: input, cache read and output tokens.
+
+    Input tokens exclude cached ones, so the three together are the whole prompt the call sent
+    plus what it wrote. None when the turn made no call or its last call lacks a count.
+    """
+    turn_records = _turn_records(records, initial_count)
+    if not turn_records:
+        return None
+    last = turn_records[-1]
+    input_tokens = _token_count(last, _INPUT_TOKENS_FIELD)
+    cache_read_tokens = _token_count(last, _CACHE_READ_TOKENS_FIELD)
+    output_tokens = _token_count(last, _OUTPUT_TOKENS_FIELD)
+    if input_tokens is None or cache_read_tokens is None or output_tokens is None:
+        return None
+    return input_tokens + cache_read_tokens + output_tokens
+
+
+def _turn_records(
+    records: Sequence[Mapping[str, Any]], initial_count: int
+) -> list[Mapping[str, Any]]:
+    """Return the usage-bearing records after the first `initial_count` of them: the turn's own."""
+    usage_records = [record for record in records if _bears_usage(record)]
+    return usage_records[initial_count:]
 
 
 def _bears_usage(record: Mapping[str, Any]) -> bool:
