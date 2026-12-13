@@ -146,6 +146,7 @@ async def test_stalled_turn_is_stopped_then_resumed_with_continue(
         return (role_path / "turn.pid").is_file() and run is not None and run.session_id is not None
 
     await wait_until(first_session_started, timeout=MEDIUM_WAIT_SECONDS)
+    await wait_until(turn_clock.has_pending_sleep, timeout=MEDIUM_WAIT_SECONDS)
     turn_clock.advance(_SHORT_STALL_SECONDS + 1)
     await finish_within(flow_task, timeout=_FLOW_TIMEOUT_SECONDS)
 
