@@ -20,10 +20,10 @@ def confine_state_databases(monkeypatch: pytest.MonkeyPatch, roots: Iterable[Pat
     allowed = tuple(root.resolve() for root in roots)
     original_init = Database.__init__
 
-    def confined_init(self: Database, path: Path) -> None:
+    def confined_init(self: Database, path: Path, **options: bool) -> None:
         if not any(path.resolve().is_relative_to(root) for root in allowed):
             message = _OUTSIDE_MESSAGE.format(path=path)
             raise RuntimeError(message)
-        original_init(self, path)
+        original_init(self, path, **options)
 
     monkeypatch.setattr(Database, "__init__", confined_init)

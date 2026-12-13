@@ -35,9 +35,15 @@ _READ_VERSION = "PRAGMA user_version"
 class Database:
     """Opens `.shikiru/state.db` at the packaged latest schema, migrating it only for the engine."""
 
-    def __init__(self, path: Path) -> None:
-        """Point at the SQLite file `path`; no connection is opened until asked for one."""
+    def __init__(self, path: Path, *, running_engine: bool = False) -> None:
+        """Point at the SQLite file `path`; no connection is opened until asked for one.
+
+        `running_engine` is set when the engine using `path` is still running on the schema the
+        database has. Openers then accept an older schema, without migrating it, so `restart` can
+        stop that engine before it migrates the database.
+        """
         self._path = path
+        self._running_engine = running_engine
 
     @property
     def path(self) -> Path:
@@ -53,17 +59,19 @@ class Database:
         """
         if not self._path.is_file():
             return self.connect_and_migrate()
-        return _require_schema(self._connect(mode="rw"), self._path, migrating=False)
+        return _require_schema(
+            self._connect(mode="rw"), self._path, accepts_older=self._running_engine
+        )
 
     def connect_and_migrate(self) -> sqlite3.Connection:
         """Create the database if needed, migrate it to the latest schema and open it read-write.
 
-        The engine uses this on start and restart, for every state table. `restart` also uses it
-        through `ProjectLifecycle`, before it stops the engine.
+        Only the engine's start and `restart` (through `ProjectLifecycle`, once the old engine has
+        stopped) use this. Every other entry point refuses an older schema instead.
         """
         make_private_dir(self._path.parent)
         create_private_file(self._path)
-        connection = _require_schema(self._connect(mode="rwc"), self._path, migrating=True)
+        connection = _require_schema(self._connect(mode="rwc"), self._path, accepts_older=True)
         connection.execute("PRAGMA journal_mode = WAL")
         try:
             _migrate(connection, self._path)
@@ -79,7 +87,7 @@ class Database:
         except sqlite3.Error as error:
             message = f"could not open read-only database {self._path}: {error}"
             raise DatabaseError(message) from error
-        return _require_schema(connection, self._path, migrating=False)
+        return _require_schema(connection, self._path, accepts_older=self._running_engine)
 
     def schema_version(self, connection: sqlite3.Connection) -> int:
         """Return the migrated schema version for an open database connection."""
@@ -209,11 +217,11 @@ def _schema_version(connection: sqlite3.Connection) -> int:
 
 
 def _require_schema(
-    connection: sqlite3.Connection, path: Path, *, migrating: bool
+    connection: sqlite3.Connection, path: Path, *, accepts_older: bool
 ) -> sqlite3.Connection:
     stored = _schema_version(connection)
     known = _migration_files()[-1][0]
-    if stored == known or (migrating and stored < known):
+    if stored == known or (accepts_older and stored < known):
         return connection
     connection.close()
     if stored > known:

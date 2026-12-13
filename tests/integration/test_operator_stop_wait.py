@@ -75,6 +75,9 @@ async def _setup(
         session=SessionView(Tmux(runner, socket=socket)),
         clock=clock,
         operator_factory=lambda root, loaded: build_operator(root, loaded, clock=clock),
+        restart_operator_factory=lambda root, loaded: build_operator(
+            root, loaded, clock=clock, running_engine=True
+        ),
         plugin_validator=_no_validation,
         engine_up=lambda root: engine_is_running(engine_lock_path(root)),
         state_migrator=migrate_state_database,

@@ -1346,6 +1346,9 @@ ladder = [{agent = "fake", model = "default"}]
         operator_factory=lambda root, project_settings: build_operator(
             root, project_settings, clock=clock
         ),
+        restart_operator_factory=lambda root, project_settings: build_operator(
+            root, project_settings, clock=clock
+        ),
         plugin_validator=validate_settings,
         engine_up=lambda _root: False,
         state_migrator=migrate_state_database,

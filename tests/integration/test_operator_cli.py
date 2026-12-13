@@ -895,6 +895,7 @@ async def test_start_reports_that_an_existing_engine_was_reused(
         session=SessionView(tmux),
         clock=clock,
         operator_factory=build_services,
+        restart_operator_factory=build_services,
         plugin_validator=validate_plugins,
         engine_up=lambda _root: True,
         state_migrator=migrate_state_database,

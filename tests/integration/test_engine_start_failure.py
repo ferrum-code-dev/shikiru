@@ -78,6 +78,7 @@ async def test_start_fails_with_the_engine_exit_when_the_engine_dies_at_start(
         session=SessionView(tmux),
         clock=clock,
         operator_factory=build_services,
+        restart_operator_factory=build_services,
         plugin_validator=accept_plugins,
         engine_up=lambda root: engine_is_running(engine_lock_path(root)),
         state_migrator=migrate_state_database,

@@ -339,6 +339,9 @@ def build_lifecycle() -> ProjectLifecycle:
     def operator_factory(project_root: Path, settings: Settings) -> OperatorServices:
         return build_operator(project_root, settings, clock=clock)
 
+    def restart_operator_factory(project_root: Path, settings: Settings) -> OperatorServices:
+        return build_operator(project_root, settings, clock=clock, running_engine=True)
+
     async def plugin_validator(settings: Settings) -> None:
         results = [
             await plugin_checks.check(name, config.options, settings.ladder_models(name))
@@ -359,6 +362,7 @@ def build_lifecycle() -> ProjectLifecycle:
         session=session,
         clock=clock,
         operator_factory=operator_factory,
+        restart_operator_factory=restart_operator_factory,
         plugin_validator=plugin_validator,
         engine_up=engine_up,
         state_migrator=migrate_state_database,
@@ -647,11 +651,16 @@ def build_operator(
     settings: Settings | None = None,
     *,
     clock: Clock | None = None,
+    running_engine: bool = False,
 ) -> OperatorServices:
-    """Build read, command and event services for one initialized project."""
+    """Build read, command and event services for one initialized project.
+
+    `running_engine` serves a database whose still-running engine has an older schema: `restart`
+    uses it to stop that engine before the database is migrated.
+    """
     resolved_clock = clock if clock is not None else build_clock()
     resolved_settings = settings if settings is not None else load_settings(project_root)
-    database = Database(state_db_path(project_root))
+    database = Database(state_db_path(project_root), running_engine=running_engine)
     connection = database.connect()
     reader = StateReader(database, resolved_clock)
     command_queue = CommandQueue(connection, resolved_clock)
