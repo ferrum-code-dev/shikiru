@@ -17,7 +17,9 @@ from shikiru.agents.contracts import (
     TurnSpec,
     UsageReported,
 )
+from shikiru.agents.sdk.turn import TurnProcessResult
 from shikiru.plugins.agents.agy.agent import AgyAgent, create
+from shikiru.plugins.agents.agy.turn import AgyTurnSequence
 from shikiru.process import SubprocessRunner
 from tests.integration.fake_agy import (
     install_fake_agy,
@@ -286,3 +288,16 @@ async def test_a_quota_failure_is_not_compacted(
     failure = signals[-1]
     assert isinstance(failure, TurnFailed)
     assert failure.kind is FailureKind.QUOTA
+
+
+def test_an_overflow_before_a_conversation_is_known_is_not_compacted(tmp_path: Path) -> None:
+    spec = _spec(tmp_path)
+    sequence = AgyTurnSequence(
+        args=(), base_environment={}, clock=FakeClock(LONG_AGO), compact_at_pct=80
+    )
+    sequence.start(spec)
+    overflow = TurnProcessResult(
+        signals=(TurnFailed(FailureKind.OTHER, _OVERFLOW_REASON, None),), exit_code=1, stderr=""
+    )
+
+    assert sequence.advance(spec, overflow) is None

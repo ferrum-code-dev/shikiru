@@ -508,7 +508,7 @@ class AgyTurnSequence(TurnProcessSequence):
                 return self._process(spec, anchored_prompt(spec.cwd, spec.prompt))
             return None
         overflow = _context_overflow(previous.signals)
-        if overflow is None or self._recovered:
+        if overflow is None or self._recovered or self._session_id is None:
             return None
         self._recovered = True
         self._compacting = overflow
