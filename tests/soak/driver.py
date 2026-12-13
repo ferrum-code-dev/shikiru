@@ -58,11 +58,12 @@ async def run_soak(
     modes: tuple[IntegrationMode, ...] = ARENA_MODES,
     schedule_for: Callable[[str, IntegrationMode, float], Schedule] = seeded_schedule,
     reporter: Reporter | None = None,
+    workspace: Path | None = None,
 ) -> SoakResult:
     reporter = reporter or Reporter(seed)
     timing = timing or Timing.of_budget(DEFAULT_BUDGET_SECONDS)
     reporter.say(f"seed {seed}, {timing}, arenas {[mode.value for mode in modes]}")
-    base = Path(tempfile.mkdtemp(prefix=DIRECTORY_PREFIX))
+    base = workspace or Path(tempfile.mkdtemp(prefix=DIRECTORY_PREFIX))
     arenas: list[Arena] = []
     try:
         for index, mode in enumerate(modes):
