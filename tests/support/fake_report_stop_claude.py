@@ -43,7 +43,7 @@ def _prompt() -> str:
 
 def _submit_report(prompt: str, session_id: str) -> None:
     os.environ["SHIKIRU_FAKE_SESSION_ID"] = session_id
-    asyncio.run(submit_scripted_report(build_context(), AcceptStep(), prompt))
+    asyncio.run(submit_scripted_report(build_context(os.environ, Path.cwd()), AcceptStep(), prompt))
 
 
 def _implementer(prompt: str, session_id: str) -> None:
