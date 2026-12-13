@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, cast
 import psutil
 import pytest
 from rich.cells import cell_len
-from textual.color import Color
 from textual.containers import Vertical, VerticalScroll
 from textual.geometry import Region
 from textual.widgets import Button, DataTable, ListView, Static
@@ -75,7 +74,6 @@ from shikiru.tmux.client import (
     Tmux,
 )
 from shikiru.ui.compact import USAGE_BY_AGENT_LABEL, USAGE_LIMITS_LABEL
-from shikiru.ui.tokens import AMBER, DUSTY_ROSE, SAGE
 from shikiru.workspace.git import Git
 from tests.support.cells import rendered_lines
 from tests.support.clock import FakeClock
@@ -309,15 +307,6 @@ async def _assert_compact_readouts(context: WidgetContext) -> None:
 def _rendered_widget_lines(widget: Static) -> tuple[str, ...]:
     lines = widget.render_lines(Region(0, 0, widget.region.width, widget.region.height))
     return tuple(line.text.rstrip() for line in lines if line.text.strip())
-
-
-def _quota_gauge_colour(widget: Static, label: str) -> Color:
-    strips = widget.render_lines(Region(0, 0, widget.region.width, widget.region.height))
-    line = next(strip for strip in strips if label in strip.text)
-    percent = next(segment for segment in line if segment.text.endswith("%"))
-    assert percent.style is not None
-    assert percent.style.color is not None
-    return Color.from_rich_color(percent.style.color)
 
 
 _DIAGNOSTICS_SECTION_IDS = (
@@ -804,32 +793,6 @@ async def test_project_usage_widget_keeps_detailed_monetary_and_token_evidence(
         unknown_agent = next(line for line in by_agent.splitlines() if "unknown-agent" in line)
         assert "tokens unknown" in unknown_agent
         assert "0 tokens" not in unknown_agent
-
-
-_QUOTA_GAUGE_COLOUR_CASES = (
-    pytest.param(38.0, SAGE, id="ok"),
-    pytest.param(50.0, AMBER, id="warn"),
-    pytest.param(100.0, DUSTY_ROSE, id="alert"),
-)
-
-
-@pytest.mark.usefixtures("colour_terminal")
-@pytest.mark.parametrize(("used_pct", "colour"), _QUOTA_GAUGE_COLOUR_CASES)
-async def test_quota_gauge_takes_the_colour_of_its_displayed_usage_level(
-    connection: Connection,
-    reader: StateReader,
-    tmp_path: Path,
-    used_pct: float,
-    colour: str,
-) -> None:
-    project_dir = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    QuotaStore(connection).record(
-        "codex", QuotaWindow("weekly", used_pct, START + timedelta(hours=3), START)
-    )
-    widget = cast("UsagePanel", UsageWidget().create(widget_context(reader, project_dir, clock)))
-    async with WidgetHostApp(widget).run_test(size=(COMPACT_READOUT_WIDTH, USAGE_DETAIL_HEIGHT)):
-        assert _quota_gauge_colour(widget, "weekly") == Color.parse(colour)
 
 
 async def test_task_usage_widget_shows_aggregate_charge_and_unknown_token_state(

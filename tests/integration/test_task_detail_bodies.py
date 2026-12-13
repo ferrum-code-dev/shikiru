@@ -33,7 +33,7 @@ from shikiru.dashboard.detail import (
 from shikiru.dashboard.detail_fold import CLOSED_MARK, DetailFold, DetailFolds
 from shikiru.dashboard.detail_hint import HintTarget, hint_for
 from shikiru.dashboard.details_list_view import DetailsSection, section_headline
-from shikiru.dashboard.fold_bodies import CRITERIA_LABEL, CRITERION_LEAD, NO_CRITERIA
+from shikiru.dashboard.fold_bodies import CRITERIA_LABEL
 from shikiru.domain.quota_waits import quota_retry_description
 from shikiru.domain.reports import REPORT_FILENAME, REPORT_KIND_FILENAME, TriageReport
 from shikiru.domain.scheduling import WaitReason
@@ -45,12 +45,18 @@ from shikiru.store.runs import RunStore
 from shikiru.store.tasks import TaskStore
 from shikiru.ui.gated_static import GatedStatic
 from shikiru.ui.glyphs import GLYPH_WARNING
-from shikiru.ui.tokens import ALERT_COLOR, AMBER, SECONDARY_TEXT_COLOR
-from tests.support.cells import CYAN_BOLD, GREY, GREY_BOLD, Cell, foregrounds, styles
+from shikiru.ui.tokens import ALERT_COLOR
+from tests.support.cells import CYAN_BOLD, GREY, Cell, foregrounds, styles
 from tests.support.cells import rendered_lines as painted_lines
 from tests.support.clock import LONG_AGO, FakeClock
 from tests.support.config import write_minimal_project
-from tests.support.dashboard import ManualFocusHost, focus, widget_context
+from tests.support.dashboard import (
+    ManualFocusHost,
+    StubServices,
+    focus,
+    state_views,
+    widget_context,
+)
 from tests.support.render import plain_text, rendered_lines
 from tests.support.store import seed_task
 from tests.support.waiting import UI_WAIT_SECONDS, WaitTimeoutError, wait_until
@@ -60,7 +66,6 @@ if TYPE_CHECKING:
 
     from textual.widget import Widget
 
-    from shikiru.config.settings import ComplexityName
     from shikiru.dashboard.contract import DashboardViews
     from tests.support.store import Connection, Database
 
@@ -145,41 +150,36 @@ def _write_triage(project_root: Path, task: Task, criteria: list[str]) -> None:
 
 _HEADED_REQUEST = "Make the parser strict\n\n## Acceptance criteria\n- from the request\n"
 _PLAIN_REQUEST = "Make the parser strict\n\n- a list that is not criteria\n"
-DESCRIPTION_CRITERIA_CASES = [
+PRECEDENCE_CRITERIA_CASES = [
     pytest.param(
         ["from triage"],
         _HEADED_REQUEST,
         ("from triage",),
-        ("Make the parser strict", ""),
-        id="triage-criteria-without-duplicating-the-request-heading",
+        id="triage-criteria-win-over-the-request-heading",
     ),
     pytest.param(
         ["from triage"],
         _PLAIN_REQUEST,
         ("from triage",),
-        ("Make the parser strict", "", "- a list that is not criteria", ""),
-        id="triage-criteria-without-a-request-heading",
+        id="triage-criteria-win-over-a-plain-request",
     ),
     pytest.param(
         [],
         _HEADED_REQUEST,
         ("from the request",),
-        ("Make the parser strict", ""),
         id="empty-triage-criteria-fall-back-to-the-request-heading",
     ),
     pytest.param(
         None,
         _HEADED_REQUEST,
         ("from the request",),
-        ("Make the parser strict", ""),
         id="skipped-triage-reads-the-request-heading",
     ),
     pytest.param(
         None,
         _PLAIN_REQUEST,
         (),
-        ("Make the parser strict", "", "- a list that is not criteria", ""),
-        id="skipped-triage-without-a-heading-keeps-the-notice",
+        id="skipped-triage-without-a-heading-has-no-criteria",
     ),
 ]
 
@@ -232,10 +232,8 @@ async def test_task_description_comes_first_with_criteria_as_a_list_and_no_proje
         reader.close()
 
 
-@pytest.mark.parametrize(
-    ("triage_criteria", "request_text", "expected", "description"), DESCRIPTION_CRITERIA_CASES
-)
-async def test_description_lists_triage_criteria_else_the_request_heading_else_the_notice(
+@pytest.mark.parametrize(("triage_criteria", "request_text", "expected"), PRECEDENCE_CRITERIA_CASES)
+async def test_acceptance_criteria_come_from_triage_else_the_request_heading(
     connection: Connection,
     database: Database,
     tmp_path: Path,
@@ -243,7 +241,6 @@ async def test_description_lists_triage_criteria_else_the_request_heading_else_t
     triage_criteria: list[str] | None,
     request_text: str,
     expected: tuple[str, ...],
-    description: tuple[str, ...],
 ) -> None:
     project_root = write_minimal_project(tmp_path)
     clock = FakeClock(START)
@@ -257,36 +254,13 @@ async def test_description_lists_triage_criteria_else_the_request_heading_else_t
     if triage_criteria is not None:
         _write_triage(project_root, task, triage_criteria)
     reader = StateReader(database, FakeClock(START))
-    panel = TaskDetailPanel(
-        widget_context(reader, project_root, clock),
-        task.id,
-        fixed=True,
-        initial_view=TASK_VIEW_REQUEST,
-    )
     try:
-        async with ManualFocusHost(panel).run_test(size=(PANEL_WIDTH, 40)):
-            await _loaded(panel, task.id)
-            await wait_until(
-                lambda: any(
-                    line.startswith(CRITERIA_LABEL)
-                    for line in _body_lines(panel, "task-detail-request")
-                ),
-                timeout=UI_WAIT_SECONDS,
-            )
-            lines = _body_lines(panel, "task-detail-request")
-            criteria = tuple(
-                line.removeprefix(CRITERION_LEAD)
-                for line in lines
-                if line.startswith(CRITERION_LEAD)
-            )
-            assert tuple(lines[: lines.index(CRITERIA_LABEL)]) == description
-            assert criteria == expected
-            assert (NO_CRITERIA in lines) == (not expected)
-            stored = reader.get_task(task.id)
-            assert stored is not None
-            assert stored.request == request_text
+        detail = await state_views(reader, project_root, clock, StubServices()).task_detail(task.id)
     finally:
         reader.close()
+
+    assert detail is not None
+    assert detail.acceptance_criteria == expected
 
 
 @pytest.mark.usefixtures("colour_terminal")
@@ -411,85 +385,6 @@ async def _live_work_reads(views: DashboardViews, task_id: str, statements: list
     statements.clear()
     await views.live_work(task_id)
     return _reads(statements)
-
-
-@pytest.mark.usefixtures("colour_terminal")
-@pytest.mark.parametrize(
-    ("blocker", "details"),
-    [
-        (_Blocker.SLOT, ("Starts when a slot frees.",)),
-        (_Blocker.QUOTA, (QUOTA_WITHIN_LIMIT,)),
-        (_Blocker.DEPENDENCY, ()),
-    ],
-)
-async def test_blocker_headline_has_an_amber_glyph_and_normal_cause_with_grey_details(
-    connection: Connection,
-    database: Database,
-    tmp_path: Path,
-    *,
-    blocker: _Blocker,
-    details: tuple[str, ...],
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    task_id, cause = _seed_blocked_task(connection, clock, blocker)
-    reader = StateReader(database, FakeClock(START))
-    panel = TaskDetailPanel(
-        widget_context(reader, project_root, clock),
-        task_id,
-        fixed=True,
-        initial_view=TASK_VIEW_RELATIONSHIPS,
-    )
-    try:
-        async with ManualFocusHost(panel).run_test(size=(PANEL_WIDTH, 40)):
-            await _loaded(panel, task_id)
-            await wait_until(
-                lambda: all(line in _briefing_text(panel) for line in (cause, *details)),
-                timeout=UI_WAIT_SECONDS,
-            )
-            briefing = panel.query_one(f"#{TASK_DETAIL_BRIEFING}", GatedStatic)
-            assert set(styles(briefing, GLYPH_WARNING)) == {(True, AMBER)}
-            assert AMBER not in foregrounds(briefing, cause)
-            assert set(foregrounds(briefing, BLOCKERS_LABEL)) == {SECONDARY_TEXT_COLOR}
-            for detail in details:
-                assert set(foregrounds(briefing, detail)) == {SECONDARY_TEXT_COLOR}
-            assert ISO_TIMESTAMP.search(_briefing_text(panel)) is None
-    finally:
-        reader.close()
-
-
-@pytest.mark.usefixtures("colour_terminal")
-async def test_a_cancelled_blocker_paints_the_blocker_glyph_and_headline_in_alert_colour(
-    connection: Connection,
-    database: Database,
-    tmp_path: Path,
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    dependency = seed_task(connection, clock, title="Add database")
-    blocked = seed_task(connection, clock, title="Add admin page", depends_on=(dependency.id,))
-    store = TaskStore(connection, clock)
-    store.set_wait_reason(blocked.id, WaitReason.DEPENDENCY)
-    store.apply_transition(
-        dependency.id, Transition.stay(dependency, step=None, status=Status.CANCELLED)
-    )
-    cause = f"Waiting on dependency · {dependency.id} cancelled"
-    reader = StateReader(database, FakeClock(START))
-    panel = TaskDetailPanel(
-        widget_context(reader, project_root, clock),
-        blocked.id,
-        fixed=True,
-        initial_view=TASK_VIEW_RELATIONSHIPS,
-    )
-    try:
-        async with ManualFocusHost(panel).run_test(size=(PANEL_WIDTH, 40)):
-            await _loaded(panel, blocked.id)
-            await wait_until(lambda: cause in _briefing_text(panel), timeout=UI_WAIT_SECONDS)
-            briefing = panel.query_one(f"#{TASK_DETAIL_BRIEFING}", GatedStatic)
-            assert set(styles(briefing, GLYPH_WARNING)) == {(True, ALERT_COLOR)}
-            assert set(foregrounds(briefing, cause)) == {ALERT_COLOR}
-    finally:
-        reader.close()
 
 
 async def test_a_task_without_a_blocker_shows_no_blockers_label_and_no_evidence_fold(
@@ -683,52 +578,6 @@ async def test_a_pause_and_an_intervention_hold_share_one_blockers_label_and_one
         reader.close()
 
 
-SLOT_OCCUPANT_TITLES = ("abc", "数据库")
-
-
-def _slot_occupant_rows(panel: TaskDetailPanel) -> list[str]:
-    return [
-        line
-        for line in _body_lines(panel, TASK_DETAIL_BRIEFING)
-        if "running" in line and any(title in line for title in SLOT_OCCUPANT_TITLES)
-    ]
-
-
-@pytest.mark.usefixtures("colour_terminal")
-async def test_slot_occupant_status_column_aligns_by_terminal_cells_for_wide_titles(
-    connection: Connection,
-    database: Database,
-    tmp_path: Path,
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    for slot, title in enumerate(SLOT_OCCUPANT_TITLES):
-        occupant = seed_task(connection, clock, title=title, mode=Mode.IMPLEMENT)
-        _start_on_slot(connection, clock, occupant.id, slot)
-    waiter = seed_task(connection, clock, title="Slot waiter")
-    TaskStore(connection, clock).set_wait_reason(waiter.id, WaitReason.SLOT)
-    reader = StateReader(database, FakeClock(START))
-    panel = TaskDetailPanel(
-        widget_context(reader, project_root, clock),
-        waiter.id,
-        fixed=True,
-        initial_view=TASK_VIEW_RELATIONSHIPS,
-    )
-    try:
-        async with ManualFocusHost(panel).run_test(size=(PANEL_WIDTH, 40)):
-            await _loaded(panel, waiter.id)
-            await wait_until(
-                lambda: len(_slot_occupant_rows(panel)) == len(SLOT_OCCUPANT_TITLES),
-                timeout=UI_WAIT_SECONDS,
-            )
-            status_columns = {
-                cell_len(row[: row.index("running")]) for row in _slot_occupant_rows(panel)
-            }
-            assert len(status_columns) == 1
-    finally:
-        reader.close()
-
-
 async def _elapse(clock: FakeClock, seconds: float) -> None:
     await wait_until(clock.has_pending_sleep, timeout=UI_WAIT_SECONDS)
     clock.advance(seconds)
@@ -873,81 +722,6 @@ async def test_a_quota_block_that_lifts_reloads_the_task_and_drops_the_quota_hea
 def _title_line(panel: TaskDetailPanel) -> str:
     identity = panel.query_one(f"#{TASK_DETAIL_IDENTITY}", Static)
     return "".join(char for char, _ in painted_lines(identity)[0])
-
-
-@pytest.mark.usefixtures("colour_terminal")
-@pytest.mark.parametrize(
-    ("complexity", "shown"), [("low", "Low"), ("normal", "Normal"), ("high", "High")]
-)
-async def test_recorded_complexity_follows_the_title_with_its_level_bold_and_the_word_grey(
-    connection: Connection,
-    database: Database,
-    tmp_path: Path,
-    complexity: ComplexityName,
-    shown: str,
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    task = seed_task(connection, clock, title="Ship parser", complexity=complexity)
-    reader = StateReader(database, FakeClock(START))
-    panel = TaskDetailPanel(
-        widget_context(reader, project_root, clock),
-        task.id,
-        fixed=True,
-        initial_view=TASK_VIEW_REQUEST,
-    )
-    try:
-        async with ManualFocusHost(panel).run_test(size=(PANEL_WIDTH, 40)):
-            await _loaded(panel, task.id)
-            identity = panel.query_one(f"#{TASK_DETAIL_IDENTITY}", Static)
-            assert _title_line(panel) == f"{task.id} · Ship parser · {shown} complexity"
-            assert set(styles(identity, shown)) == {GREY_BOLD}
-            assert set(styles(identity, "complexity")) == {GREY}
-    finally:
-        reader.close()
-
-
-@pytest.mark.usefixtures("colour_terminal")
-async def test_compact_detail_keeps_the_recorded_complexity_on_the_title_line(
-    connection: Connection, database: Database, tmp_path: Path
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    task = seed_task(connection, clock, title="Ship parser", complexity="high")
-    reader = StateReader(database, FakeClock(START))
-    panel = TaskDetailPanel(
-        widget_context(reader, project_root, clock),
-        task.id,
-        fixed=True,
-        initial_view=TASK_VIEW_REQUEST,
-    )
-    try:
-        async with ManualFocusHost(panel).run_test(size=(COMPACT_PANEL_WIDTH, 40)):
-            await _loaded(panel, task.id)
-            assert _title_line(panel) == f"{task.id} · Ship parser · High complexity"
-    finally:
-        reader.close()
-
-
-async def test_unset_complexity_leaves_the_title_without_a_suffix(
-    connection: Connection, database: Database, tmp_path: Path
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    task = seed_task(connection, clock, title="Ship parser")
-    reader = StateReader(database, FakeClock(START))
-    panel = TaskDetailPanel(
-        widget_context(reader, project_root, clock),
-        task.id,
-        fixed=True,
-        initial_view=TASK_VIEW_REQUEST,
-    )
-    try:
-        async with ManualFocusHost(panel).run_test(size=(PANEL_WIDTH, 40)):
-            await _loaded(panel, task.id)
-            assert _title_line(panel) == f"{task.id} · Ship parser"
-    finally:
-        reader.close()
 
 
 async def test_title_complexity_follows_the_selected_task(

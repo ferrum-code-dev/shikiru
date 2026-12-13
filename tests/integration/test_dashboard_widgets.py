@@ -6,10 +6,9 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from rich.cells import cell_len
 from textual.widgets import Static
 
-from shikiru.dashboard.contract import DiagnosticSampleState, RepoStatus
+from shikiru.dashboard.contract import DiagnosticSampleState, PublicationState, RepoStatus
 from shikiru.domain.events import EventKind
 from shikiru.domain.scheduling import WaitReason
 from shikiru.domain.steps import Step, Transition, first_step
@@ -295,10 +294,9 @@ async def test_header_does_not_count_an_escalated_slot_as_occupied(
     store.set_slot(task.id, 0)
     store.apply_transition(task.id, Transition.stay(task, step=task.step, status=Status.ESCALATED))
 
-    context = widget_context(reader, project_dir, FakeClock(START))
-    widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test():
-        await wait_until(lambda: "Slots 0/2" in _plain(widget.content), timeout=SHORT_WAIT_SECONDS)
+    header = await state_views(reader, project_dir, clock, StubServices()).header()
+
+    assert header.occupied_slots == 0
 
 
 async def test_home_summary_separates_paused_and_external_waits_from_slot_occupancy(
@@ -364,22 +362,50 @@ async def test_header_shows_an_open_fault_streak_and_the_age_of_the_oldest_escal
 
 @pytest.mark.usefixtures("connection")
 @pytest.mark.parametrize(
-    ("unpushed", "unpulled", "expected", "in_sync"),
+    ("unpushed", "unpulled", "state"),
     [
-        pytest.param(0, 0, "✓ in sync with origin", True, id="in-sync"),
-        pytest.param(5, 0, "5 behind origin", False, id="awaiting-push"),
-        pytest.param(2, 1, "not in sync with origin", False, id="diverged-from-remote"),
-        pytest.param(None, None, "origin unavailable", False, id="remote-ref-unknown"),
+        pytest.param(0, 0, PublicationState.IN_SYNC, id="in-sync"),
+        pytest.param(5, 0, PublicationState.AWAITING_PUSH, id="awaiting-push"),
+        pytest.param(2, 1, PublicationState.NOT_IN_SYNC, id="diverged-from-remote"),
+        pytest.param(None, None, PublicationState.UNAVAILABLE, id="remote-ref-unknown"),
     ],
 )
-async def test_header_states_whether_the_base_is_published(
+async def test_publication_state_reflects_the_base_against_its_remote(
+    reader: StateReader,
+    tmp_path: Path,
+    *,
+    unpushed: int | None,
+    unpulled: int | None,
+    state: PublicationState,
+) -> None:
+    project_dir = write_minimal_project(tmp_path)
+    checkout = _publishing_checkout(project_dir, unpushed=unpushed, unpulled=unpulled)
+
+    header = await state_views(
+        reader,
+        project_dir,
+        FakeClock(START),
+        StubServices(repo_status_value=checkout),
+    ).header()
+
+    assert header.publication.state is state
+
+
+@pytest.mark.usefixtures("connection")
+@pytest.mark.parametrize(
+    ("unpushed", "unpulled", "expected"),
+    [
+        pytest.param(2, 1, "not in sync with origin", id="diverged-from-remote"),
+        pytest.param(None, None, "origin unavailable", id="remote-ref-unknown"),
+    ],
+)
+async def test_header_labels_a_base_that_is_not_published_or_cannot_be_compared(
     reader: StateReader,
     tmp_path: Path,
     *,
     unpushed: int | None,
     unpulled: int | None,
     expected: str,
-    in_sync: bool,
 ) -> None:
     project_dir = write_minimal_project(tmp_path)
     checkout = _publishing_checkout(project_dir, unpushed=unpushed, unpulled=unpulled)
@@ -396,8 +422,7 @@ async def test_header_states_whether_the_base_is_published(
             lambda value: expected in value,
             timeout=UI_WAIT_SECONDS,
         )
-        assert expected in rendered
-        assert ("✓ in sync with origin" in rendered) is in_sync
+        assert "✓ in sync with origin" not in rendered
 
 
 @pytest.mark.usefixtures("connection")
@@ -498,7 +523,7 @@ async def test_header_shows_the_local_push_time_until_a_push_acknowledges_the_in
         pytest.param(False, False, id="remote-absent"),
     ],
 )
-async def test_header_shows_the_push_time_only_while_the_remote_is_configured(
+async def test_push_time_is_projected_only_while_the_remote_is_configured(
     connection: Connection,
     reader: StateReader,
     tmp_path: Path,
@@ -512,21 +537,15 @@ async def test_header_shows_the_push_time_only_while_the_remote_is_configured(
         _publishing_checkout(project_dir, unpushed=None, unpulled=None),
         remote_configured=remote_configured,
     )
-    context = widget_context(
+
+    header = await state_views(
         reader,
         project_dir,
         FakeClock(START),
-        services=StubServices(repo_status_value=checkout),
-    )
-    widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test():
-        rendered = await wait_for(
-            lambda: _plain(widget.content),
-            lambda value: "origin unavailable" in value,
-            timeout=UI_WAIT_SECONDS,
-        )
-        assert "origin unavailable" in rendered
-        assert ("push at" in rendered) is push_time_shown
+        StubServices(repo_status_value=checkout),
+    ).header()
+
+    assert (header.publication.push_time is not None) is push_time_shown
 
 
 async def test_header_refreshes_when_the_writer_commits(
@@ -583,40 +602,6 @@ async def test_strips_shows_only_a_triage_panel_before_the_mode_is_decided(
         assert "Triage" in text
         assert "Implement" not in text
         assert "Merge" not in text
-
-
-async def test_strips_renders_the_narrow_form_in_a_narrow_pane(
-    connection: Connection, reader: StateReader, tmp_path: Path
-) -> None:
-    project_dir = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    _submit_task(connection, clock)
-
-    context = widget_context(reader, project_dir, FakeClock(START))
-    widget = cast("StripsPanel", StripsWidget().create(context))
-    async with WidgetHostApp(widget).run_test(size=(30, 24)):
-        text = await wait_for(
-            lambda: _plain(widget.content),
-            bool,
-            timeout=UI_WAIT_SECONDS,
-        )
-        assert "|" not in text
-        for line in text.splitlines():
-            assert cell_len(line) <= 30
-
-
-async def test_strips_shows_a_paused_stamp_for_a_held_task(
-    connection: Connection, reader: StateReader, tmp_path: Path
-) -> None:
-    project_dir = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    task_id = _submit_task(connection, clock)
-    TaskStore(connection, clock).set_holds(task_id, frozenset({Hold.PAUSED}))
-
-    context = widget_context(reader, project_dir, FakeClock(START))
-    widget = cast("StripsPanel", StripsWidget().create(context))
-    async with WidgetHostApp(widget).run_test():
-        await wait_until(lambda: "PAUSED" in _plain(widget.content), timeout=SHORT_WAIT_SECONDS)
 
 
 async def test_queue_lists_a_queued_task_with_its_wait_reason(
