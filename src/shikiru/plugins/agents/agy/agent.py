@@ -49,6 +49,7 @@ from shikiru.plugins.agents.agy.quota import GROUP_SCOPES, model_scope
 from shikiru.plugins.agents.agy.sandbox import sandboxed_args, takeover_roots
 from shikiru.plugins.agents.agy.turn import AgyTurnSequence
 from shikiru.plugins.agents.agy.usage import parse_usage_windows
+from shikiru.plugins.agents.agy.window import TurnWindow, WindowLookup, turn_window
 from shikiru.plugins.agents.shared_settings import options_error
 
 if TYPE_CHECKING:
@@ -106,6 +107,7 @@ class AgyAgent:
         )
         self._cached_model_catalog: ModelCatalog | None = None
         self._sandboxed = options.sandbox == SANDBOX_ON
+        self._window_lookup = WindowLookup(runner, self._home)
 
     @property
     def billing_declaration(self) -> BillingDeclaration:
@@ -173,7 +175,8 @@ class AgyAgent:
         )
         catalog = await self.model_catalog()
         model_map = variant_to_base_map(catalog)
-        sequence = self.process_sequence(spec, prices=prices, model_map=model_map)
+        window = await turn_window(spec, self._window_lookup)
+        sequence = self.process_sequence(spec, prices=prices, model_map=model_map, window=window)
         return await StreamingTurn.start(spec, self._runner, sequence)
 
     def process_sequence(
@@ -182,6 +185,7 @@ class AgyAgent:
         *,
         prices: Mapping[str, object] | None = None,
         model_map: Mapping[str, str] | None = None,
+        window: TurnWindow | None = None,
     ) -> AgyTurnSequence:
         """Build the process sequence that runs one Antigravity CLI turn for `spec`."""
         del spec
@@ -195,6 +199,7 @@ class AgyAgent:
             pricer=self._pricer,
             model_map=model_map,
             sandboxed=self._sandboxed,
+            window=window,
         )
 
     def interactive_command(self, session_id: str, run_dir: Path, rung: Rung) -> Sequence[str]:
