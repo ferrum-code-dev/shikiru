@@ -637,6 +637,7 @@ out rather than guessed, and cost stays unknown only when no call is priceable. 
 own cost, and Muse and Antigravity CLI follow the strict-attribution rules above. The contract suite's `RecordedStream`
 `expected_usage_delta` checks the final reported usage minus the starting usage, so a last-run-only
 parser fails.
+A turn that the engine stops after its report, with no terminal result, still reports the usage its calls reported. When a resumed session's result carries cumulative totals, a plugin raises its reported usage to those totals where the stopped turn undercounted; it never adds them to the tokens already reported. A stopped turn without a result cost keeps the cost reported before it.
 
 ## Releases and deployment
 
