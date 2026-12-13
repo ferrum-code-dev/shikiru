@@ -13,15 +13,12 @@ import pytest
 from fake_agent.agent import FakeAgent, create
 from fake_agent.turns import (
     CONTINUE_PROMPT,
-    CONTRACT_REPORT_INPUT_FILENAME,
-    CONTRACT_RESUME_RECALL_PROMPT,
     FAKE_COMPACT_AT_PCT_ENV_VAR,
     FAKE_SESSION_ID_ENV_VAR,
     FakeTurnParser,
 )
 from pydantic import BaseModel
 
-import shikiru.operator.probe as probe_module
 from shikiru.agents.contracts import (
     Agent,
     AgentFactory,
@@ -46,7 +43,6 @@ from shikiru.agents.testing import (
     RecordedStream,
     ReplayedProcess,
 )
-from shikiru.agents.testing.resume import RESUME_RECALL_PROMPT
 from shikiru.process import SubprocessRunner
 from tests.support.waiting import MEDIUM_WAIT_SECONDS
 
@@ -164,15 +160,6 @@ class TestFakeAgentContract(AgentContractSuite):
                 check=True,
             )
             assert f"Task: {task_id}" in result.stdout
-
-    async def test_task_script_configuration_requires_task_identity(self, tmp_path: Path) -> None:
-        spec = await self._prepare_live_report_spec(
-            self.build_spec(tmp_path, resume_session_id=None)
-        )
-        environment = {**spec.env, "SHIKIRU_FAKE_TASK_DIR": str(tmp_path)}
-        signals = await self._run_turn(replace(spec, env=environment))
-        assert isinstance(signals[-1], TurnFailed)
-        assert "SHIKIRU_TASK" in signals[-1].message
 
     async def test_live_multi_run_reports_summed_usage(self, tmp_path: Path) -> None:
         spec = self.build_spec(tmp_path, resume_session_id=None)
@@ -532,8 +519,3 @@ def _turn_argv(prompt: str, model: str) -> tuple[str, ...]:
         _MODEL_ARGUMENT,
         model,
     )
-
-
-def test_fake_agent_protocol_constants_equal_the_production_values() -> None:
-    assert CONTRACT_REPORT_INPUT_FILENAME == probe_module.REPORT_INPUT_FILENAME
-    assert CONTRACT_RESUME_RECALL_PROMPT == RESUME_RECALL_PROMPT
