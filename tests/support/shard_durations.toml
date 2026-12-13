@@ -276,7 +276,6 @@
 "tests/unit/test_pull_request_status.py" = 0
 "tests/unit/test_quota_normalization.py" = 0
 "tests/unit/test_runnerless.py" = 0
-"tests/unit/test_shard_durations.py" = 0
 "tests/unit/test_strip_stamps.py" = 0
 "tests/unit/test_task_timeline_parser.py" = 0
 "tests/unit/test_timeline_phrases.py" = 0
