@@ -107,15 +107,27 @@ class FeedbackStore:
         return [self._load(row) for row in rows]
 
     def latest_accepted_sha(self, task_id: str, url: str) -> str | None:
-        """Return the head this pull request was last left on by a round, published or observed."""
+        """Return the head this pull request was last left on, by a round or an integration push."""
         row = self._connection.execute(
-            "SELECT COALESCE(r.published_sha, o.observed_sha) AS sha FROM feedback_rounds r "
-            "LEFT JOIN feedback_round_observations o ON o.round_id = r.id "
-            "WHERE r.task_id = ? AND r.pull_request_url = ? "
-            "AND COALESCE(r.published_sha, o.observed_sha) IS NOT NULL ORDER BY r.id DESC LIMIT 1",
+            "SELECT sha FROM pull_request_heads WHERE task_id = ? AND pull_request_url = ? "
+            "ORDER BY id DESC LIMIT 1",
             (task_id, url),
         ).fetchone()
         return None if row is None else str(row["sha"])
+
+    def known_heads(self, task_id: str, url: str) -> set[str]:
+        """Return every head this pull request was ever left on by Shikiru, now or earlier."""
+        rows = self._connection.execute(
+            "SELECT DISTINCT sha FROM pull_request_heads "
+            "WHERE task_id = ? AND pull_request_url = ?",
+            (task_id, url),
+        ).fetchall()
+        return {str(row["sha"]) for row in rows}
+
+    def record_pushed(self, task_id: str, pull_request_url: str, sha: str) -> None:
+        """Record `sha`, a head an integration pushed to the pull request, as its latest head."""
+        with transaction(self._connection):
+            self._record_head(task_id, pull_request_url, sha)
 
     def start_check(self, task_id: str, snapshot: FeedbackSnapshot) -> FeedbackRound:
         """Atomically create one check attempt and its resumable feedback workflow."""
@@ -199,12 +211,7 @@ class FeedbackStore:
         """End a check round without a repair, recording the head the pull request was seen on."""
         with transaction(self._connection):
             if observed_sha is not None:
-                self._connection.execute(
-                    "INSERT INTO feedback_round_observations (round_id, observed_sha) "
-                    "VALUES (?, ?) ON CONFLICT(round_id) DO UPDATE SET "
-                    "observed_sha = excluded.observed_sha",
-                    (round_id, observed_sha),
-                )
+                self._record_round_head(round_id, observed_sha)
             self.set_stage(round_id, FeedbackStage.ABANDONED)
 
     def save_verified(
@@ -238,7 +245,9 @@ class FeedbackStore:
 
     def save_published(self, round_id: int, sha: str) -> None:
         """Record the commit published to the remote branch."""
-        self._set(round_id, "published_sha", sha)
+        with transaction(self._connection):
+            self._set(round_id, "published_sha", sha)
+            self._record_round_head(round_id, sha)
 
     def plan_replies(self, round_id: int, replies: Sequence[FeedbackReply]) -> None:
         """Store the replies the round owes, keeping any already stored, and move to sending."""
@@ -279,6 +288,19 @@ class FeedbackStore:
                     reply.posted_url,
                 ),
             )
+
+    def _record_round_head(self, round_id: int, sha: str) -> None:
+        self._connection.execute(
+            "INSERT INTO pull_request_heads (task_id, pull_request_url, sha) "
+            "SELECT task_id, pull_request_url, ? FROM feedback_rounds WHERE id = ?",
+            (sha, round_id),
+        )
+
+    def _record_head(self, task_id: str, pull_request_url: str, sha: str) -> None:
+        self._connection.execute(
+            "INSERT INTO pull_request_heads (task_id, pull_request_url, sha) VALUES (?, ?, ?)",
+            (task_id, pull_request_url, sha),
+        )
 
     def _require(self, round_id: int) -> FeedbackRound:
         row = self._connection.execute(

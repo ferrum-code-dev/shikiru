@@ -21,7 +21,7 @@ from shikiru.engine.integration import PullRequest
 from shikiru.engine.pull_request_auto_merge import AutoMergeReconciler, PullRequestAutoMerge
 from shikiru.paths import run_dir, task_root
 from shikiru.process import SubprocessRunner
-from shikiru.store.escalations import fetch_open_escalations
+from shikiru.store.escalations import EscalationStore, fetch_open_escalations
 from shikiru.store.events import EventLog
 from shikiru.store.feedback import FeedbackStore
 from shikiru.store.runnerless import RunnerlessStore
@@ -283,8 +283,11 @@ class FeedbackPull:
         return self.env.tasks.require(self.task.id).status is Status.ESCALATED
 
     def retry(self, reason: EscalationReason) -> None:
-        [escalation] = fetch_open_escalations(self.env.connection)
+        escalation = fetch_open_escalations(self.env.connection)[-1]
         assert escalation.reason is reason
+        EscalationStore(self.env.connection, self.env.clock).settle_open(
+            self.task.id, ResolutionKind.RETRY.value
+        )
         escalated = self.env.tasks.require(self.task.id)
         resolved = transition_for_resolution(
             escalated, reason, step=Step.INTEGRATE, resolution=ResolutionKind.RETRY

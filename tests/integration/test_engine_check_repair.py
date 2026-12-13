@@ -23,6 +23,7 @@ from tests.support.dashboard import StubServices, state_views
 from tests.support.engine import set_role_script
 from tests.support.fake_gh import URL_PREFIX
 from tests.support.feedback_rounds import (
+    BASE_FILE,
     REVIEW,
     THREAD,
     WAIT_SECONDS,
@@ -1224,3 +1225,205 @@ async def test_mixed_address_and_already_addressed_repairs_only_address(
     assert len(rework) == 1
     snapshot = _rework_snapshot(rework[-1])
     assert [failure["name"] for failure in snapshot["failures"]] == ["integration tests"]
+
+
+async def _published_then_conflicting(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Any, str, str]:
+    """Publish a check repair, then make its pull request conflict with its base."""
+    pull = await open_pull(engine_env, fake_github, tmp_path_factory)
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+            feedback_analysis(decision("check-0", "address")),
+            verdict("accept", "check-0"),
+        ],
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}, {"kind": "accept"}])
+    original = await _start_failed_round(pull, fake_github, [_FAIL])
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    published = await pull.remote_branch()
+    assert published != original
+    fake_github.set_fields(
+        1, headRefOid=published, mergeable="CONFLICTING", statusCheckRollup=[_UNIT_PASS]
+    )
+    await pull.until(pull.flow.done)
+    assert pull.escalated()
+    return pull, original, published
+
+
+async def _move_base(engine_env: EngineEnv, pull: Any, content: str) -> None:
+    assert pull.task.repo is not None
+    root = engine_env.project_root
+    (root / BASE_FILE).write_text(content)
+    await git(root, "add", BASE_FILE)
+    await git(root, *COMMIT_IDENTITY_ARGS, "commit", "-m", "base moved")
+    await git(root, "push", pull.settings.repo.remote, pull.task.repo.base)
+
+
+async def _reintegrate(pull: Any, fake_github: FakeGitHub) -> str:
+    """Re-integrate the task after its base moved, and return the head it pushed."""
+    fake_github.set_fields(1, mergeable="MERGEABLE")
+    pull.retry(EscalationReason.INTEGRATION_CONFLICT)
+    await pull.until(pull.waiting)
+    return await pull.remote_branch()
+
+
+async def _reintegrate_after_repair(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Any, str, str, str]:
+    pull, original, published = await _published_then_conflicting(
+        engine_env, fake_github, tmux_server, tmp_path_factory
+    )
+    await _move_base(engine_env, pull, "base moved\n")
+    reintegrated = await _reintegrate(pull, fake_github)
+    assert reintegrated not in (original, published)
+    return pull, original, published, reintegrated
+
+
+async def test_reintegration_push_is_the_accepted_head_for_later_check_repair(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull, original, published, reintegrated = await _reintegrate_after_repair(
+        engine_env, fake_github, tmux_server, tmp_path_factory
+    )
+    fake_github.set_fields(1, headRefOid=published, statusCheckRollup=[_UNIT_PASS])
+    await pull.poll_again()
+    await pull.restart()
+    await pull.poll_again()
+    assert not pull.escalated()
+
+    fake_github.set_fields(1, headRefOid=reintegrated, statusCheckRollup=[_FAIL])
+    await pull.until(pull.flow.done)
+    assert not pull.escalated(), _latest_escalation_packet(engine_env)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    rounds = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert [round_.snapshot.head_sha for round_ in rounds] == [original, reintegrated]
+    await pull.stop()
+
+
+async def test_second_reintegration_waits_while_github_still_reports_the_previous_push(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull, original, _ = await _published_then_conflicting(
+        engine_env, fake_github, tmux_server, tmp_path_factory
+    )
+    await _move_base(engine_env, pull, "base moved\n")
+    first = await _reintegrate(pull, fake_github)
+    fake_github.set_fields(
+        1, headRefOid=first, mergeable="CONFLICTING", statusCheckRollup=[_UNIT_PASS]
+    )
+    await pull.until(pull.flow.done)
+    assert pull.escalated()
+
+    await _move_base(engine_env, pull, "base moved twice\n")
+    second = await _reintegrate(pull, fake_github)
+    assert second not in (first, original)
+    fake_github.set_fields(1, headRefOid=first, statusCheckRollup=[_UNIT_PASS])
+    await pull.poll_again()
+    await pull.poll_again()
+    assert not pull.escalated()
+
+    fake_github.set_fields(1, headRefOid=second, statusCheckRollup=[_FAIL])
+    await pull.until(pull.flow.done)
+    assert not pull.escalated(), _latest_escalation_packet(engine_env)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    rounds = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert [round_.snapshot.head_sha for round_ in rounds] == [original, second]
+    await pull.stop()
+
+
+async def test_stop_between_push_and_pr_opened_recovers_on_the_pushed_head(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull, original, published = await _published_then_conflicting(
+        engine_env, fake_github, tmux_server, tmp_path_factory
+    )
+    await _move_base(engine_env, pull, "base moved\n")
+    engine_env.connection.execute(
+        "CREATE TRIGGER stop_before_pr_opened BEFORE INSERT ON events "
+        "WHEN NEW.kind = 'pr_opened' BEGIN SELECT RAISE(ABORT, 'engine stopped'); END"
+    )
+    fake_github.set_fields(1, mergeable="MERGEABLE")
+    pull.retry(EscalationReason.INTEGRATION_CONFLICT)
+    await pull.until(pull.flow.done)
+    engine_env.connection.execute("DROP TRIGGER stop_before_pr_opened")
+    pushed = await pull.remote_branch()
+    assert pushed not in (original, published)
+
+    pull.retry(fetch_open_escalations(engine_env.connection)[-1].reason)
+    await pull.until(pull.waiting)
+    assert await pull.remote_branch() == pushed
+    fake_github.set_fields(1, headRefOid=pushed, statusCheckRollup=[_FAIL])
+    await pull.until(pull.flow.done)
+    assert not pull.escalated(), _latest_escalation_packet(engine_env)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    rounds = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert [round_.snapshot.head_sha for round_ in rounds] == [original, pushed]
+    await pull.stop()
+
+
+async def test_task_stuck_before_the_fix_recovers_on_retry(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull, original, _, reintegrated = await _reintegrate_after_repair(
+        engine_env, fake_github, tmux_server, tmp_path_factory
+    )
+    fake_github.set_fields(1, headRefOid="someone-elses-head", statusCheckRollup=[_FAIL])
+    await pull.until(pull.escalated)
+    engine_env.connection.execute("DELETE FROM pull_request_heads WHERE sha = ?", (reintegrated,))
+    fake_github.set_fields(1, headRefOid=reintegrated, statusCheckRollup=[_FAIL])
+    pull.retry(EscalationReason.INTEGRATION_BLOCKED)
+    await pull.until(pull.flow.done)
+    assert not pull.escalated(), _latest_escalation_packet(engine_env)
+    await pull.dispatch()
+    await wait_until(lambda: pull.handled() and pull.waiting(), WAIT_SECONDS)
+    rounds = pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1")
+    assert [round_.snapshot.head_sha for round_ in rounds] == [original, reintegrated]
+    await pull.stop()
+
+
+async def test_head_not_pushed_by_shikiru_after_reintegration_still_escalates(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    pull, _, _, reintegrated = await _reintegrate_after_repair(
+        engine_env, fake_github, tmux_server, tmp_path_factory
+    )
+    fake_github.set_fields(1, headRefOid="someone-elses-head", statusCheckRollup=[_FAIL])
+    await pull.until(pull.escalated)
+    assert "someone-elses-head" in _latest_escalation_packet(engine_env)
+    assert await pull.remote_branch() == reintegrated
+    await pull.stop()
+
+
+def _latest_escalation_packet(engine_env: EngineEnv) -> str:
+    escalation = fetch_open_escalations(engine_env.connection)[-1]
+    return (engine_env.project_root / escalation.packet_path).read_text()

@@ -332,6 +332,10 @@ class FeedbackIntake(Protocol):
         """Return whether the published head is ready for check handling."""
         ...
 
+    def record_pushed(self, task_id: str, url: str, sha: str) -> None:
+        """Record `sha`, a head pushed to `url` by an integration, as the head it was left on."""
+        ...
+
 
 class BasePublication(Protocol):
     """Where a completed local integration registers its base branch for a later push."""
@@ -714,6 +718,8 @@ class PullRequest:
             await self._github.edit_pull_request(
                 self._project_root, url, title=title, body=request.pr_description
             )
+        if self._feedback is not None:
+            self._feedback.record_pushed(request.task_id, url, branch_sha)
         self._events.append(
             EventKind.PR_OPENED,
             task_id=request.task_id,
@@ -1039,6 +1045,14 @@ def describe_pr_stall(status: PullRequestStatus, *, expired: bool) -> str | None
             parts.append(status.evidence_error)
         return "; ".join(parts)
     return "unmerged beyond the wait budget" if expired else None
+
+
+def pushed_head(events: EventLog, task_id: str, url: str) -> str | None:
+    """Return the head Shikiru last pushed to the open pull request at `url`, if it recorded one."""
+    opened = _open_pull_request(events, task_id, _INTEGRATION_RESTARTED_BY)
+    if opened is None or opened.url != url:
+        return None
+    return opened.branch_sha
 
 
 def _open_pull_request(

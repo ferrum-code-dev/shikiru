@@ -17,7 +17,7 @@ from shikiru.engine.feedback_snapshot import (
     new_discussion_comments,
     new_reviews,
 )
-from shikiru.engine.integration import PullRequestStalled, describe_pr_stall
+from shikiru.engine.integration import PullRequestStalled, describe_pr_stall, pushed_head
 from shikiru.errors import InvariantError, ShikiruError
 from shikiru.workspace.github import PullRequestState
 
@@ -112,6 +112,10 @@ class FeedbackIntake:
         rounds = self._store.check_rounds(task_id, url)
         return not rounds or self._published_head_observed(task_id, url, status, rounds[-1])
 
+    def record_pushed(self, task_id: str, url: str, sha: str) -> None:
+        """Record a head an integration pushed to the pull request as the head it was left on."""
+        self._store.record_pushed(task_id, url, sha)
+
     def checks_arrived(self, task_id: str, url: str, status: PullRequestStatus, limit: int) -> bool:
         """Start one round for a settled failing head, or wait for the published head."""
         if status.checks_pending:
@@ -177,13 +181,15 @@ class FeedbackIntake:
         if expected is None:
             message = f"{task_id} lost its published check repair tip"
             raise InvariantError(message)
-        if (
-            status.head_sha in (last.snapshot.head_sha, last.published_sha)
-            and status.head_sha != expected
-        ):
+        if status.head_sha == expected:
+            return True
+        superseded = self._store.known_heads(task_id, url) | {last.snapshot.head_sha}
+        if status.head_sha in superseded:
             return False
-        if status.head_sha != expected:
+        pushed = pushed_head(self._events, task_id, url)
+        if status.head_sha is None or status.head_sha != pushed:
             raise PullRequestStalled(
                 url, f"remote head changed to {status.head_sha}; expected {expected}"
             )
+        self._store.record_pushed(task_id, url, status.head_sha)
         return True
