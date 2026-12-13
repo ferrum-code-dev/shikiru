@@ -181,13 +181,11 @@ class FeedbackIntake:
         if expected is None:
             message = f"{task_id} lost its published check repair tip"
             raise InvariantError(message)
-        if (
-            status.head_sha in (last.snapshot.head_sha, last.published_sha)
-            and status.head_sha != expected
-        ):
-            return False
         if status.head_sha == expected:
             return True
+        superseded = self._store.known_heads(task_id, url) | {last.snapshot.head_sha}
+        if status.head_sha in superseded:
+            return False
         pushed = pushed_head(self._events, task_id, url)
         if status.head_sha is None or status.head_sha != pushed:
             raise PullRequestStalled(

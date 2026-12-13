@@ -307,12 +307,13 @@ evidence; the Leader never analyses the stale snapshot. When the current checks 
 round waits in pull request polling without a slot or an auto-merge request; once they settle, the
 polling flow queues the round to resume. When they pass the round ends without a repair and records
 the head it passed on; later intake accepts that head, so a later failure is repaired.
-A re-integration that pushes a new head (after a conflict or an Operator retry) records that head
-as the one the pull request was left on, before its `pr_opened` event. Intake then waits while
-GitHub still reports the previous head, and starts rounds on the pushed head. A pushed head with no
-record, such as one pushed before this rule, is accepted on the next poll when Shikiru's own
-`pr_opened` or published event names it. Any other head still escalates as a remote change and is
-never overwritten.
+Shikiru keeps an append-only record of every head it left each pull request on: each published round
+commit, each head a round observed without repairing it, and each head an integration pushed on a
+re-integration (after a conflict or an Operator retry), recorded before its `pr_opened` event. The
+newest record is the accepted head, and checks run on it. While GitHub reports a head Shikiru
+previously recorded, intake waits instead of escalating. A pushed head with no record, such as one
+pushed before this rule, is accepted on the next poll when Shikiru's own `pr_opened` or published
+event names it. Any other head still escalates as a remote change and is never overwritten.
 When evidence is unavailable the round blocks with the current head and runs. A round that ends
 without a repair is not an attempt and does not count toward the limit. A later failure starts a new round even on a previously repaired head, preserving earlier evidence
 and publication history; a head that moved after the engine published is stopped as normal intake
