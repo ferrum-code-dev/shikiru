@@ -17,7 +17,7 @@ from shikiru.process import SubprocessRunner
 from shikiru.store.database import TEST_STATE_ROOTS_ENV_VAR
 from tests.support.e2e_root import E2E_PROJECTS_PARENT
 from tests.support.fake_cli_environment import is_fake_cli_variable
-from tests.support.shards import SHARD_OPTION, Shard, parse_shard
+from tests.support.shards import SHARD_OPTION, Shard, parse_shard, recorded_weights
 from tests.support.spawn_hook import spawn_hook
 from tests.support.waiting import SHORT_WAIT_SECONDS, scaled
 from tests.support.xdist_workers import CPUS_PER_WORKER_ENV, worker_count
@@ -28,9 +28,6 @@ if TYPE_CHECKING:
 _TMUX_DIR_PARENT = "/tmp"  # noqa: S108
 _TMUX_DEFAULT_SOCKET = "default"
 _PYTEST_TIMEOUT_MARKER = "timeout"
-_SUITE_DIRECTORY = "tests"
-_TEST_FILE_PATTERN = "test_*.py"
-_NOT_COLLECTED_DIRECTORY = "fixtures"
 
 pytest_plugins = [
     "tests.support.tmux",
@@ -89,12 +86,7 @@ def _own_files(root: Path, shard: Shard) -> frozenset[str]:
 
 @functools.cache
 def _suite_file_weights(root: Path) -> dict[str, int]:
-    weights: dict[str, int] = {}
-    for path in (root / _SUITE_DIRECTORY).rglob(_TEST_FILE_PATTERN):
-        relative = path.relative_to(root)
-        if _NOT_COLLECTED_DIRECTORY not in relative.parts:
-            weights[relative.as_posix()] = path.stat().st_size
-    return weights
+    return recorded_weights(root)
 
 
 def _configured_timeout(config: pytest.Config) -> float | None:

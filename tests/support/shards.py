@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 SHARD_OPTION = "--shard"
+SHARD_DURATIONS_FILE = "tests/support/shard_durations.toml"
 _SEPARATOR = "/"
 _FIRST_SHARD = 1
+_SUITE_DIRECTORY = "tests"
+_TEST_FILE_PATTERN = "test_*.py"
+_NOT_COLLECTED_DIRECTORY = "fixtures"
 
 
 @dataclass(frozen=True)
@@ -48,3 +54,33 @@ def parse_shard(text: str) -> Shard:
         return Shard(int(index), int(count))
     message = f"{SHARD_OPTION} must be INDEX{_SEPARATOR}COUNT, got {text!r}"
     raise ValueError(message)
+
+
+def suite_files(root: Path) -> frozenset[str]:
+    """Return the collected test files of the suite, relative to `root` with forward slashes."""
+    names = {
+        path.relative_to(root).as_posix()
+        for path in (root / _SUITE_DIRECTORY).rglob(_TEST_FILE_PATTERN)
+        if _NOT_COLLECTED_DIRECTORY not in path.relative_to(root).parts
+    }
+    return frozenset(names)
+
+
+def recorded_weights(root: Path) -> dict[str, int]:
+    """Return each suite file's recorded test time in milliseconds, the weight that packs shards.
+
+    Raises when a suite file has no recorded time, so a stale table cannot balance shards silently.
+    """
+    recorded = cast(
+        "dict[str, int]",
+        tomllib.loads((root / SHARD_DURATIONS_FILE).read_text(encoding="utf-8")),
+    )
+    files = suite_files(root)
+    missing = sorted(files - recorded.keys())
+    if missing:
+        message = (
+            f"no recorded duration in {SHARD_DURATIONS_FILE} for {', '.join(missing)}; "
+            "re-record it as tests/support/README.md describes"
+        )
+        raise ValueError(message)
+    return {name: recorded[name] for name in files}
