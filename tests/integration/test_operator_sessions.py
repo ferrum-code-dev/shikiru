@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 from shikiru.agents.contracts import Rung
 from shikiru.bootstrap import build_operator, migrate_state_database
 from shikiru.cli.app import app
+from shikiru.cli.session_prompt import SESSION_PROMPT_SUFFIX
 from shikiru.config.loader import load_settings
 from shikiru.domain.ladder import pick_rung
 from shikiru.domain.scheduling import WaitReason
@@ -379,7 +380,7 @@ async def _run_cli_in_terminal(
     try:
         if interrupt:
             await wait_until(
-                lambda: b"Select a session number" in process.output,
+                lambda: SESSION_PROMPT_SUFFIX.encode() in process.output,
                 timeout=UI_WAIT_SECONDS,
             )
             process.send_interrupt()

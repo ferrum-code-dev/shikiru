@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.support.shards import SHARD_OPTION, Shard, pack_files, parse_shard
+from tests.support.shards import SHARD_OPTION, Shard, pack_files, parse_shard, resolve_weights
 
 pytestmark = pytest.mark.ci_scripts
 
@@ -67,3 +67,88 @@ def test_shards_partition_the_files_of_the_suite(count: int) -> None:
     parts = [Shard(index, count).select(weights) for index in range(1, count + 1)]
 
     assert sorted(name for part in parts for name in part) == sorted(weights)
+
+
+@pytest.mark.parametrize(
+    ("files", "recorded", "expected"),
+    [
+        pytest.param(
+            frozenset({"tests/unit/test_a.py"}),
+            {"tests/unit/test_a.py": 7},
+            {"tests/unit/test_a.py": 7},
+            id="recorded-entry-is-used",
+        ),
+        pytest.param(
+            frozenset({"tests/unit/test_a.py"}),
+            {"tests/unit/test_a.py": 7, "tests/unit/test_gone.py": 99},
+            {"tests/unit/test_a.py": 7},
+            id="stale-entry-is-ignored",
+        ),
+        pytest.param(
+            frozenset(
+                {
+                    "tests/unit/test_a.py",
+                    "tests/unit/test_b.py",
+                    "tests/unit/test_new.py",
+                    "tests/integration/test_c.py",
+                }
+            ),
+            {
+                "tests/unit/test_a.py": 2,
+                "tests/unit/test_b.py": 4,
+                "tests/integration/test_c.py": 100,
+            },
+            {
+                "tests/unit/test_a.py": 2,
+                "tests/unit/test_b.py": 4,
+                "tests/integration/test_c.py": 100,
+                "tests/unit/test_new.py": 3,
+            },
+            id="unlisted-file-takes-its-category-median",
+        ),
+        pytest.param(
+            frozenset(
+                {
+                    "tests/ci/test_x.py",
+                    "tests/unit/test_a.py",
+                    "tests/unit/test_b.py",
+                    "tests/integration/test_c.py",
+                }
+            ),
+            {
+                "tests/unit/test_a.py": 2,
+                "tests/unit/test_b.py": 4,
+                "tests/integration/test_c.py": 100,
+            },
+            {
+                "tests/unit/test_a.py": 2,
+                "tests/unit/test_b.py": 4,
+                "tests/integration/test_c.py": 100,
+                "tests/ci/test_x.py": 4,
+            },
+            id="unknown-category-takes-the-overall-median",
+        ),
+        pytest.param(
+            frozenset({"tests/unit/test_a.py", "tests/unit/test_new.py"}),
+            {"tests/unit/test_a.py": 2, "tests/unit/test_gone.py": 1000},
+            {"tests/unit/test_a.py": 2, "tests/unit/test_new.py": 2},
+            id="stale-entries-do-not-shape-the-median",
+        ),
+        pytest.param(
+            frozenset({"tests/unit/test_new.py"}),
+            {},
+            {"tests/unit/test_new.py": 0},
+            id="no-recorded-entries-weigh-zero",
+        ),
+        pytest.param(
+            frozenset({"tests/e2e/test_fast.py", "tests/e2e/test_new.py"}),
+            {"tests/e2e/test_fast.py": 0},
+            {"tests/e2e/test_fast.py": 0, "tests/e2e/test_new.py": 0},
+            id="a-zero-category-median-is-kept",
+        ),
+    ],
+)
+def test_unlisted_and_stale_entries_fall_back_gracefully(
+    files: frozenset[str], recorded: dict[str, int], expected: dict[str, int]
+) -> None:
+    assert resolve_weights(files, recorded) == expected

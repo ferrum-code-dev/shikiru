@@ -38,6 +38,17 @@ Wait with `wait_until` for the state a test expects, and focus a widget with
 `tests.support.dashboard.focus` before pressing keys. `pilot.pause()` drains the message queue but
 does not wait for workers, so use it only to assert that nothing changed.
 
+## CI shards
+
+`--shard INDEX/COUNT` packs the suite's test files by the milliseconds recorded for each file in
+`tests/support/shard_durations.toml`, heaviest first. A file with no entry, such as one added since
+the table was recorded, takes the median of the recorded files in its directory under `tests/`, or
+of all recorded files when that directory has none. Entries for deleted or renamed files are ignored.
+Tests never fail over the table. When shards drift, re-record it from a full run:
+
+    uv run pytest -m 'not e2e and not ci_scripts and not soak' -o addopts= -n auto --dist=loadfile --no-cov -p no:cacheprovider --durations=0 -vv -q > /tmp/durations.txt
+    uv run python -m tests.support.shard_durations /tmp/durations.txt
+
 ## Fake clocks and teardown
 
 An engine or flow driven by a `FakeClock` ends with `stop_engine(task, clock)`: it cancels the task and

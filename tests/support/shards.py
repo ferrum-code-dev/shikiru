@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import statistics
+import tomllib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
+    from pathlib import Path
 
 SHARD_OPTION = "--shard"
+SHARD_DURATIONS_FILE = "tests/support/shard_durations.toml"
 _SEPARATOR = "/"
 _FIRST_SHARD = 1
+_SUITE_DIRECTORY = "tests"
+_TEST_FILE_PATTERN = "test_*.py"
+_NOT_COLLECTED_DIRECTORY = "fixtures"
 
 
 @dataclass(frozen=True)
@@ -48,3 +56,49 @@ def parse_shard(text: str) -> Shard:
         return Shard(int(index), int(count))
     message = f"{SHARD_OPTION} must be INDEX{_SEPARATOR}COUNT, got {text!r}"
     raise ValueError(message)
+
+
+def suite_files(root: Path) -> frozenset[str]:
+    """Return the collected test files of the suite, relative to `root` with forward slashes."""
+    names = {
+        path.relative_to(root).as_posix()
+        for path in (root / _SUITE_DIRECTORY).rglob(_TEST_FILE_PATTERN)
+        if _NOT_COLLECTED_DIRECTORY not in path.relative_to(root).parts
+    }
+    return frozenset(names)
+
+
+def recorded_weights(root: Path) -> dict[str, int]:
+    """Return each suite file's weight in milliseconds, the value that packs shards."""
+    recorded = cast(
+        "dict[str, int]",
+        tomllib.loads((root / SHARD_DURATIONS_FILE).read_text(encoding="utf-8")),
+    )
+    return resolve_weights(suite_files(root), recorded)
+
+
+def resolve_weights(files: frozenset[str], recorded: Mapping[str, int]) -> dict[str, int]:
+    """Weigh each suite file by its recorded time, or by the median of its test category.
+
+    Entries for files that no longer exist are ignored. An unlisted file takes the median of the
+    recorded files in its directory under `tests/`, else of all recorded files, else zero.
+    """
+    current = {name: milliseconds for name, milliseconds in recorded.items() if name in files}
+    by_category: dict[str, list[int]] = {}
+    for name, milliseconds in current.items():
+        by_category.setdefault(_category(name), []).append(milliseconds)
+    overall = _median(current.values())
+    weights = dict(current)
+    for name in files.difference(current):
+        in_category = by_category.get(_category(name))
+        weights[name] = _median(in_category) if in_category else overall
+    return weights
+
+
+def _category(name: str) -> str:
+    return PurePosixPath(name).parent.name
+
+
+def _median(values: Iterable[int]) -> int:
+    ordered = list(values)
+    return round(statistics.median(ordered)) if ordered else 0
