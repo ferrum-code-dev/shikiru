@@ -141,12 +141,19 @@ async def test_stalled_turn_is_stopped_then_resumed_with_continue(
     flow_task = asyncio.create_task(flow_env.flow.run(task.id))
     role_path = run_dir(engine_env.project_root, task.id) / "implementer"
 
-    async def first_session_started() -> bool:
+    async def first_session_stalled() -> bool:
         run = engine_env.runs.get_live(task.id, Role.IMPLEMENTER)
-        return (role_path / "turn.pid").is_file() and run is not None and run.session_id is not None
+        return (
+            (role_path / "turn.pid").is_file()
+            and run is not None
+            and run.session_id is not None
+            and any(
+                row["signal"] == "ToolFinished" for row in _monitor_rows(role_path / "view.jsonl")
+            )
+            and turn_clock.has_pending_sleep()
+        )
 
-    await wait_until(first_session_started, timeout=MEDIUM_WAIT_SECONDS)
-    await wait_until(turn_clock.has_pending_sleep, timeout=MEDIUM_WAIT_SECONDS)
+    await wait_until(first_session_stalled, timeout=MEDIUM_WAIT_SECONDS)
     turn_clock.advance(_SHORT_STALL_SECONDS + 1)
     await finish_within(flow_task, timeout=_FLOW_TIMEOUT_SECONDS)
 
