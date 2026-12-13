@@ -107,15 +107,38 @@ class FeedbackStore:
         return [self._load(row) for row in rows]
 
     def latest_accepted_sha(self, task_id: str, url: str) -> str | None:
-        """Return the head this pull request was last left on by a round, published or observed."""
+        """Return the head this pull request was last left on by a round, published or observed.
+
+        A head recorded by `record_pushed` on the latest round supersedes its published head.
+        """
         row = self._connection.execute(
-            "SELECT COALESCE(r.published_sha, o.observed_sha) AS sha FROM feedback_rounds r "
+            "SELECT COALESCE(o.observed_sha, r.published_sha) AS sha FROM feedback_rounds r "
             "LEFT JOIN feedback_round_observations o ON o.round_id = r.id "
             "WHERE r.task_id = ? AND r.pull_request_url = ? "
-            "AND COALESCE(r.published_sha, o.observed_sha) IS NOT NULL ORDER BY r.id DESC LIMIT 1",
+            "AND COALESCE(o.observed_sha, r.published_sha) IS NOT NULL ORDER BY r.id DESC LIMIT 1",
             (task_id, url),
         ).fetchone()
         return None if row is None else str(row["sha"])
+
+    def record_pushed(self, task_id: str, pull_request_url: str, sha: str) -> None:
+        """Record `sha`, a head Shikiru pushed to the pull request, as the head it was left on.
+
+        The head is attached to the pull request's latest round. Without any round there is no
+        check repair whose head it could change, so nothing is recorded.
+        """
+        with transaction(self._connection):
+            row = self._connection.execute(
+                "SELECT id FROM feedback_rounds WHERE task_id = ? AND pull_request_url = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (task_id, pull_request_url),
+            ).fetchone()
+            if row is None:
+                return
+            self._connection.execute(
+                "INSERT INTO feedback_round_observations (round_id, observed_sha) VALUES (?, ?) "
+                "ON CONFLICT(round_id) DO UPDATE SET observed_sha = excluded.observed_sha",
+                (row["id"], sha),
+            )
 
     def start_check(self, task_id: str, snapshot: FeedbackSnapshot) -> FeedbackRound:
         """Atomically create one check attempt and its resumable feedback workflow."""
