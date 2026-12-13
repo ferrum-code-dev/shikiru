@@ -96,6 +96,8 @@ class TurnRecovery:
         counters: TurnCounters,
     ) -> RecoveryStep:
         """Apply the recovery `domain.recovery.decide` chooses for `execution`'s failed result."""
+        if isinstance(execution.result, Failed) and execution.result.kind is FailureKind.QUOTA:
+            await self._reconciler.probe_exhausted(self._scopes.of(execution.rung))
         execution = self._with_known_reset(execution)
         result = execution.result
         if isinstance(result, Failed) and result.kind is FailureKind.AUTH:
@@ -133,7 +135,12 @@ class TurnRecovery:
         )
 
     def _with_known_reset(self, execution: TurnExecution) -> TurnExecution:
-        windows = self._quota.windows_for(self._scopes.of(execution.rung))
+        scope = self._scopes.of(execution.rung)
+        windows = [
+            window
+            for covered in self._scopes.covered_scopes(scope)
+            for window in self._quota.windows_for(covered)
+        ]
         result = with_known_quota_reset(execution.result, windows, self._clock.now())
         return dataclasses.replace(execution, result=result)
 

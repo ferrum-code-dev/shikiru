@@ -132,7 +132,10 @@ by any group block, so it is never a fallback while a group of that agent is blo
 reading's windows are stored under their group's scope. A block on a group is released only by a
 reading observed after it that covers that group's windows with none exhausted; a block on `agy` is
 released only when every group reports fresh, healthy windows. One probe reads an agent's blocked
-scopes together, so several blocks cost one `agy usage --json` read. A persisted quota block is a
+scopes together, so several blocks cost one `agy usage --json` read. A turn that fails for quota on
+an agent that splits its quota reads usage once, bounded by the probe timeout, before its block is
+set, so the exhausted windows and their reset time are stored; a failed read is recorded as a fault
+and the block is still set. A persisted quota block is a
 prediction, not a lock. While a task waits on a block, in a turn's
 quota wait or queued, including after an engine restart, the engine revalidates it every
 `[orchestration.quota_refresh] interval_seconds` by asking the agent plugin's optional

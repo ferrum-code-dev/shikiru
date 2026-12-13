@@ -637,4 +637,6 @@ The fold-click test in `test_dashboard_task_detail.py` failed on Ubuntu CI shard
   windows, ladder moves, scheduling, waits and the dashboard key on the scope; auth and unavailable
   chains still skip by agent name. A reading's windows are partitioned by their group and each block
   is released only by fresh evidence for its own scope, or for every group when agent-wide. One probe
-  per agent covers every blocked scope.
+  per agent covers every blocked scope. A quota failure first reads usage once, bounded, so the
+  exhausted windows and reset time are stored before the block is set; an agent-wide block takes its
+  reset from every group. Compaction runs only once the conversation ID is known.
