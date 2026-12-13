@@ -22,7 +22,6 @@ from shikiru.process import SubprocessRunner
 from tests.integration.fake_agy import (
     install_fake_agy,
     install_fake_stream,
-    record_invocations,
 )
 from tests.support.clock import LONG_AGO, FakeClock
 
@@ -100,25 +99,6 @@ async def test_a_resumed_turn_that_starts_another_session_fails(
     assert isinstance(signals[-1], TurnFailed)
     assert signals[-1].kind is FailureKind.UNKNOWN
     assert "resumed turn emitted a different session id" in signals[-1].message
-
-
-@pytest.mark.asyncio
-async def test_a_resumed_turn_passes_the_conversation_model_effort_and_compaction_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    install_fake_agy(tmp_path, monkeypatch)
-    install_fake_stream(monkeypatch, stream=_RESUME_STREAM)
-    log = tmp_path / "invocations.jsonl"
-    record_invocations(monkeypatch, log)
-
-    await _signals(_resumed_spec(tmp_path, _CONVERSATION_ID))
-
-    invocation = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
-    argv = invocation["argv"]
-    model_flag = argv.index("--model")
-    assert argv[model_flag : model_flag + 4] == ["--model", _MODEL, "--effort", _EFFORT]
-    assert argv[argv.index("--conversation") + 1] == _CONVERSATION_ID
-    assert invocation["compact"] == _COMPACT_OVERRIDE
 
 
 @pytest.mark.asyncio

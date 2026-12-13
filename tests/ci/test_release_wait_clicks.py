@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
     from _pytest.monkeypatch import MonkeyPatch
 
+pytestmark = pytest.mark.ci_scripts
+
 TMUX = "tmux"
 SOCKET = "shikiru-smoke-test"
 TARGET = "shikiru:0.0"

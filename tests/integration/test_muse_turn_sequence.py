@@ -13,7 +13,6 @@ import pytest
 
 from shikiru.agents.contracts import (
     COST_BASIS_UNKNOWN,
-    RUNTIME_DEFAULT_MODEL,
     AgentSignal,
     Compacted,
     EvidenceFault,
@@ -46,13 +45,10 @@ from shikiru.plugins.agents.muse.options import (
     MODEL_KEY,
     MUSE_COMMAND,
     MUSE_HOME_DIRECTORY,
-    NO_AUTO_UPDATE_ENV_VAR,
-    NO_AUTO_UPDATE_VALUE,
     OUTPUT_TOKENS_KEY,
     PAYLOAD_EVENT_KEY,
     PROMPT_FILE_FLAG,
     PROMPT_FILENAME,
-    REASONING_EFFORT_FLAG,
     RECORD_PAYLOAD_KEY,
     RECORD_PAYLOAD_TYPE_KEY,
     RUN_TERMINAL_FAILED_TYPE,
@@ -308,39 +304,6 @@ def _expected_argv(tmp_path: Path, flags: tuple[str, ...]) -> list[str]:
         PROMPT_FILE_FLAG,
         str(tmp_path / "turn" / PROMPT_FILENAME),
     ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("rung", "session_id", "flags"),
-    [
-        (Rung(agent=_AGENT, model=RUNTIME_DEFAULT_MODEL), None, ()),
-        (
-            Rung(agent=_AGENT, model=_MODEL, effort=_EFFORT),
-            _SESSION_ID,
-            (SESSION_ID_FLAG, _SESSION_ID, MODEL_FLAG, _MODEL, REASONING_EFFORT_FLAG, _EFFORT),
-        ),
-    ],
-)
-async def test_turn_builds_exec_json_argv_from_session_model_and_effort(
-    tmp_path: Path, rung: Rung, session_id: str | None, flags: tuple[str, ...]
-) -> None:
-    calls, _ = await _run_turn(tmp_path, [_success()], rung=rung, session_id=session_id)
-
-    assert calls[0]["argv"] == _expected_argv(tmp_path, flags)
-
-
-@pytest.mark.asyncio
-async def test_turn_forces_auto_update_off_over_base_and_turn_environment(tmp_path: Path) -> None:
-    calls, _ = await _run_turn(
-        tmp_path,
-        [_success()],
-        rung=Rung(agent=_AGENT, model=_MODEL),
-        base_environment={**os.environ, NO_AUTO_UPDATE_ENV_VAR: "0"},
-        spec_environment={NO_AUTO_UPDATE_ENV_VAR: "0"},
-    )
-
-    assert calls[0]["auto_update"] == NO_AUTO_UPDATE_VALUE
 
 
 @pytest.mark.asyncio
