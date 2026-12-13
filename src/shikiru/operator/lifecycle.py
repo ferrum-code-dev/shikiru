@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     OperatorFactory = Callable[[Path, Settings], OperatorServices]
     PluginValidator = Callable[[Settings], Awaitable[None]]
     EngineState = Callable[[Path], bool]
+    StateMigrator = Callable[[Path], None]
 
 PACKAGE_NAME = "shikiru"
 DISTRIBUTION_NAME = "shikiru-cli"
@@ -88,8 +89,9 @@ class ProjectLifecycle:
         operator_factory: OperatorFactory,
         plugin_validator: PluginValidator,
         engine_up: EngineState,
+        state_migrator: StateMigrator,
     ) -> None:
-        """Store process, tmux, state-service and validation boundaries."""
+        """Store process, tmux, state-service, validation and migration boundaries."""
         self._runner = runner
         self._tmux = tmux
         self._session = session
@@ -97,6 +99,7 @@ class ProjectLifecycle:
         self._operator_factory = operator_factory
         self._plugin_validator = plugin_validator
         self._engine_up = engine_up
+        self._state_migrator = state_migrator
 
     async def start(
         self,
@@ -195,10 +198,13 @@ class ProjectLifecycle:
     ) -> RestartResult:
         """Stop the engine, refusing while tasks run unless forced, then start it again.
 
-        With `kill_session`, the tmux session is closed once the stop is confirmed (or at once
-        when no engine runs) and a fresh one is created. A failed stop leaves the session alone.
+        The state database is migrated first, because the check for running tasks and the stop
+        read it at the latest schema. With `kill_session`, the tmux session is closed once the
+        stop is confirmed (or at once when no engine runs) and a fresh one is created. A failed
+        stop leaves the session alone.
         """
         settings = load_settings(root, overrides)
+        self._state_migrator(root)
         restarted = self._engine_up(root)
         if restarted and not force:
             running = self._running_task_ids(root, settings)

@@ -596,7 +596,7 @@ async def test_attention_refreshes_after_another_client_resolves_without_stealin
     )
     context = widget_context(reader, project_dir, clock)
     panel = cast("EscalationsPanel", EscalationsWidget().create(context))
-    second_client = database.connect()
+    second_client = database.connect_and_migrate()
     try:
         async with WidgetHostApp(panel).run_test() as pilot:
             await wait_until(
@@ -1447,7 +1447,7 @@ async def test_resources_service_excludes_panes_from_other_projects(
     other_project_dir = write_minimal_project(other_project_dir)
     clock = FakeClock(START)
     database = Database(state_db_path(project_dir))
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     request.addfinalizer(connection.close)
     reader = StateReader(database, clock)
     request.addfinalizer(reader.close)

@@ -223,7 +223,7 @@ async def test_dashboard_restart_recovers_another_clients_rejected_command(
             Say(task_id=task.id, role=Role.IMPLEMENTER, text="Review this on your next turn.")
         )
         queue.mark_done(say.id, {"task_id": task.id, "role": Role.IMPLEMENTER.value})
-        other_client = database.connect()
+        other_client = database.connect_and_migrate()
         try:
             other_queue = CommandQueue(other_client, clock)
             rejected = other_queue.append(Prioritize(task_id="T-404", priority=4))
@@ -658,7 +658,7 @@ async def _assert_command_history_last_page_and_refresh(
     )
     focus_before_refresh = app.focused
     await wait_until(reader_clock.has_pending_sleep, timeout=UI_WAIT_SECONDS)
-    engine = database.connect()
+    engine = database.connect_and_migrate()
     try:
         CommandQueue(engine, clock).mark_done(pending_id, {"effect": "applied once"})
     finally:

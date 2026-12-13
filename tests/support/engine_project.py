@@ -107,7 +107,7 @@ class EngineProject:
             raise AssertionError(message) from error
 
     def task_status(self) -> Status:
-        connection = Database(state_db_path(self.root)).connect()
+        connection = Database(state_db_path(self.root)).connect_and_migrate()
         try:
             task = TaskStore(connection, FakeClock(LONG_AGO)).get(TASK_ID)
             assert task is not None
@@ -116,7 +116,7 @@ class EngineProject:
             connection.close()
 
     def event_kinds(self) -> list[EventKind]:
-        connection = Database(state_db_path(self.root)).connect()
+        connection = Database(state_db_path(self.root)).connect_and_migrate()
         try:
             return [event.kind for event in EventLog(connection, FakeClock(LONG_AGO)).since(0)]
         finally:

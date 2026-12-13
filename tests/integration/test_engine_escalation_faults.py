@@ -52,7 +52,7 @@ class _World:
     def __init__(self, project: Path, clock: FakeClock) -> None:
         self.project = project
         self.clock = clock
-        self.connection = Database(project / ".shikiru" / "state.db").connect()
+        self.connection = Database(project / ".shikiru" / "state.db").connect_and_migrate()
         self.tasks = TaskStore(self.connection, clock)
         self.queue = CommandQueue(self.connection, clock)
         self.events = EventLog(self.connection, clock)

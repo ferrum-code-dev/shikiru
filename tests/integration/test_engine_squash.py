@@ -457,7 +457,7 @@ async def test_a_local_merge_applied_before_sqlite_reopens_keeps_its_landed_evid
     )
     landed = await rig.sha("main")
     database_path = Path(connection.execute("PRAGMA database_list").fetchone()["file"])
-    reopened = Database(database_path).connect()
+    reopened = Database(database_path).connect_and_migrate()
     try:
         events, tasks, integrator = _reopened_integrator(rig, reopened, LocalMerge)
         recovered = tasks.get(task.id)
@@ -506,7 +506,7 @@ async def test_a_new_task_commit_after_landing_survives_sqlite_restart(
     task_tip = await rig.git.rev_parse(root, task.repo.branch)
 
     database_path = Path(connection.execute("PRAGMA database_list").fetchone()["file"])
-    reopened = Database(database_path).connect()
+    reopened = Database(database_path).connect_and_migrate()
     try:
         events, tasks, integrator = _reopened_integrator(rig, reopened, local)
         recovered = tasks.get(task.id)

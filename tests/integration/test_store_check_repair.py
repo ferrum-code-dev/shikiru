@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 def test_repair_rounds_survive_reopen_and_preserve_revisited_heads(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     store = CheckRepairStore(connection)
     failure = CheckFailure(name="tests", result="FAILURE", kind="CheckRun", details_url=None)
     first = store.start("T-1", "pr/1", "head-1", [failure])
@@ -28,7 +28,7 @@ def test_repair_rounds_survive_reopen_and_preserve_revisited_heads(tmp_path: Pat
     assert not store.advance(first.id, CheckRepairStage.ANALYSIS, CheckRepairStage.PUBLICATION)
     connection.close()
 
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     store = CheckRepairStore(connection)
     restored = store.rounds("T-1", "pr/1")
     assert len(restored) == 1
@@ -45,7 +45,7 @@ def test_repair_rounds_survive_reopen_and_preserve_revisited_heads(tmp_path: Pat
 
 
 def test_latest_accepted_head_is_the_newest_push_or_publication(tmp_path: Path) -> None:
-    connection = Database(tmp_path / "state.db").connect()
+    connection = Database(tmp_path / "state.db").connect_and_migrate()
     store = FeedbackStore(connection)
     failure = CheckFailure(name="tests", result="FAILURE", kind="CheckRun", details_url=None)
     snapshot = FeedbackSnapshot(pull_request_url="pr/1", head_sha="head-1", failures=[failure])

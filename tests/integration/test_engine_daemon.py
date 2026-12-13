@@ -225,7 +225,7 @@ async def test_in_process_engine_acknowledges_commands_and_stops_before_dispatch
         tmux=tmux,
         registry=registry,
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     engine_task = asyncio.create_task(engine.run())
@@ -295,7 +295,7 @@ async def test_unexpected_flow_error_escalates_without_stopping_engine(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     submitted = queue.append(Submit(title="corrupt history", request="run"))
@@ -343,7 +343,7 @@ async def test_stop_before_first_pass_prevents_same_batch_dispatch(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     queue = CommandQueue(connection, clock)
     submitted = queue.append(Submit(title="stop batch", request="stop batch"))
     stopped = queue.append(Stop())
@@ -447,7 +447,7 @@ async def test_an_engine_error_in_a_task_escalates_it_and_the_daemon_keeps_runni
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     submitted = queue.append(Submit(title="broken root", request="broken root"))
@@ -494,7 +494,7 @@ async def test_a_restarted_engine_gives_every_escalated_task_one_actionable_esca
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     submitted = queue.append(Submit(title="orphaned", request="orphaned"))
@@ -620,7 +620,7 @@ async def test_resolution_commands_persist_task_and_escalation_outcomes(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     submitted = queue.append(Submit(title="resolve me", request="resolve me"))
@@ -724,7 +724,7 @@ async def _escalated_task(tmp_path: Path, tmux_server: TmuxServer) -> AsyncGener
         )
         return asyncio.create_task(engine.run())
 
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     submitted = queue.append(Submit(title="stale me", request="stale me"))
@@ -829,7 +829,7 @@ async def test_a_pending_quota_probe_neither_delays_commands_nor_an_independent_
     )
     tmux = build_tmux(tmux_server)
     await SessionView(tmux).ensure("test", tmp_path, home_command=("/bin/sh",))
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     quotas = QuotaStore(connection)
@@ -1035,7 +1035,7 @@ async def test_retry_resolution_drops_only_cancelled_dependencies(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     queue = CommandQueue(connection, clock)
     tasks = TaskStore(connection, clock)
 
@@ -1118,7 +1118,7 @@ async def test_superseded_task_uses_shared_terminal_cleanup(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     engine_task = asyncio.create_task(engine.run())
@@ -1169,7 +1169,7 @@ async def test_engine_observes_two_in_process_flows_in_parallel(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     queue = CommandQueue(connection, clock)
     first = queue.append(Submit(title="parallel one", request="parallel one", mode=Mode.IMPLEMENT))
     second = queue.append(Submit(title="parallel two", request="parallel two", mode=Mode.IMPLEMENT))
@@ -1240,7 +1240,7 @@ async def test_take_over_holds_only_that_task_and_hand_back_resumes_its_session(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     runs = RunStore(connection, clock)
     events = EventLog(connection, clock)
@@ -1730,7 +1730,7 @@ async def test_failed_report_command_stays_live_until_targeted_takeover_and_same
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     runs = RunStore(connection, clock)
     events = EventLog(connection, clock)
@@ -1805,7 +1805,7 @@ async def test_hand_back_clears_the_operator_colour_from_the_pane(
         clock=clock,
         tmux=tmux,
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     events = EventLog(connection, clock)
     queue = CommandQueue(connection, clock)
@@ -1929,7 +1929,7 @@ async def _operator_session(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     operator = _Operator(
         TaskStore(connection, clock),
         RunStore(connection, clock),
@@ -2422,7 +2422,7 @@ async def test_a_running_engine_keeps_every_shikiru_file_and_directory_owner_onl
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(state_dir / "state.db").connect()
+    connection = Database(state_dir / "state.db").connect_and_migrate()
     queue = CommandQueue(connection, clock)
     engine_task = asyncio.create_task(engine.run())
     submitted = await _submit(

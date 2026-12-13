@@ -565,7 +565,7 @@ async def test_palette_observes_outcome_after_ack_wait_without_form_edits(
         await _wait_for_ack(screen)
         assert screen.query_one("#palette-submit", Button).disabled
 
-        engine = database.connect()
+        engine = database.connect_and_migrate()
         try:
             engine_queue = CommandQueue(engine, clock)
             if terminal == "done":

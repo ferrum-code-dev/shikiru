@@ -149,7 +149,7 @@ class Arena:
         return Database(state_db_path(self.root))
 
     def open_state(self) -> None:
-        self._writer = self.database.connect()
+        self._writer = self.database.connect_and_migrate()
         self._queue = CommandQueue(self._writer, CLOCK)
         self._reading = self.database.connect_readonly()
         self._reads = CommandQueue(self._reading, CLOCK)

@@ -66,8 +66,8 @@ uv tool upgrade shikiru-cli
 shikiru restart          # refuses while a task runs; add --force to override
 ```
 
-Update, then restart each project with a running engine.
-The engine keeps the code it started with.
+Update, then run `shikiru restart` in each project; it also starts a stopped engine.
+The engine keeps the code it started with. Only `start` and `restart` migrate `state.db`; other commands refuse an older one until then.
 Reload the dashboard with `shikiru restart --kill-session` or plus `respawn-window -k` at the tmux prompt (`Ctrl+b`, then `:`).
 `--kill-session` closes the tmux session after the engine stops; this disconnects clients and terminates processes in its panes.
 Run it from outside that session, since closing also ends the command running in it.

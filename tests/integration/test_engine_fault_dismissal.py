@@ -65,7 +65,7 @@ async def test_dismissal_persists_and_a_new_occurrence_reopens_after_the_repeat_
     assert outcome.status is CommandStatus.DONE
     assert events.since(0, kinds=[EventKind.ENGINE_RECOVERED]) == []
 
-    restarted_connection = database.connect()
+    restarted_connection = database.connect_and_migrate()
     try:
         restarted_events = EventLog(restarted_connection, clock)
         assert open_fault_streaks(restarted_events.since(0, kinds=FAULT_EVENT_KINDS)) == []

@@ -296,7 +296,7 @@ class _Project:
     def __init__(self, root: Path, clock: FakeClock) -> None:
         self.root = root
         project_state_dir(root).mkdir(parents=True, exist_ok=True)
-        self.connection = Database(state_db_path(root)).connect()
+        self.connection = Database(state_db_path(root)).connect_and_migrate()
         self.tasks = TaskStore(self.connection, clock)
         self.runs = RunStore(self.connection, clock)
         self.events = EventLog(self.connection, clock)

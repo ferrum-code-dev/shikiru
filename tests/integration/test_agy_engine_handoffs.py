@@ -187,7 +187,7 @@ async def test_default_flow_report_stop_and_takeover_handback_keep_agy_session(
     registry = AgentRegistry()
     registry.register("agy", create_agy)
     engine = build_engine(tmp_path, settings, clock=clock, tmux=tmux, registry=registry)
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     tasks = TaskStore(connection, clock)
     runs = RunStore(connection, clock)
     events = EventLog(connection, clock)

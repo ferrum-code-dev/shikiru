@@ -322,6 +322,11 @@ def build_doctor(project_root: Path) -> Doctor:
     )
 
 
+def migrate_state_database(project_root: Path) -> None:
+    """Create or migrate the project's state database to the latest schema, then close it."""
+    Database(state_db_path(project_root)).connect_and_migrate().close()
+
+
 def build_lifecycle() -> ProjectLifecycle:
     """Build the detached engine lifecycle service."""
     clock = build_clock()
@@ -356,6 +361,7 @@ def build_lifecycle() -> ProjectLifecycle:
         operator_factory=operator_factory,
         plugin_validator=plugin_validator,
         engine_up=engine_up,
+        state_migrator=migrate_state_database,
     )
 
 
@@ -397,12 +403,6 @@ def build_project_starter(project_root: Path, overrides: Sequence[str]) -> Start
     return start_engine
 
 
-def _open_migrated_state_reader(project_root: Path, clock: Clock) -> StateReader:
-    database = Database(state_db_path(project_root))
-    database.connect().close()
-    return StateReader(database, clock)
-
-
 async def run_dashboard(
     project_root: Path,
     overrides: Sequence[str],
@@ -420,7 +420,7 @@ async def run_dashboard(
     dashboard_activity_module = import_module("shikiru.dashboard.activity")
     clock = build_clock()
     runner = SubprocessRunner()
-    state = _open_migrated_state_reader(project_root, clock)
+    state = StateReader(Database(state_db_path(project_root)), clock)
     live_settings = import_module("shikiru.dashboard.live_settings").LiveSettings(
         state,
         lambda: load_settings(project_root, overrides),
@@ -823,7 +823,7 @@ def build_engine(
         for rung in resolved_settings.roles.helper.ladder
     )
     helper = Helper(helper_entries, resolved_clock)
-    connection = Database(state_db_path(project_root)).connect()
+    connection = Database(state_db_path(project_root)).connect_and_migrate()
     tasks = TaskStore(connection, resolved_clock)
     runs = RunStore(connection, resolved_clock)
     events = EventLog(connection, resolved_clock)

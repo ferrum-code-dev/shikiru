@@ -67,6 +67,7 @@ MODEL_CHOICES_CHECK_NAME = "model_choices"
 COW_CHECK_NAME = "cow"
 COW_SUPPORTED_DETAIL = "copy-on-write supported"
 DATABASE_CHECK_NAME = "db"
+DATABASE_NOT_CREATED_DETAIL = "not created until the engine starts"
 ENGINE_OUTPUT_CHECK_NAME = "engine-output"
 PROBE_CHECK_PREFIX = "probe"
 
@@ -271,6 +272,10 @@ class Doctor:
 
     async def _database_check(self) -> DoctorCheck:
         database = Database(state_db_path(self._project_root))
+        if not database.path.is_file():
+            return DoctorCheck(
+                name=DATABASE_CHECK_NAME, ok=True, detail=DATABASE_NOT_CREATED_DETAIL
+            )
         try:
             version = await asyncio.to_thread(database.health)
         except (OSError, ShikiruError) as error:

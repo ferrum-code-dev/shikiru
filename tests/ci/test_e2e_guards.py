@@ -55,7 +55,7 @@ async def _project(root: Path) -> Path:
 
 
 def _seed(root: Path, *messages: str) -> None:
-    connection = Database(state_db_path(root)).connect()
+    connection = Database(state_db_path(root)).connect_and_migrate()
     try:
         clock = FakeClock(TASK_CREATED_AT)
         seed_task(connection, clock, title="the task")

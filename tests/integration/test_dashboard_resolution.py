@@ -753,7 +753,7 @@ async def test_decision_resolved_elsewhere_disables_the_choices_and_keeps_the_dr
         await wait_until(lambda: app.focused is answer, timeout=UI_WAIT_SECONDS)
         await _type(pilot, _OWN_TEXT)
         await wait_until(clock.has_pending_sleep, timeout=UI_WAIT_SECONDS)
-        engine = database.connect()
+        engine = database.connect_and_migrate()
         try:
             await enqueue_and_cancel(engine, clock, task.id, tmp_path)
         finally:

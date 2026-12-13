@@ -54,7 +54,7 @@ def test_reader_serves_bounded_command_outcomes_from_another_client(
     queue = CommandQueue(connection, clock)
     applied = queue.append(Prioritize(task_id="T-1", priority=7))
     queue.mark_done(applied.id, {"priority": 7})
-    other_client = database.connect()
+    other_client = database.connect_and_migrate()
     try:
         other_queue = CommandQueue(other_client, clock)
         pending = other_queue.append(Say(task_id="T-2", role=Role.IMPLEMENTER, text="next turn"))

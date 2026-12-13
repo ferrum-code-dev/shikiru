@@ -33,6 +33,7 @@ from shikiru.workspace.caches import CACHE_COW_UNSUPPORTED_WARNING, CacheCloner
 from shikiru.workspace.git import Git
 from tests.support.clock import LONG_AGO, FakeClock
 from tests.support.git_repo import CACHE_COPY_TIMEOUT, GIT_COMMAND_TIMEOUT
+from tests.support.schema import KNOWN_SCHEMA_VERSION, set_user_version, user_version
 from tests.support.waiting import LONG_WAIT_SECONDS, MEDIUM_WAIT_SECONDS
 
 if TYPE_CHECKING:
@@ -126,7 +127,7 @@ async def test_doctor_reports_core_and_configured_plugin_checks(tmp_path: Path) 
     assert report["ok"] is True
     assert all(check["ok"] for check in checks.values())
     assert code == 0
-    assert (root / ".shikiru" / "state.db").is_file()
+    assert not state_db_path(root).exists()
     assert human_code == 0
     assert human_stderr == ""
     human_text = "".join(human_stdout.split())
@@ -416,8 +417,9 @@ async def test_doctor_fails_a_project_root_inside_a_repository(tmp_path: Path) -
 async def test_doctor_fails_a_database_whose_schema_is_newer_than_the_code(tmp_path: Path) -> None:
     root = await _project(tmp_path)
     database_path = state_db_path(root)
+    Database(database_path).connect_and_migrate().close()
     newer_version = Database(database_path).health() + 1
-    connection = Database(database_path).connect()
+    connection = Database(database_path).connect_and_migrate()
     try:
         connection.execute(f"PRAGMA user_version = {newer_version}")
     finally:
@@ -428,6 +430,21 @@ async def test_doctor_fails_a_database_whose_schema_is_newer_than_the_code(tmp_p
     checks = {check["name"]: check for check in json.loads(stdout)["checks"]}
     assert checks["db"]["ok"] is False
     assert f"version {newer_version}" in checks["db"]["detail"]
+    assert code != 0
+
+
+async def test_doctor_fails_an_older_database_and_leaves_it_unmigrated(tmp_path: Path) -> None:
+    root = await _project(tmp_path)
+    database_path = state_db_path(root)
+    Database(database_path).connect().close()
+    set_user_version(database_path, KNOWN_SCHEMA_VERSION - 1)
+
+    code, stdout, _ = await _cli(root, "--json", "doctor")
+
+    checks = {check["name"]: check for check in json.loads(stdout)["checks"]}
+    assert checks["db"]["ok"] is False
+    assert "shikiru restart" in checks["db"]["detail"]
+    assert user_version(database_path) == KNOWN_SCHEMA_VERSION - 1
     assert code != 0
 
 

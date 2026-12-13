@@ -823,7 +823,7 @@ async def test_legacy_usage_keeps_known_values_and_marks_default_zeros_unknown(
     connection.execute("ALTER TABLE runs DROP COLUMN billing_mode")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_source")
     connection.execute("PRAGMA user_version = 7")
-    migrated_connection = database.connect()
+    migrated_connection = database.connect_and_migrate()
     migrated_connection.close()
 
     reader = StateReader(database, clock)

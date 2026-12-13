@@ -23,7 +23,7 @@ def owner(tmp_path: Path) -> Path:
     project = tmp_path / "owner"
     project.mkdir()
     write_minimal_project(project)
-    Database(state_db_path(project)).connect().close()
+    Database(state_db_path(project)).connect_and_migrate().close()
     (project / "src").mkdir()
     (project / TASK_WORKTREE / "src").mkdir(parents=True)
     return project

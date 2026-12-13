@@ -35,7 +35,7 @@ def database(tmp_path: Path) -> Database:
 @pytest.fixture
 def connection(database: Database) -> Iterator[Connection]:
     """A migrated read-write connection over `database`, closed on teardown."""
-    conn = database.connect()
+    conn = database.connect_and_migrate()
     try:
         yield conn
     finally:

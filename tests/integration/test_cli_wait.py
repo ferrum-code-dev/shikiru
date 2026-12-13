@@ -61,7 +61,7 @@ def services(tmp_path: Path, clock: FakeClock) -> Iterator[OperatorServices]:
 
 @pytest.fixture
 def connection(tmp_path: Path) -> Iterator[Connection]:
-    opened = Database(state_db_path(tmp_path)).connect()
+    opened = Database(state_db_path(tmp_path)).connect_and_migrate()
     try:
         yield opened
     finally:

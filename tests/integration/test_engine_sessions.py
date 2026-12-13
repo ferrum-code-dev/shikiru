@@ -182,7 +182,7 @@ def test_billing_facts_are_captured_per_session_and_survive_restart_and_usage_ch
     assert changed.run.usage.cost_usd is None
     assert changed.run.usage.cost_basis == COST_BASIS_UNKNOWN
 
-    restarted_connection = database.connect()
+    restarted_connection = database.connect_and_migrate()
     try:
         [persisted] = RunStore(restarted_connection, session_env.clock).for_task(task.id)
         assert persisted.billing_mode == BILLING_MODE_SUBSCRIPTION
