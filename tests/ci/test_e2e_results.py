@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+import pytest
+
 from shikiru.process import SubprocessRunner
 from tests.support.clock import FakeClock
 from tests.support.e2e_attempts import AttemptRecord
@@ -17,7 +19,7 @@ from tests.support.git_repo import commit_all, init_repo
 if TYPE_CHECKING:
     from types import ModuleType
 
-    import pytest
+pytestmark = pytest.mark.ci_scripts
 
 _START = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
 _RUN_DURATION = timedelta(minutes=25)

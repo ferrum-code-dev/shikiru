@@ -6,6 +6,8 @@ import pytest
 
 from tests.support.shards import SHARD_OPTION, Shard, pack_files, parse_shard
 
+pytestmark = pytest.mark.ci_scripts
+
 
 @pytest.mark.parametrize(
     ("text", "expected"),

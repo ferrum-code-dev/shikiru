@@ -34,6 +34,8 @@ from tests.support.git_repo import commit_all, init_repo
 from tests.support.store import seed_task
 from tests.support.waiting import SHORT_WAIT_SECONDS, wait_until
 
+pytestmark = pytest.mark.ci_scripts
+
 _TIMEOUT_600_SECONDS = 600
 
 if TYPE_CHECKING:

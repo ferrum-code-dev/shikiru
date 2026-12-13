@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
+
 from shikiru.process import ProcessResult
 from tests.support import release_wait
 
@@ -11,6 +13,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from _pytest.monkeypatch import MonkeyPatch
+
+pytestmark = pytest.mark.ci_scripts
 
 TMUX = "tmux"
 SOCKET = "shikiru-smoke-test"
