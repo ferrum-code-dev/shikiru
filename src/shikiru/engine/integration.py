@@ -26,7 +26,7 @@ from shikiru.domain.results import (
     landed_changes,
 )
 from shikiru.domain.scheduling import WaitReason
-from shikiru.domain.steps import Transition
+from shikiru.domain.steps import CONFLICT_ROUNDS, Transition
 from shikiru.domain.tasks import EscalationReason, RepoState, Status, Task
 from shikiru.errors import CommandFailed, CommandTimeoutError, InvariantError, ShikiruError
 from shikiru.paths import task_root
@@ -298,6 +298,10 @@ class IntegrationStrategy(Protocol):
         """Return what `task_id`'s started, unsettled integration holds, if there is one."""
         ...
 
+    async def recovery_open(self, task_id: str, held: Callable[[], bool]) -> bool:
+        """Return whether a started integration can still be recovered."""
+        ...
+
     async def merge(self, request: MergeRequest) -> Landing:
         """Merge the task branch into its base, or start doing so, and return what landed."""
         ...
@@ -398,6 +402,11 @@ class LocalMerge:
     def started(self, task_id: str) -> Landing | None:
         """Return `None`: a local merge lands within `merge`, so none is ever left unsettled."""
         del task_id
+
+    async def recovery_open(self, task_id: str, held: Callable[[], bool]) -> bool:
+        """Return true: local integration has no remote pull request to close."""
+        del task_id, held
+        return True
 
     async def applied(self, task_id: str, repo: RepoState, task_root: Path) -> Landing | None:
         """Recover the exact local landing recorded before its ref update, if it applied."""
@@ -678,6 +687,14 @@ class PullRequest:
         opened = self._open_pull_request(task_id)
         return opened.landing if opened is not None else None
 
+    async def recovery_open(self, task_id: str, held: Callable[[], bool]) -> bool:
+        """Check whether the pull request is still open before rebasing it."""
+        opened = self._open_pull_request(task_id)
+        if opened is None:
+            return False
+        status = await self._status(task_id, opened.url, held)
+        return status.state is PullRequestState.OPEN
+
     async def applied(self, task_id: str, repo: RepoState, task_root: Path) -> Landing | None:
         """Return `None`: only a pull request merged on the remote lands, and `settle` waits."""
         del task_id, repo, task_root
@@ -742,8 +759,8 @@ class PullRequest:
 
         The remote base is verified to hold the merged commit, and the local base is
         fast-forwarded to the remote tip, before this returns evidence read from the landing commit.
-        Raises `PullRequestClosed` for a closed one, `PullRequestConflicting` when the open PR
-        conflicts with its base, `IntegrationBlocked` when the merged commit cannot be fetched
+        Raises `PullRequestClosed` for a closed one, `PullRequestConflicting` when conflict
+        recovery is exhausted, `IntegrationBlocked` when the merged commit cannot be fetched
         from and verified on the remote base, when the local base cannot fast-forward to it
         without losing work, when check evidence is unavailable or repair attempts are exhausted,
         or when it stays unmerged for `pr_wait` seconds (counted from the start of each wait),
@@ -846,9 +863,7 @@ class PullRequest:
         held: Callable[[], bool],
         expired: bool,
     ) -> bool:
-        if status.conflicting:
-            self._tasks.set_wait_reason(task_id, None)
-            raise PullRequestConflicting(url)
+        await self._check_conflict(task_id, url, status.conflicting)
         if expired:
             self._tasks.set_wait_reason(task_id, None)
             stalled = describe_pr_stall(status, expired=True)
@@ -881,6 +896,47 @@ class PullRequest:
                 await self._withdraw_auto_merge(task_id, url)
                 raise FeedbackPending
         return available
+
+    async def _check_conflict(self, task_id: str, url: str, conflicting: bool) -> None:
+        attempts = self._conflict_attempts(task_id)
+        if conflicting:
+            self._tasks.set_wait_reason(task_id, None)
+            await self._withdraw_auto_merge(task_id, url)
+            if attempts >= CONFLICT_ROUNDS:
+                raise PullRequestConflicting(url)
+            self._events.append(
+                EventKind.PR_CONFLICT_DETECTED,
+                task_id=task_id,
+                message=f"{task_id} pull request conflicts with its base",
+                data={"url": url},
+            )
+            raise FeedbackPending
+        if attempts:
+            self._events.append(
+                EventKind.PR_CONFLICT_CLEARED,
+                task_id=task_id,
+                message=f"{task_id} pull request no longer conflicts with its base",
+                data={"url": url},
+            )
+
+    def _conflict_attempts(self, task_id: str) -> int:
+        attempts = 0
+        for event in self._events.since(
+            0,
+            task_id=task_id,
+            kinds=(
+                EventKind.PR_CONFLICT_DETECTED,
+                EventKind.PR_CONFLICT_CLEARED,
+                EventKind.PR_WITHDRAWN,
+                EventKind.TASK_RETRIED,
+                EventKind.ESCALATION_RESOLVED,
+            ),
+        ):
+            if event.kind is EventKind.PR_CONFLICT_DETECTED:
+                attempts += 1
+            else:
+                attempts = 0
+        return attempts
 
     async def _wait_for_runnerless(
         self, task_id: str, url: str, status: PullRequestStatus, held: Callable[[], bool]
@@ -1200,6 +1256,28 @@ class Integrator:
             raise InvariantError(message)
         current, current_metadata = task, metadata
         started = self._strategy.started(task.id)
+        recovery_events = self._events.since(
+            0,
+            task_id=task.id,
+            kinds=(
+                EventKind.PR_CONFLICT_DETECTED,
+                EventKind.PR_OPENED,
+                EventKind.PR_WITHDRAWN,
+                EventKind.ESCALATION,
+                EventKind.TASK_DONE,
+            ),
+        )
+        conflict_pending = bool(
+            recovery_events and recovery_events[-1].kind is EventKind.PR_CONFLICT_DETECTED
+        )
+        if conflict_pending and started is not None:
+            conflict_pending = await self._strategy.recovery_open(
+                task.id, lambda: self._is_held(task.id)
+            )
+        if conflict_pending:
+            if task.slot is None:
+                raise FeedbackPending
+            started = None
         if started is None:
             current, current_metadata, landing = await self._apply(
                 task, repo, resolve_conflicts, metadata, conflict_recovery

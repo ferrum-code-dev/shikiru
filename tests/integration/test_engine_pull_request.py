@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from fake_agent.scripted import FAKE_CHANGE_FILENAME
 
 from shikiru.dashboard.contract import DIFF_ALL_COMMITS
 from shikiru.domain.commands import ResolutionKind
@@ -674,7 +675,6 @@ class _Stall:
 
 
 _STALLS = {
-    "conflict": _Stall({"mergeable": "CONFLICTING"}, EscalationReason.INTEGRATION_CONFLICT),
     "failing checks": _Stall(
         {"statusCheckRollup": [_PASSING_CHECK, _FAILING_CHECK]},
         EscalationReason.INTEGRATION_BLOCKED,
@@ -879,7 +879,7 @@ async def test_a_task_root_is_not_built_from_a_stale_base_when_the_remote_cannot
     assert not task_root(project_root, "T-1").exists()
 
 
-async def test_a_retry_after_a_conflicting_pull_request_rebases_and_pushes_again(
+async def test_a_conflicting_pull_request_rebases_and_pushes_again_after_dispatch(
     engine_env: EngineEnv,
     fake_github: FakeGitHub,
     tmp_path_factory: pytest.TempPathFactory,
@@ -906,7 +906,14 @@ async def test_a_retry_after_a_conflicting_pull_request_rebases_and_pushes_again
 
     views = fake_github.views() + 1
     fake_github.set_fields(1, mergeable="MERGEABLE")
-    _retry(engine_env, run, task.id, EscalationReason.INTEGRATION_CONFLICT)
+    queued = engine_env.tasks.require(task.id)
+    assert queued.status is Status.QUEUED, fetch_open_escalations(engine_env.connection)
+    assert not fetch_open_escalations(engine_env.connection)
+    engine_env.tasks.apply_transition(
+        task.id, Transition.stay(queued, step=queued.step, status=Status.INTEGRATING)
+    )
+    engine_env.tasks.set_slot(task.id, _RETRY_SLOT)
+    run.start()
     await _await_poll(fake_github, run.clock, views)
 
     assert await _contains(remote_dir, task.repo.branch, moved)
@@ -916,3 +923,124 @@ async def test_a_retry_after_a_conflicting_pull_request_rebases_and_pushes_again
     done = engine_env.tasks.get(task.id)
     assert done is not None
     assert done.status is Status.DONE
+
+
+async def test_a_real_pr_conflict_is_resolved_and_verified_after_restart(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmux_server: TmuxServer,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    settings = flow_settings()
+    root = engine_env.project_root
+    await init_project_repo(root)
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    await add_bare_remote(root, remote, settings.repo.remote)
+    task = await build_flow_task(
+        engine_env, mode=Mode.IMPLEMENT, base_refs=_fetched(settings, root)
+    )
+    assert task.repo is not None
+    run = _Run(engine_env, settings, task.id)
+    await _await_poll(fake_github, run.clock, 1)
+    await _push_unrelated_change(
+        remote, tmp_path_factory.mktemp("other") / "clone", FAKE_CHANGE_FILENAME
+    )
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    await set_role_script(tmux_server, Role.LEADER, [{"kind": "accept"}])
+    fake_github.set_fields(1, mergeable="CONFLICTING")
+    await _land(run.clock, run.flow)
+    assert engine_env.tasks.require(task.id).status is Status.QUEUED
+
+    await run.restart()
+    await _land(run.clock, run.flow)
+    assert engine_env.tasks.require(task.id).status is Status.QUEUED
+    queued = engine_env.tasks.require(task.id)
+    engine_env.tasks.apply_transition(
+        task.id, Transition.stay(queued, step=queued.step, status=Status.INTEGRATING)
+    )
+    engine_env.tasks.set_slot(task.id, _RETRY_SLOT)
+    fake_github.set_fields(1, mergeable="MERGEABLE")
+    views = fake_github.views() + 1
+    run.start()
+    await _await_poll(fake_github, run.clock, views)
+    turns = EventLog(engine_env.connection, engine_env.clock).since(
+        0, kinds=[EventKind.TURN_COMPLETED], task_id=task.id
+    )
+    assert {event.data.get("role") for event in turns if event.data.get("step") == "integrate"} >= {
+        Role.IMPLEMENTER.value,
+        Role.LEADER.value,
+    }
+    assert not fetch_open_escalations(engine_env.connection)
+    await _merge_remotely(fake_github, remote, 1, MergeStyle.MERGE_COMMIT)
+    await _land(run.clock, run.flow)
+    assert engine_env.tasks.require(task.id).status is Status.DONE
+
+
+async def test_a_persistently_conflicting_pr_escalates_after_bounded_recovery(
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    settings = flow_settings()
+    root = engine_env.project_root
+    await init_project_repo(root)
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    await add_bare_remote(root, remote, settings.repo.remote)
+    task = await build_flow_task(
+        engine_env, mode=Mode.IMPLEMENT, base_refs=_fetched(settings, root)
+    )
+    run = _Run(engine_env, settings, task.id)
+    await _await_poll(fake_github, run.clock, 1)
+    fake_github.set_fields(1, mergeable="CONFLICTING")
+    for _ in range(2):
+        await _land(run.clock, run.flow)
+        queued = engine_env.tasks.require(task.id)
+        assert queued.status is Status.QUEUED
+        engine_env.tasks.apply_transition(
+            task.id, Transition.stay(queued, step=queued.step, status=Status.INTEGRATING)
+        )
+        engine_env.tasks.set_slot(task.id, _RETRY_SLOT)
+        run.start()
+    await _land(run.clock, run.flow)
+    [escalation] = fetch_open_escalations(engine_env.connection)
+    assert escalation.reason is EscalationReason.INTEGRATION_CONFLICT
+
+
+@pytest.mark.parametrize("state", [PullRequestState.CLOSED, PullRequestState.MERGED])
+async def test_a_pr_that_ends_while_conflict_recovery_is_queued_is_not_republished(
+    state: PullRequestState,
+    engine_env: EngineEnv,
+    fake_github: FakeGitHub,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    settings = flow_settings()
+    root = engine_env.project_root
+    await init_project_repo(root)
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    await add_bare_remote(root, remote, settings.repo.remote)
+    task = await build_flow_task(
+        engine_env, mode=Mode.IMPLEMENT, base_refs=_fetched(settings, root)
+    )
+    assert task.repo is not None
+    run = _Run(engine_env, settings, task.id)
+    await _await_poll(fake_github, run.clock, 1)
+    fake_github.set_fields(1, mergeable="CONFLICTING")
+    await _land(run.clock, run.flow)
+    head = await _git(remote, "rev-parse", task.repo.branch)
+    if state is PullRequestState.MERGED:
+        await _merge_remotely(fake_github, remote, 1, MergeStyle.MERGE_COMMIT)
+    else:
+        fake_github.set_state(1, state)
+    queued = engine_env.tasks.require(task.id)
+    engine_env.tasks.apply_transition(
+        task.id, Transition.stay(queued, step=queued.step, status=Status.INTEGRATING)
+    )
+    engine_env.tasks.set_slot(task.id, _RETRY_SLOT)
+    run.start()
+    await _land(run.clock, run.flow)
+    if state is PullRequestState.MERGED:
+        assert engine_env.tasks.require(task.id).status is Status.DONE
+    else:
+        [escalation] = fetch_open_escalations(engine_env.connection)
+        assert escalation.reason is EscalationReason.PR_CLOSED
+    assert await _git(remote, "rev-parse", task.repo.branch) == head

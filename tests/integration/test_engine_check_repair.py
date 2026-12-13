@@ -668,10 +668,13 @@ async def test_conflicts_and_wait_budget_stop_before_repair(
     if not conflicting:
         pull.clock.advance(pull.settings.orchestration.timeouts.pr_wait)
     await pull.until(pull.flow.done)
-    assert pull.escalated()
     assert pull.store.check_rounds(pull.task.id, f"{URL_PREFIX}1") == []
-    question = pull.escalation_question()
-    assert "conflict" in question.lower() if conflicting else "wait budget" in question.lower()
+    if conflicting:
+        assert engine_env.tasks.require(pull.task.id).status is Status.QUEUED
+        assert not pull.escalated()
+    else:
+        assert pull.escalated()
+        assert "wait budget" in pull.escalation_question().lower()
 
 
 async def test_review_feedback_finishes_before_check_repair(
@@ -1255,7 +1258,7 @@ async def _published_then_conflicting(
         1, headRefOid=published, mergeable="CONFLICTING", statusCheckRollup=[_UNIT_PASS]
     )
     await pull.until(pull.flow.done)
-    assert pull.escalated()
+    assert engine_env.tasks.require(pull.task.id).status is Status.QUEUED
     return pull, original, published
 
 
@@ -1271,7 +1274,7 @@ async def _move_base(engine_env: EngineEnv, pull: Any, content: str) -> None:
 async def _reintegrate(pull: Any, fake_github: FakeGitHub) -> str:
     """Re-integrate the task after its base moved, and return the head it pushed."""
     fake_github.set_fields(1, mergeable="MERGEABLE")
-    pull.retry(EscalationReason.INTEGRATION_CONFLICT)
+    await pull.dispatch()
     await pull.until(pull.waiting)
     return await pull.remote_branch()
 
@@ -1331,7 +1334,7 @@ async def test_second_reintegration_waits_while_github_still_reports_the_previou
         1, headRefOid=first, mergeable="CONFLICTING", statusCheckRollup=[_UNIT_PASS]
     )
     await pull.until(pull.flow.done)
-    assert pull.escalated()
+    assert engine_env.tasks.require(pull.task.id).status is Status.QUEUED
 
     await _move_base(engine_env, pull, "base moved twice\n")
     second = await _reintegrate(pull, fake_github)
@@ -1366,7 +1369,7 @@ async def test_stop_between_push_and_pr_opened_recovers_on_the_pushed_head(
         "WHEN NEW.kind = 'pr_opened' BEGIN SELECT RAISE(ABORT, 'engine stopped'); END"
     )
     fake_github.set_fields(1, mergeable="MERGEABLE")
-    pull.retry(EscalationReason.INTEGRATION_CONFLICT)
+    await pull.dispatch()
     await pull.until(pull.flow.done)
     engine_env.connection.execute("DROP TRIGGER stop_before_pr_opened")
     pushed = await pull.remote_branch()
