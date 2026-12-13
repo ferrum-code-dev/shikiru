@@ -9,7 +9,7 @@ import shlex
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NoReturn, TypedDict, cast
+from typing import TYPE_CHECKING, NoReturn, TypedDict, cast
 
 from fake_agent.script import (
     AcceptStep,
@@ -52,6 +52,9 @@ from shikiru.domain.reports import (
 )
 from shikiru.domain.tasks import Mode
 from shikiru.process import SubprocessRunner
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 SCRIPT_ENV_VAR = "SHIKIRU_FAKE_SCRIPT"
 TASK_SCRIPT_DIR_ENV_VAR = "SHIKIRU_FAKE_TASK_DIR"
@@ -101,23 +104,24 @@ class ScriptContext:
     session_id: str
     runner: SubprocessRunner
     cwd: Path
+    env: Mapping[str, str]
     state_path: Path
     script_path: Path
 
 
-def _require_env(name: str) -> str:
-    value = os.environ.get(name)
+def _require_env(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name)
     if not value:
         message = f"fake agent turn needs {name} set; Shikiru must launch it"
         raise SystemExit(message)
     return value
 
 
-def build_context() -> ScriptContext:
+def build_context(env: Mapping[str, str], cwd: Path) -> ScriptContext:
     """Build fake turn paths from the environment passed by the engine."""
-    run_dir = Path(_require_env(RUN_DIR_ENV_VAR))
-    role = _require_env(ROLE_ENV_VAR)
-    session_id = _require_env(FAKE_SESSION_ID_ENV_VAR)
+    run_dir = Path(_require_env(env, RUN_DIR_ENV_VAR))
+    role = _require_env(env, ROLE_ENV_VAR)
+    session_id = _require_env(env, FAKE_SESSION_ID_ENV_VAR)
     state_dir = role_dir(run_dir, role) / _STATE_DIRNAME
     state_dir.mkdir(parents=True, exist_ok=True)
     return ScriptContext(
@@ -125,7 +129,8 @@ def build_context() -> ScriptContext:
         role=role,
         session_id=session_id,
         runner=SubprocessRunner(),
-        cwd=Path.cwd(),
+        cwd=cwd,
+        env=env,
         state_path=state_dir / f"{session_id}.json",
         script_path=state_dir / "script-index.json",
     )
@@ -172,23 +177,21 @@ def task_change_filename(task_id: str) -> str:
     return f"{_TASK_CHANGE_PREFIX}{task_id}.txt"
 
 
-def _task_script_for(role: str) -> str | None:
-    directory = os.environ.get(TASK_SCRIPT_DIR_ENV_VAR)
+def _task_script_for(role: str, env: Mapping[str, str]) -> str | None:
+    directory = env.get(TASK_SCRIPT_DIR_ENV_VAR)
     if not directory:
         return None
-    path = task_script_path(directory, _require_env(TASK_ENV_VAR))
+    path = task_script_path(directory, _require_env(env, TASK_ENV_VAR))
     if not path.is_file():
         return None
     steps = json.loads(path.read_text()).get(role)
     return None if steps is None else json.dumps(steps)
 
 
-def script_raw_for(role: str) -> str | None:
+def script_raw_for(role: str, env: Mapping[str, str]) -> str | None:
     """Return the task's script for `role`, else the role's, else the shared fake script."""
     return (
-        _task_script_for(role)
-        or os.environ.get(role_script_env_var(role))
-        or os.environ.get(SCRIPT_ENV_VAR)
+        _task_script_for(role, env) or env.get(role_script_env_var(role)) or env.get(SCRIPT_ENV_VAR)
     )
 
 
@@ -215,22 +218,22 @@ def _repository_directories(cwd: Path) -> tuple[Path, ...]:
     return repositories
 
 
-def _change_filename() -> str:
-    if os.environ.get(TASK_SCRIPT_DIR_ENV_VAR):
-        return task_change_filename(_require_env(TASK_ENV_VAR))
+def _change_filename(env: Mapping[str, str]) -> str:
+    if env.get(TASK_SCRIPT_DIR_ENV_VAR):
+        return task_change_filename(_require_env(env, TASK_ENV_VAR))
     return FAKE_CHANGE_FILENAME
 
 
-async def _commit_changes(runner: SubprocessRunner, cwd: Path, prompt_text: str) -> list[Commit]:
-    task_id = _require_env(TASK_ENV_VAR)
+async def _commit_changes(ctx: ScriptContext, prompt_text: str) -> list[Commit]:
+    task_id = _require_env(ctx.env, TASK_ENV_VAR)
     subject = f"fake: {prompt_text}"[:_MAX_COMMIT_SUBJECT_LENGTH]
     commits: list[Commit] = []
-    for repository in await asyncio.to_thread(_repository_directories, cwd):
-        marker = repository / _change_filename()
+    for repository in await asyncio.to_thread(_repository_directories, ctx.cwd):
+        marker = repository / _change_filename(ctx.env)
         previous = marker.read_text() if marker.is_file() else ""
         marker.write_text(previous + prompt_text + "\n")
-        await runner.run(["git", "add", "-A"], timeout=_GIT_TIMEOUT_SECONDS, cwd=repository)
-        await runner.run(
+        await ctx.runner.run(["git", "add", "-A"], timeout=_GIT_TIMEOUT_SECONDS, cwd=repository)
+        await ctx.runner.run(
             [
                 "git",
                 *_COMMIT_IDENTITY_ARGS,
@@ -243,7 +246,7 @@ async def _commit_changes(runner: SubprocessRunner, cwd: Path, prompt_text: str)
             timeout=_GIT_TIMEOUT_SECONDS,
             cwd=repository,
         )
-        result = await runner.run(
+        result = await ctx.runner.run(
             ["git", "rev-parse", "HEAD"], timeout=_GIT_TIMEOUT_SECONDS, cwd=repository
         )
         commits.append(Commit(sha=result.stdout.strip(), subject=subject))
@@ -390,37 +393,37 @@ async def _scripted_payload(
     if isinstance(step, ReportStep):
         payload = dict(step.report)
         if step.commit:
-            made = await _commit_changes(ctx.runner, ctx.cwd, prompt_text)
+            made = await _commit_changes(ctx, prompt_text)
             payload[_COMMITS_FIELD] = [commit.model_dump() for commit in made]
         return json.dumps(payload)
     return _build_report(kind, step, prompt_text, commits).model_dump_json()
 
 
-def _write_plan_file(run_dir: Path) -> Path:
-    plans = run_dir.parents[2] / ".shikiru" / "plans"
+def _write_plan_file(ctx: ScriptContext) -> Path:
+    plans = ctx.run_dir.parents[2] / ".shikiru" / "plans"
     plans.mkdir(parents=True, exist_ok=True)
-    path = plans / f"{_require_env(TASK_ENV_VAR)}.md"
+    path = plans / f"{_require_env(ctx.env, TASK_ENV_VAR)}.md"
     path.write_text(FAKE_PLAN_CONTENT)
     return path
 
 
 async def submit_scripted_report(ctx: ScriptContext, step: TurnStep, prompt_text: str) -> None:
     """Write a report for the fake turn and submit it through the installed command."""
-    turn_dir = resolve_current_turn_dir(os.environ)
+    turn_dir = resolve_current_turn_dir(ctx.env)
     kind = await asyncio.to_thread(_current_report_kind, turn_dir)
     if (
         isinstance(step, AcceptStep)
         and kind is ReportKind.IMPLEMENTATION
-        and os.environ.get(TICK_A1_ENV_VAR) == TICK_A1_ENABLED_VALUE
+        and ctx.env.get(TICK_A1_ENV_VAR) == TICK_A1_ENABLED_VALUE
     ):
         await asyncio.to_thread(_tick_a1, ctx.cwd)
     if isinstance(step, AcceptStep) and step.leave_branch:
         await _leave_branch(ctx, step.leave_branch)
     write_plan = isinstance(step, AcceptStep) and step.write_plan and kind is ReportKind.PLAN
     if write_plan:
-        await asyncio.to_thread(_write_plan_file, ctx.run_dir)
+        await asyncio.to_thread(_write_plan_file, ctx)
     commits = (
-        await _commit_changes(ctx.runner, ctx.cwd, prompt_text)
+        await _commit_changes(ctx, prompt_text)
         if isinstance(step, AcceptStep)
         and kind in _KINDS_WITH_COMMITS
         and not write_plan
@@ -437,18 +440,17 @@ async def submit_scripted_report(ctx: ScriptContext, step: TurnStep, prompt_text
             shlex.split(shikiru_command("report", "--file", str(report_path))),
             timeout=_REPORT_TIMEOUT_SECONDS,
             cwd=ctx.cwd,
+            env=ctx.env,
         )
     finally:
         await asyncio.to_thread(report_path.unlink, missing_ok=True)
 
 
 def _commits_for_turn(ctx: ScriptContext) -> bool:
-    if os.environ.get(TASK_ENV_VAR):
+    if ctx.env.get(TASK_ENV_VAR):
         return True
-    if any(
-        os.environ.get(name) for name in (PROJECT_ENV_VAR, SLOT_ENV_VAR, TASK_SCRIPT_DIR_ENV_VAR)
-    ):
-        _require_env(TASK_ENV_VAR)
+    if any(ctx.env.get(name) for name in (PROJECT_ENV_VAR, SLOT_ENV_VAR, TASK_SCRIPT_DIR_ENV_VAR)):
+        _require_env(ctx.env, TASK_ENV_VAR)
     if (ctx.run_dir / CONTRACT_REPORT_INPUT_FILENAME).is_file():
         return False
-    return bool(_require_env(TASK_ENV_VAR))
+    return bool(_require_env(ctx.env, TASK_ENV_VAR))

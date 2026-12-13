@@ -23,7 +23,12 @@ from shikiru.tmux.client import Tmux
 from shikiru.tmux.session import SessionView
 from shikiru.workspace.roots import task_root
 from tests.support.clock import FakeClock
-from tests.support.engine import build_registry, engine_settings, set_role_script, wait_for_command
+from tests.support.engine import (
+    build_in_process_registry,
+    engine_settings,
+    set_role_script,
+    wait_for_command,
+)
 from tests.support.factories import CPU_UNCAPPED_PCT, TASK_CREATED_AT
 from tests.support.flow import init_project_repo
 from tests.support.waiting import stop_engine, wait_until, wait_until_advancing
@@ -107,7 +112,7 @@ async def _engine(tmp_path: Path, tmux_server: TmuxServer) -> AsyncGenerator[_Pr
         engine_settings(max_cpu_pct=CPU_UNCAPPED_PCT),
         clock=clock,
         tmux=tmux,
-        registry=build_registry(),
+        registry=build_in_process_registry(),
     )
     task_supervisor = engine._task_supervisor  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
     finishing_flow = _FinishingFlow(task_supervisor._flow)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]

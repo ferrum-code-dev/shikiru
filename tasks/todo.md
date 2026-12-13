@@ -567,3 +567,12 @@ Plan: [plan.md](plan.md). Each entry is a separate task, ordered by the dependen
   - Design: a quota scope is the agent name, or `<agent>:<group>` for a plugin that splits its quota (`QuotaScoping` in `agents/contracts.py`). Blocks, windows, ladder moves, scheduling, waits and the dashboard key on the scope; auth and unavailability chains still skip by agent name. The store keeps its `agent` column, now holding the scope, so no schema migration is needed; a persisted `agy` block is read as agent-wide.
   - Covered by `tests/integration/test_agy_quota_recovery.py`: a quota failure runs `TurnRecovery` with the real agy plugin and fake agy; one usage read after exhaustion, a move to the other group, an agent-wide block for an unknown group, a failed read recorded as a fault while the block holds, and a partial reading never releases a group. The regression runs through `TurnRecovery`, not the full flow.
   - Former gap (closed): no engine-level test runs an agy quota failure through the flow, so the persisted agent-wide block for an unknown-group rung is covered by the scope mapping and the reconciler tables only. Engine recovery and the queued-task move are covered by the domain tables and the scheduler tests with the fake agent.
+
+### In-process engine turns (T-221)
+
+- [x] Run the fake agent's turn steps in memory through an `InProcessTurn` that implements the `Turn` protocol, sharing the subprocess fake's steps, parser and process sequence.
+  - Acceptance: `fake_agent.turn_cli` steps take a `ScriptContext` and a `TurnHost`; the subprocess CLI and `InProcessTurn` run the same `run_command`, and `tests/integration/test_fake_agent_*.py` and `test_agent_sdk_turn.py` pass unchanged.
+- [x] Migrate the engine workflow, recovery, scheduler, pull request, check-repair and feedback integration tests to the in-process fixtures.
+  - Acceptance: the 13 listed files (271 tests) pass on `in_process_undecorated_engine_env` or, for the scheduler test that drives real turns, `in_process_engine_env`; `test_engine_report_handoff.py`, `test_turn_processes.py` and `test_agent_sdk_turn.py` keep the subprocess fake.
+- [x] Keep the `shikiru report` command as a subprocess, so report submission still runs the real CLI.
+  - Acceptance: the in-process turn submits reports through `shikiru report` with the turn's environment; `ProcessOnlyStepError` refuses the two steps that need a real process.

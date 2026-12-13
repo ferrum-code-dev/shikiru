@@ -15,7 +15,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from fake_agent.agent import create as create_fake_agent
+from fake_agent.agent import create_in_process as create_in_process_fake_agent
 
 from shikiru.agents.contracts import QuotaWindow, Rung, role_dir
 from shikiru.agents.registry import AgentRegistry
@@ -821,12 +821,12 @@ def _triage_fallback_settings() -> Settings:
 
 @pytest.mark.parametrize("scheduler_env", [_triage_fallback_settings()], indirect=True)
 async def test_scheduled_quota_fallback_survives_triage_and_authentication_failure(
-    scheduler_env: SchedulerFixture, engine_env: EngineEnv, tmux_server: TmuxServer
+    scheduler_env: SchedulerFixture, in_process_engine_env: EngineEnv, tmux_server: TmuxServer
 ) -> None:
     settings = scheduler_env.settings
     registry = AgentRegistry()
     for agent in (_FAKE_RUNG.agent, _MUSE.agent, _CLAUDE.agent, _CODEX.agent):
-        registry.register(agent, create_fake_agent)
+        registry.register(agent, create_in_process_fake_agent)
     clock = scheduler_env.clock
     reconciler = build_reconciler(
         quotas=scheduler_env.quotas,
@@ -836,7 +836,7 @@ async def test_scheduled_quota_fallback_survives_triage_and_authentication_failu
         settings=settings,
     )
     scheduler = _scheduler(dataclasses.replace(scheduler_env, reconciler=reconciler), settings)
-    task = _submit(engine_env.connection, clock, title="quota then auth")
+    task = _submit(in_process_engine_env.connection, clock, title="quota then auth")
     scheduler_env.quotas.block(_MUSE.agent, clock.now() + timedelta(days=2), "quota", LONG_AGO)
     try:
         schedule = await scheduler.run_once()
@@ -855,7 +855,7 @@ async def test_scheduled_quota_fallback_survives_triage_and_authentication_failu
         Role.IMPLEMENTER,
         [{"kind": "fail", "failure_kind": "auth"}, {"kind": "accept"}],
     )
-    flow = build_flow(engine_env, settings, clock=clock, registry=registry)
+    flow = build_flow(in_process_engine_env, settings, clock=clock, registry=registry)
     await finish_within(flow.flow.run(task.id), timeout=LONG_WAIT_SECONDS)
 
     final = scheduler_env.tasks.require(task.id)
@@ -871,10 +871,12 @@ async def test_scheduled_quota_fallback_survives_triage_and_authentication_failu
         (_CLAUDE.model, _CODEX.model),
     ]
     assert changes[0].data["reason"] == "quota"
-    runs = [run for run in engine_env.runs.for_task(task.id) if run.role is Role.IMPLEMENTER]
+    runs = [
+        run for run in in_process_engine_env.runs.for_task(task.id) if run.role is Role.IMPLEMENTER
+    ]
     assert len(runs) == 2
     assert runs[0].session_id != runs[1].session_id
-    current = role_dir(run_dir(engine_env.project_root, task.id), Role.IMPLEMENTER.value)
+    current = role_dir(run_dir(in_process_engine_env.project_root, task.id), Role.IMPLEMENTER.value)
     assert "fresh session" in (current / "current_turn").resolve().joinpath("prompt.md").read_text()
 
 

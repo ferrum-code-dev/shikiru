@@ -640,3 +640,7 @@ The fold-click test in `test_dashboard_task_detail.py` failed on Ubuntu CI shard
   per agent covers every blocked scope. A quota failure first reads usage once, bounded, so the
   exhausted windows and reset time are stored before the block is set; an agent-wide block takes its
   reset from every group. Compaction runs only once the conversation ID is known.
+
+## In-process engine turns (T-221)
+
+The subprocess fake starts one `fake_agent.turn_cli` process per turn, and each start races the engine's FakeClock. `InProcessTurn` runs the same turn steps as coroutines: each process of the plugin's sequence is parsed from its command line, run with the same `run_command`, and its stream goes through the same `FakeTurnParser`, so the signals match. The turn keeps the stream and stderr logs and drops the `SessionStarted` repeated by a compaction or continuation process, as `StreamingTurn` does. `shikiru report` stays a subprocess, so report submission exercises the real CLI. The turn has no operating system process: `pid` raises, `on_process` is never called, and the steps that need a real process raise `ProcessOnlyStepError`. Engine files that drive turns through the fake but do not test the process boundary use `in_process_undecorated_engine_env`, or `in_process_engine_env` when they assert decorations.

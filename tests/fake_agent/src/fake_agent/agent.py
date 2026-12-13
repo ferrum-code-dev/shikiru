@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from fake_agent.headless import FakeHeadlessAgent
+from fake_agent.in_process import InProcessTurn
 from fake_agent.turns import FakeHeadlessTurnAgent, FakeTurnSequence
 from shikiru.agents.contracts import (
     BILLING_SOURCE_OPERATOR_CONFIG,
@@ -159,11 +160,28 @@ class FakeAgent:
         return FakeHeadlessAgent(self._asks)
 
 
-def create(context: AgentContext) -> FakeAgent:
-    """Build the `fake` agent from `context.options`, raising `ConfigError` on bad options."""
+class InProcessFakeAgent(FakeAgent):
+    """The fake plugin whose turns run in this process instead of as fake CLI subprocesses."""
+
+    async def start_turn(self, spec: TurnSpec) -> InProcessTurn:
+        """Start the turn in memory, with the process sequence the subprocess plugin uses."""
+        return InProcessTurn(spec, self.process_sequence(spec))
+
+
+def _build[AgentT: FakeAgent](context: AgentContext, agent_type: type[AgentT]) -> AgentT:
     try:
         options = FakeOptions.model_validate(context.options)
     except ValidationError as error:
         message = f"invalid options for the fake agent: {error}"
         raise ConfigError(message) from error
-    return FakeAgent(context.runner, options)
+    return agent_type(context.runner, options)
+
+
+def create(context: AgentContext) -> FakeAgent:
+    """Build the `fake` agent from `context.options`, raising `ConfigError` on bad options."""
+    return _build(context, FakeAgent)
+
+
+def create_in_process(context: AgentContext) -> InProcessFakeAgent:
+    """Build the `fake` agent whose turns run in memory, with the options `create` validates."""
+    return _build(context, InProcessFakeAgent)

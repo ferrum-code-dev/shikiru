@@ -47,9 +47,9 @@ from tests.support.waiting import MEDIUM_WAIT_SECONDS
 
 
 @pytest.fixture
-async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+async def engine_env(in_process_undecorated_engine_env: EngineEnv) -> EngineEnv:
     """Skip tmux decoration: these tests assert engine state, not pane titles."""
-    return undecorated_engine_env
+    return in_process_undecorated_engine_env
 
 
 async def test_an_interrupted_reply_is_found_by_its_marker_instead_of_posted_twice(

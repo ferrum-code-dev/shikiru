@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from fake_agent.agent import create as create_fake_agent
+from fake_agent.agent import create_in_process as create_in_process_fake_agent
 from fake_agent.scripted import SCRIPT_ENV_VAR, role_script_env_var
 
 from shikiru.agents.contracts import Rung
@@ -62,6 +63,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
+    from shikiru.agents.contracts import AgentFactory
     from shikiru.clock import Clock
     from shikiru.config.settings import Settings
     from shikiru.store.commands import CommandOutcome, QueuedCommand
@@ -94,12 +96,21 @@ class TurnSystem:
     schedule: QuotaSchedule
 
 
-def build_registry() -> AgentRegistry:
-    """An `AgentRegistry` with the fake plugin registered under both test names."""
+def _registry_with(factory: AgentFactory) -> AgentRegistry:
     registry = AgentRegistry()
-    registry.register(FAKE_AGENT_NAME, create_fake_agent)
-    registry.register(FAKE_AGENT_ALIAS, create_fake_agent)
+    registry.register(FAKE_AGENT_NAME, factory)
+    registry.register(FAKE_AGENT_ALIAS, factory)
     return registry
+
+
+def build_registry() -> AgentRegistry:
+    """An `AgentRegistry` with the subprocess fake plugin registered under both test names."""
+    return _registry_with(create_fake_agent)
+
+
+def build_in_process_registry() -> AgentRegistry:
+    """An `AgentRegistry` with the in-memory fake plugin registered under both test names."""
+    return _registry_with(create_in_process_fake_agent)
 
 
 def fake_engine_settings() -> Settings:
@@ -406,6 +417,7 @@ class EngineEnv:
     project_root: Path
     clock: Clock
     turn_system: TurnSystem
+    registry: AgentRegistry
 
     def build_turn_system(
         self,
@@ -422,7 +434,7 @@ class EngineEnv:
             runs=self.runs,
             settings=settings,
             clock=clock if clock is not None else self.clock,
-            registry=registry,
+            registry=registry if registry is not None else self.registry,
         )
 
     async def new_pane(self) -> str:
@@ -447,7 +459,11 @@ class EngineEnv:
 
 
 def build_engine_env(
-    tmux_server: TmuxServer, connection: Connection, project_root: Path, decorator: PaneDecorator
+    tmux_server: TmuxServer,
+    connection: Connection,
+    project_root: Path,
+    decorator: PaneDecorator,
+    registry: AgentRegistry,
 ) -> EngineEnv:
     """An `EngineEnv` over `connection` whose turn stack decorates through `decorator`."""
     tmux = build_tmux(tmux_server)
@@ -461,6 +477,7 @@ def build_engine_env(
         runs=runs,
         settings=fake_engine_settings(),
         clock=clock,
+        registry=registry,
     )
     return EngineEnv(
         tmux=tmux,
@@ -471,14 +488,29 @@ def build_engine_env(
         project_root=project_root,
         clock=clock,
         turn_system=turn_system,
+        registry=registry,
     )
 
 
 @pytest.fixture
 async def engine_env(tmux_server: TmuxServer, connection: Connection, tmp_path: Path) -> EngineEnv:
-    """Provide a fake-clock task store, real SQLite and isolated tmux, plus the headless stack."""
+    """Provide a fake-clock task store, real SQLite and isolated tmux, plus the headless stack.
+
+    Agent turns run the fake CLI as subprocesses.
+    """
     decorator = build_decorator(build_tmux(tmux_server))
-    return build_engine_env(tmux_server, connection, tmp_path, decorator)
+    return build_engine_env(tmux_server, connection, tmp_path, decorator, build_registry())
+
+
+@pytest.fixture
+async def in_process_engine_env(
+    tmux_server: TmuxServer, connection: Connection, tmp_path: Path
+) -> EngineEnv:
+    """`engine_env` whose agent turns run in memory, without fake CLI subprocesses."""
+    decorator = build_decorator(build_tmux(tmux_server))
+    return build_engine_env(
+        tmux_server, connection, tmp_path, decorator, build_in_process_registry()
+    )
 
 
 @pytest.fixture
@@ -486,7 +518,19 @@ async def undecorated_engine_env(
     tmux_server: TmuxServer, connection: Connection, tmp_path: Path
 ) -> EngineEnv:
     """`engine_env` without tmux decorations, for tests that assert engine state, not titles."""
-    return build_engine_env(tmux_server, connection, tmp_path, NoopPaneDecorator())
+    return build_engine_env(
+        tmux_server, connection, tmp_path, NoopPaneDecorator(), build_registry()
+    )
+
+
+@pytest.fixture
+async def in_process_undecorated_engine_env(
+    tmux_server: TmuxServer, connection: Connection, tmp_path: Path
+) -> EngineEnv:
+    """`undecorated_engine_env` whose agent turns run in memory, without fake CLI subprocesses."""
+    return build_engine_env(
+        tmux_server, connection, tmp_path, NoopPaneDecorator(), build_in_process_registry()
+    )
 
 
 def build_reconciler(
