@@ -53,9 +53,9 @@ _TEMPLATES = {
 
 
 @pytest.fixture
-async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+async def engine_env(in_process_undecorated_engine_env: EngineEnv) -> EngineEnv:
     """Skip tmux decoration: these tests assert engine state, not pane titles."""
-    return undecorated_engine_env
+    return in_process_undecorated_engine_env
 
 
 def _source_url(source_id: str) -> str:

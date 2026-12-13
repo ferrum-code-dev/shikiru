@@ -2,17 +2,15 @@ from __future__ import annotations
 
 import io
 import json
-from typing import TYPE_CHECKING
+import os
+from pathlib import Path
 
 import pytest
 from fake_agent import turn_cli
-from fake_agent.scripted import script_index
+from fake_agent.scripted import build_context, script_index
 from fake_agent.turns import FAKE_COMPACT_AT_PCT_ENV_VAR, FAKE_SESSION_ID_ENV_VAR
 
 from shikiru.agents.contracts import ROLE_ENV_VAR, RUN_DIR_ENV_VAR, role_dir
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,6 +48,12 @@ async def test_a_turn_reports_its_session_only_after_consuming_its_scripted_step
     output = _IndexAtSessionStart(script_path)
     monkeypatch.setattr("sys.stdout", output)
 
-    await turn_cli.run_turn(_SESSION_ID, "work", float(_FULL_CONTEXT_PCT))
+    await turn_cli.run_prompt(
+        build_context(os.environ, Path.cwd()),
+        _SESSION_ID,
+        "work",
+        float(_FULL_CONTEXT_PCT),
+        turn_cli.ProcessHost(),
+    )
 
     assert output.index_when_session_started == 1

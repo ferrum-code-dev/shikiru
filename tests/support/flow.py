@@ -52,7 +52,6 @@ from tests.support.engine import (
     EngineEnv,
     build_quota_scopes,
     build_reconciler,
-    build_registry,
 )
 from tests.support.factories import ESCALATE_AFTER, MAX_ITERATIONS, make_settings
 from tests.support.git_repo import GIT_COMMAND_TIMEOUT, commit_all, init_repo
@@ -281,7 +280,7 @@ def build_flow(
             reconciler=build_reconciler(
                 quotas=system.quotas,
                 agents=AgentPool(
-                    (registry if registry is not None else build_registry()).create,
+                    (registry if registry is not None else env.registry).create,
                     SubprocessRunner(),
                     settings,
                     flow_clock,

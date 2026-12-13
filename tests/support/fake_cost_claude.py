@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from fake_agent.script import AcceptStep
@@ -55,7 +56,9 @@ def main() -> None:
     os.environ[_SESSION_ENV_VAR] = session_id
     emit({"type": "system", "subtype": "init", "session_id": session_id})
     asyncio.run(
-        submit_scripted_report(build_context(), AcceptStep(), _argument_after(_PROMPT_FLAG))
+        submit_scripted_report(
+            build_context(os.environ, Path.cwd()), AcceptStep(), _argument_after(_PROMPT_FLAG)
+        )
     )
     emit(_result(_LIST_COST_USD_BY_ROLE[os.environ[_ROLE_ENV_VAR]]))
 

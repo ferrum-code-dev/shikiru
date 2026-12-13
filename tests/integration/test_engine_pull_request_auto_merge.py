@@ -57,9 +57,9 @@ _REFUSAL = "auto-merge is not allowed"
 
 
 @pytest.fixture
-async def engine_env(undecorated_engine_env: EngineEnv) -> EngineEnv:
+async def engine_env(in_process_undecorated_engine_env: EngineEnv) -> EngineEnv:
     """Skip tmux decoration: these tests assert engine state, not pane titles."""
-    return undecorated_engine_env
+    return in_process_undecorated_engine_env
 
 
 def _enable_requests(github: FakeGitHub) -> list[list[str]]:

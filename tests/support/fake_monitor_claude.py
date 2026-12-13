@@ -96,7 +96,7 @@ def _record_prompt(prompt: str) -> None:
 
 def _emit_report(prompt: str, session_id: str, tool_id: str) -> None:
     os.environ["SHIKIRU_FAKE_SESSION_ID"] = session_id
-    asyncio.run(submit_scripted_report(build_context(), AcceptStep(), prompt))
+    asyncio.run(submit_scripted_report(build_context(os.environ, Path.cwd()), AcceptStep(), prompt))
     emit(
         {
             "type": "user",

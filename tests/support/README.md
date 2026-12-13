@@ -53,3 +53,7 @@ Each test worker starts one private tmux server with its first test that needs o
 A test that changes server-wide state (options, global environment or key bindings) makes the server
 restart before the next test. Engine tests that do not assert pane decorations use
 `undecorated_engine_env`: it skips titles, colours and pane state, and keeps real pane creation.
+
+## Agent turns in engine tests
+
+Engine tests run their agent turns on the test fake agent. `engine_env` and `undecorated_engine_env` run the fake CLI as a subprocess, one `fake_agent.turn_cli` process per turn. The `in_process_engine_env` and `in_process_undecorated_engine_env` fixtures run the same turn steps in memory (`fake_agent.in_process.InProcessTurn`), so no process starts per turn. Workflow, recovery, scheduler, pull request, check-repair and feedback tests use the in-process fixtures. Tests of `StreamingTurn`, process lifecycle and signal handling keep the subprocess fake. A script step that needs a real process (`hold_stream_pid_file`, `ignore_stop_after_report`) raises `ProcessOnlyStepError` in memory, so such a test belongs on the subprocess fake.

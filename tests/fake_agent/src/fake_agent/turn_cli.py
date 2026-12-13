@@ -1,4 +1,9 @@
-"""A one-process fake CLI for each headless agent turn."""
+"""A one-process fake CLI for each headless agent turn, and the turn steps it runs.
+
+The steps take a `TurnHost` for everything that leaves the fake process: its stream, its stderr and
+its signal handling. The subprocess CLI passes a host over stdout and stderr; the in-process fake
+passes one that collects the stream in memory.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +16,7 @@ import signal
 import sys
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from fake_agent.script import (
     AcceptStep,
@@ -25,7 +30,6 @@ from fake_agent.script import (
 )
 from fake_agent.scripted import (
     ScriptContext,
-    SessionState,
     build_context,
     load_session_state,
     save_script_index,
@@ -62,7 +66,7 @@ from shikiru.agents.contracts import (
 from shikiru.domain.reports import CURRENT_TURN_LINK_NAME, REPORT_FILENAME
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from fake_agent.scripted import SessionState
 
@@ -82,11 +86,12 @@ _WORK_TOOL_NAME = "read"
 _WORK_TOOL_DETAIL = "reading the workspace"
 _REPORT_TOOL_NAME = "shikiru report"
 _REPORT_TOOL_DETAIL = "submitting the turn report"
+_CAPTURE_PROCESSES_ARGUMENT = "--capture-processes-to"
 _SESSION_ID_ARGUMENT = "--session-id"
 _PROMPT_ARGUMENT = "--prompt"
 _MODEL_ARGUMENT = "--model"
 _EFFORT_ARGUMENT = "--effort"
-_CAPTURE_PROCESSES_ARGUMENT = "--capture-processes-to"
+_MODULE_ARGUMENT_COUNT = 3
 _WAIT_PROMPT = "wait for the next instruction"
 _REPORT_COMMAND_TIMEOUT_SECONDS = 10.0
 CRASH_STDERR = "fake agent crashed as scripted"
@@ -105,31 +110,63 @@ _CHATTER_INTERVAL_SECONDS = 0.01
 _CHATTER_PAUSE = threading.Event()
 
 
-def _emit(entry: Mapping[str, object]) -> None:
-    line = json.dumps(entry, separators=(",", ":"))
-    sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+class TurnHost(Protocol):
+    """Where a fake turn's steps send their stream and what they do beyond emitting it."""
+
+    def emit(self, entry: Mapping[str, object]) -> None:
+        """Send one stream entry, in the shape the turn parser reads."""
+        ...
+
+    def write_stderr(self, text: str) -> None:
+        """Send text to the fake process's stderr."""
+        ...
+
+    def hold_stream_open(self, pid_file: Path) -> None:
+        """Keep a helper process holding the stream open, recording its pid in `pid_file`."""
+        ...
+
+    def ignore_stop(self) -> None:
+        """Ignore the stop request the engine sends after the report is submitted."""
+        ...
 
 
-def _session_started(session_id: str) -> None:
-    _emit({"event": _EVENT_SESSION_STARTED, "session_id": session_id})
+class ProcessHost:
+    """The subprocess CLI's host: stream entries on stdout and real signal handling."""
+
+    def emit(self, entry: Mapping[str, object]) -> None:
+        """Write one entry as a JSON line on stdout."""
+        line = json.dumps(entry, separators=(",", ":"))
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+    def write_stderr(self, text: str) -> None:
+        """Write to the process's stderr."""
+        sys.stderr.write(text)
+
+    def hold_stream_open(self, pid_file: Path) -> None:
+        """Start a detached sleeper in its own process group and record its pid."""
+        holder_pid = os.posix_spawn(
+            sys.executable, [sys.executable, "-c", _HOLDER_PROGRAM], os.environ, setpgroup=0
+        )
+        pid_file.write_text(str(holder_pid))
+
+    def ignore_stop(self) -> None:
+        """Make this process ignore SIGTERM."""
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
-def _emit_evidence_fault(message: str | None) -> None:
+def _session_started(host: TurnHost, session_id: str) -> None:
+    host.emit({"event": _EVENT_SESSION_STARTED, "session_id": session_id})
+
+
+def _emit_evidence_fault(host: TurnHost, message: str | None) -> None:
     if message is not None:
-        _emit({"event": _EVENT_EVIDENCE_FAULT, "message": message})
+        host.emit({"event": _EVENT_EVIDENCE_FAULT, "message": message})
 
 
-def _emit_evidence_recovered(recovered: bool) -> None:
+def _emit_evidence_recovered(host: TurnHost, recovered: bool) -> None:
     if recovered:
-        _emit({"event": _EVENT_EVIDENCE_RECOVERED})
-
-
-def _hold_stream_open(pid_file: Path) -> None:
-    holder_pid = os.posix_spawn(
-        sys.executable, [sys.executable, "-c", _HOLDER_PROGRAM], os.environ, setpgroup=0
-    )
-    pid_file.write_text(str(holder_pid))
+        host.emit({"event": _EVENT_EVIDENCE_RECOVERED})
 
 
 def _failure_entry(kind: FailureKind, resets_at: str | None) -> dict[str, object]:
@@ -141,13 +178,8 @@ def _failure_entry(kind: FailureKind, resets_at: str | None) -> dict[str, object
     }
 
 
-def _failure(step: FailStep) -> None:
-    _emit(_failure_entry(step.failure_kind, step.resets_at))
-
-
-def _emit_together(entries: list[dict[str, object]]) -> None:
-    sys.stdout.write("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in entries))
-    sys.stdout.flush()
+def _failure(host: TurnHost, step: FailStep) -> None:
+    host.emit(_failure_entry(step.failure_kind, step.resets_at))
 
 
 def _response(prompt: str, earlier_prompts: list[str]) -> str:
@@ -167,9 +199,9 @@ def _work(state: SessionState) -> None:
     state["context_used_pct"] = float(state["context_used_pct"]) + WORK_CONTEXT_USAGE_PERCENT
 
 
-def _announce_work() -> None:
-    _emit({"event": _EVENT_TOOL_STARTED, "name": _WORK_TOOL_NAME, "detail": _WORK_TOOL_DETAIL})
-    _emit({"event": _EVENT_TOOL_FINISHED, "name": _WORK_TOOL_NAME})
+def _announce_work(host: TurnHost) -> None:
+    host.emit({"event": _EVENT_TOOL_STARTED, "name": _WORK_TOOL_NAME, "detail": _WORK_TOOL_DETAIL})
+    host.emit({"event": _EVENT_TOOL_FINISHED, "name": _WORK_TOOL_NAME})
 
 
 def _apply_scripted_context(state: SessionState, step: TurnStep) -> None:
@@ -190,23 +222,28 @@ async def _await_release(step: TurnStep) -> None:
         await asyncio.to_thread(_read_release, step.release_fifo)
 
 
-async def _report(context: ScriptContext, step: TurnStep, prompt: str, current_turn: Path) -> None:
+async def _report(
+    host: TurnHost, context: ScriptContext, step: TurnStep, prompt: str, current_turn: Path
+) -> None:
     await _await_release(step)
-    _emit({"event": _EVENT_TOOL_STARTED, "name": _REPORT_TOOL_NAME, "detail": _REPORT_TOOL_DETAIL})
+    host.emit(
+        {"event": _EVENT_TOOL_STARTED, "name": _REPORT_TOOL_NAME, "detail": _REPORT_TOOL_DETAIL}
+    )
     await submit_scripted_report(context, step, prompt)
     if isinstance(step, AcceptStep) and step.corrupt_report:
         await asyncio.to_thread(_corrupt_report, current_turn)
     if step.hold_stream_pid_file:
-        _hold_stream_open(Path(step.hold_stream_pid_file))
+        host.hold_stream_open(Path(step.hold_stream_pid_file))
     finished: dict[str, object] = {"event": _EVENT_TOOL_FINISHED, "name": _REPORT_TOOL_NAME}
     if step.ignore_stop_after_report:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        host.ignore_stop()
     if step.fail_after_report is not None:
-        _emit_together([finished, _failure_entry(step.fail_after_report, None)])
+        host.emit(finished)
+        host.emit(_failure_entry(step.fail_after_report, None))
     else:
-        _emit(finished)
+        host.emit(finished)
     while step.chatter_after_report:
-        _emit({"event": _EVENT_MESSAGE, "text": _CHATTER_TEXT})
+        host.emit({"event": _EVENT_MESSAGE, "text": _CHATTER_TEXT})
         await asyncio.to_thread(_CHATTER_PAUSE.wait, _CHATTER_INTERVAL_SECONDS)
     if step.stall_after_report:
         await asyncio.Event().wait()
@@ -221,8 +258,8 @@ def _advance_tokens(state: SessionState) -> None:
     )
 
 
-def _emit_usage(values: Mapping[str, object], context_used_pct: object) -> None:
-    _emit(
+def _emit_usage(host: TurnHost, values: Mapping[str, object], context_used_pct: object) -> None:
+    host.emit(
         {
             "event": _EVENT_USAGE_REPORTED,
             "usage": {
@@ -238,12 +275,13 @@ def _emit_usage(values: Mapping[str, object], context_used_pct: object) -> None:
     )
 
 
-def _emit_usage_and_save(state_path: Path, state: SessionState) -> None:
-    multi_run = os.environ.get(FAKE_MULTI_RUN_ENV_VAR) not in (None, "", "0", "1")
+def _emit_usage_and_save(host: TurnHost, context: ScriptContext, state: SessionState) -> None:
+    multi_run = context.env.get(FAKE_MULTI_RUN_ENV_VAR) not in (None, "", "0", "1")
     if multi_run:
-        for _ in range(int(os.environ.get(FAKE_MULTI_RUN_ENV_VAR, "2"))):
+        for _ in range(int(context.env.get(FAKE_MULTI_RUN_ENV_VAR, "2"))):
             _advance_tokens(state)
             _emit_usage(
+                host,
                 {
                     _INPUT_TOKENS_FIELD: INPUT_TOKENS_PER_TURN,
                     _OUTPUT_TOKENS_FIELD: OUTPUT_TOKENS_PER_TURN,
@@ -252,24 +290,29 @@ def _emit_usage_and_save(state_path: Path, state: SessionState) -> None:
                 },
                 state["context_used_pct"],
             )
-        save_session_state(state_path, state)
+        save_session_state(context.state_path, state)
     else:
         _advance_tokens(state)
-        save_session_state(state_path, state)
-        _emit_usage(state, state["context_used_pct"])
+        save_session_state(context.state_path, state)
+        _emit_usage(host, state, state["context_used_pct"])
 
 
-async def _failed_report_submission(context: ScriptContext, current_turn: Path) -> None:
+async def _failed_report_submission(
+    host: TurnHost, context: ScriptContext, current_turn: Path
+) -> None:
     draft_path = current_turn / _REPORT_DRAFT_FILENAME
     await asyncio.to_thread(draft_path.write_text, _INVALID_REPORT_JSON)
-    _emit({"event": _EVENT_TOOL_STARTED, "name": _REPORT_TOOL_NAME, "detail": _REPORT_TOOL_DETAIL})
+    host.emit(
+        {"event": _EVENT_TOOL_STARTED, "name": _REPORT_TOOL_NAME, "detail": _REPORT_TOOL_DETAIL}
+    )
     result = await context.runner.run(
         shlex.split(shikiru_command("report", "--file", str(draft_path))),
         timeout=_REPORT_COMMAND_TIMEOUT_SECONDS,
         cwd=context.cwd,
+        env=context.env,
     )
     outcome = ToolOutcome.SUCCESS if result.returncode == 0 else ToolOutcome.FAILURE
-    _emit(
+    host.emit(
         {
             "event": _EVENT_TOOL_FINISHED,
             "name": _REPORT_TOOL_NAME,
@@ -280,68 +323,74 @@ async def _failed_report_submission(context: ScriptContext, current_turn: Path) 
     await asyncio.Event().wait()
 
 
-async def run_turn(session_id: str, prompt: str, compact_at_pct: float | None) -> int:
-    context = build_context()
+async def run_prompt(
+    context: ScriptContext,
+    session_id: str,
+    prompt: str,
+    compact_at_pct: float | None,
+    host: TurnHost,
+) -> int:
+    """Run one prompt as one fake process, returning its exit code."""
     state = load_session_state(context.state_path)
     if prompt == _WAIT_PROMPT:
-        _session_started(session_id)
+        _session_started(host, session_id)
         await asyncio.Event().wait()
     response = _response(prompt, state["prompts"])
     state["prompts"] = [*state["prompts"], prompt]
     _work(state)
     save_session_state(context.state_path, state)
     if compact_at_pct is not None and state["context_used_pct"] >= compact_at_pct:
-        _session_started(session_id)
-        _announce_work()
-        _emit({"event": THRESHOLD_REACHED_EVENT})
+        _session_started(host, session_id)
+        _announce_work(host)
+        host.emit({"event": THRESHOLD_REACHED_EVENT})
         return 0
     script = Script.from_env(
-        script_raw_for(context.role), start_index=script_index(context.script_path)
+        script_raw_for(context.role, context.env), start_index=script_index(context.script_path)
     )
     step = script.next_step()
     save_script_index(context.script_path, script.index)
-    _session_started(session_id)
-    _announce_work()
+    _session_started(host, session_id)
+    _announce_work(host)
     _apply_scripted_context(state, step)
     if step.quota_windows:
-        _emit(
+        host.emit(
             {
                 "event": _EVENT_QUOTA_REPORTED,
                 "windows": [window.model_dump() for window in step.quota_windows],
             }
         )
-    _emit_evidence_fault(step.evidence_fault)
-    _emit_evidence_recovered(step.evidence_recovered)
+    _emit_evidence_fault(host, step.evidence_fault)
+    _emit_evidence_recovered(host, step.evidence_recovered)
     if isinstance(step, CrashStep):
-        sys.stderr.write(CRASH_STDERR + "\n")
+        host.write_stderr(CRASH_STDERR + "\n")
         return 1
     if isinstance(step, StallStep):
         await asyncio.Event().wait()
     if isinstance(step, FailStep):
         await _await_release(step)
-        _failure(step)
+        _failure(host, step)
         return 0
     if isinstance(step, NoReportStep):
         response = f"no report: {prompt}"
-    _emit({"event": _EVENT_MESSAGE, "text": response})
+    host.emit({"event": _EVENT_MESSAGE, "text": response})
     current_turn = role_dir(context.run_dir, context.role) / CURRENT_TURN_LINK_NAME
     if current_turn.is_symlink() and not isinstance(step, NoReportStep):
         if isinstance(step, FailedReportSubmissionStep):
-            await _failed_report_submission(context, current_turn)
+            await _failed_report_submission(host, context, current_turn)
         else:
-            await _report(context, step, prompt, current_turn)
-    _emit_usage_and_save(context.state_path, state)
-    _emit({"event": _EVENT_TURN_ENDED, "last_message": response})
+            await _report(host, context, step, prompt, current_turn)
+    _emit_usage_and_save(host, context, state)
+    host.emit({"event": _EVENT_TURN_ENDED, "last_message": response})
     return 0
 
 
-async def _run_compaction(session_id: str) -> int:
-    context = build_context()
+async def run_compaction(context: ScriptContext, session_id: str, host: TurnHost) -> int:
+    """Run one compaction as one fake process, returning its exit code."""
     state = load_session_state(context.state_path)
     state["context_used_pct"] = COMPACTED_CONTEXT_USAGE_PERCENT
     save_session_state(context.state_path, state)
-    _session_started(session_id)
-    _emit(
+    _session_started(host, session_id)
+    host.emit(
         {
             "event": _EVENT_COMPACTED,
             "pre_tokens": COMPACTION_PRE_TOKENS,
@@ -351,12 +400,21 @@ async def _run_compaction(session_id: str) -> int:
     return 0
 
 
+async def run_command(args: argparse.Namespace, context: ScriptContext, host: TurnHost) -> int:
+    """Run one parsed `turn` or `compact` command, returning its exit code."""
+    if args.command == "compact":
+        return await run_compaction(context, args.session_id, host)
+    compact_at_pct = float(context.env[FAKE_COMPACT_AT_PCT_ENV_VAR])
+    return await run_prompt(context, args.session_id, args.prompt, compact_at_pct, host)
+
+
 async def _run_interactive(session_id: str) -> None:
+    host = ProcessHost()
     while line := sys.stdin.readline():
         prompt = line.rstrip("\n")
         if prompt == "/exit":
             return
-        await run_turn(session_id, prompt, None)
+        await run_prompt(build_context(os.environ, Path.cwd()), session_id, prompt, None, host)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -376,39 +434,49 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def parse_command(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the arguments of a command line built for `python -m fake_agent.turn_cli`."""
+    return _parser().parse_args(list(argv[_MODULE_ARGUMENT_COUNT:]))
+
+
+def _capture_path(args: argparse.Namespace) -> Path | None:
+    if args.command == "interactive":
+        return Path(args.capture_processes_to) if args.capture_processes_to is not None else None
+    run_directory = os.environ.get(RUN_DIR_ENV_VAR)
+    if args.command == "turn" and run_directory is not None:
+        run_path = Path(run_directory)
+        if (run_path / FAKE_PROCESS_CAPTURE_MARKER).is_file():
+            return run_path / FAKE_PROCESS_CAPTURE_FILENAME
+    return None
+
+
+def _record_process(capture_path: Path, args: argparse.Namespace) -> None:
+    with capture_path.open("a", encoding="utf-8") as capture_file:
+        capture_file.write(
+            json.dumps(
+                {
+                    "command": args.command,
+                    "session_id": args.session_id,
+                    "model": args.model,
+                    "effort": args.effort,
+                }
+            )
+            + "\n"
+        )
+
+
 def main() -> None:
     """Run one headless turn, one compaction, or the interactive take-over REPL."""
     args = _parser().parse_args()
     os.environ[FAKE_SESSION_ID_ENV_VAR] = args.session_id
-    run_directory = os.environ.get(RUN_DIR_ENV_VAR)
-    capture_path = None
-    if args.command == "interactive":
-        capture_path = (
-            Path(args.capture_processes_to) if args.capture_processes_to is not None else None
-        )
-    elif args.command == "turn" and run_directory is not None:
-        run_path = Path(run_directory)
-        if (run_path / FAKE_PROCESS_CAPTURE_MARKER).is_file():
-            capture_path = run_path / FAKE_PROCESS_CAPTURE_FILENAME
+    capture_path = _capture_path(args)
     if capture_path is not None:
-        with capture_path.open("a", encoding="utf-8") as capture_file:
-            capture_file.write(
-                json.dumps(
-                    {
-                        "command": args.command,
-                        "session_id": args.session_id,
-                        "model": args.model,
-                        "effort": args.effort,
-                    }
-                )
-                + "\n"
-            )
-    if args.command == "turn":
-        compact_at_pct = float(os.environ[FAKE_COMPACT_AT_PCT_ENV_VAR])
-        sys.exit(asyncio.run(run_turn(args.session_id, args.prompt, compact_at_pct)))
-    if args.command == "compact":
-        sys.exit(asyncio.run(_run_compaction(args.session_id)))
-    asyncio.run(_run_interactive(args.session_id))
+        _record_process(capture_path, args)
+    if args.command == "interactive":
+        asyncio.run(_run_interactive(args.session_id))
+        return
+    context = build_context(os.environ, Path.cwd())
+    sys.exit(asyncio.run(run_command(args, context, ProcessHost())))
 
 
 if __name__ == "__main__":
