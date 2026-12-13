@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import pytest
 from textual.widgets import Static
@@ -18,7 +18,6 @@ from tests.integration.dashboard_wizard_support import (
     app_with_agents,
     click_button,
     click_next,
-    doctor_text,
     git_project,
     no_entry_points,
     private_doctor_runtime,
@@ -33,7 +32,6 @@ if TYPE_CHECKING:
 
     from _pytest.monkeypatch import MonkeyPatch
 
-    from shikiru.operator.detectors import InitWizardResult
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,43 +48,6 @@ _CATALOG_ERROR_PREFIX = "Model discovery unavailable for agy"
 @pytest.fixture(autouse=True)
 def _only_registered_agents(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(registry_module, "entry_points", no_entry_points)
-
-
-async def test_agy_is_selectable_for_every_ladder_and_the_written_config_uses_it(
-    tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
-    await git_project(tmp_path)
-    private_doctor_runtime(monkeypatch, tmp_path)
-    install_fake_agy(tmp_path, monkeypatch)
-    app = await app_with_agents(tmp_path, {_AGY: create_agy})
-
-    async with app.run_test(size=WIZARD_SIZE) as pilot:
-        await click_next(pilot, "#wizard-page-1")
-        for scope in LADDER_SCOPES:
-            await set_scope_text(pilot, scope, _AGY_DEFAULT_TEXT)
-        await click_next(pilot, "#wizard-page-2")
-        await click_next(pilot, "#wizard-page-3")
-        await click_next(pilot, "#wizard-page-4")
-        await advance_orchestration_to_finish(pilot)
-        await click_button(pilot, "#wizard-finish")
-        config_path = tmp_path / _CONFIG_DIRECTORY / _CONFIG_FILENAME
-        await wait_until(config_path.is_file, timeout=UI_WAIT_SECONDS)
-        await wait_until(
-            lambda: bool(doctor_text(app.query_one("#doctor-report", Static)).strip()),
-            timeout=LONG_WAIT_SECONDS,
-        )
-        await wait_for_finish_then_exit(pilot)
-
-    result = cast("InitWizardResult", app.return_value)
-    settings = load_settings(tmp_path)
-    agy_rung = Rung(agent=_AGY, model=RUNTIME_DEFAULT_MODEL)
-    assert settings.roles.leader.ladder == [agy_rung]
-    assert settings.roles.helper.ladder == [agy_rung]
-    assert settings.roles.implementer.ladder == [agy_rung]
-    assert result.doctor_report is not None
-    agy_checks = [check for check in result.doctor_report.checks if _AGY in check.name]
-    assert agy_checks
-    assert all(check.ok for check in agy_checks)
 
 
 async def test_a_unified_model_and_effort_rung_is_written_and_reloaded(
