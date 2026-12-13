@@ -109,8 +109,7 @@ class FeedbackIntake:
 
     def checks_ready(self, task_id: str, url: str, status: PullRequestStatus) -> bool:
         """Return whether this status observes the latest published check-repair head."""
-        rounds = self._store.check_rounds(task_id, url)
-        return not rounds or self._published_head_observed(task_id, url, status, rounds[-1])
+        return not self._waiting_for_head(task_id, url, status)
 
     def record_pushed(self, task_id: str, url: str, sha: str) -> None:
         """Record a head an integration pushed to the pull request as the head it was left on."""
@@ -142,9 +141,9 @@ class FeedbackIntake:
                 message = f"{task_id} has failing checks without a stall description"
                 raise InvariantError(message)
             raise PullRequestStalled(url, evidence)
-        rounds = self._store.check_rounds(task_id, url)
-        if rounds and not self._published_head_observed(task_id, url, status, rounds[-1]):
+        if self._waiting_for_head(task_id, url, status):
             return False
+        rounds = self._store.check_rounds(task_id, url)
         if not status.checks_failing:
             return False
         evidence = describe_pr_stall(status, expired=False)
@@ -185,6 +184,20 @@ class FeedbackIntake:
             },
         )
         return True
+
+    def _waiting_for_head(self, task_id: str, url: str, status: PullRequestStatus) -> bool:
+        """Return whether intake must wait for GitHub to report the accepted head.
+
+        With a check round, that is its published head. Without one, it is any head Shikiru left
+        earlier while a newer head is accepted, such as the pre-feedback head after a review round.
+        """
+        rounds = self._store.check_rounds(task_id, url)
+        if rounds:
+            return not self._published_head_observed(task_id, url, status, rounds[-1])
+        expected = self._store.latest_accepted_sha(task_id, url)
+        if expected is None or status.head_sha is None or status.head_sha == expected:
+            return False
+        return status.head_sha in self._store.known_heads(task_id, url)
 
     def _published_head_observed(
         self, task_id: str, url: str, status: PullRequestStatus, last: FeedbackRound
