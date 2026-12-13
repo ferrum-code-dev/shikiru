@@ -349,6 +349,7 @@ def _report_stage(kind: ReportKind) -> Step | None:
             | ReportKind.FEEDBACK_REWORK
             | ReportKind.FEEDBACK_VERDICT
             | ReportKind.PULL_REQUEST_DESCRIPTION
+            | ReportKind.FOREIGN_HEAD
         ):
             return None
 

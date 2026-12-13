@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 from shikiru.domain.check_repair import CheckFailure
+from shikiru.domain.commands import EVENT_TEXT_KEY, ResolutionKind
 from shikiru.domain.events import EventKind
 from shikiru.domain.feedback import (
     FeedbackInput,
@@ -30,6 +31,7 @@ from shikiru.domain.feedback_rounds import (
     reply_body,
     reply_marker,
 )
+from shikiru.domain.foreign_heads import ForeignHeadStage
 from shikiru.domain.reports import (
     DECISION_ACCEPT,
     DECISION_CHANGES_REQUESTED,
@@ -40,16 +42,19 @@ from shikiru.domain.reports import (
     FeedbackRework,
     FeedbackVerdict,
     ReportKind,
+    Verdict,
     task_commit_subject,
 )
 from shikiru.domain.tasks import EscalationReason, Role
 from shikiru.engine.integration import (
     PUBLISHED_BASE_KEY,
     PUBLISHED_TIP_KEY,
+    FeedbackPending,
     IntegrationBlocked,
     IntegrationHeld,
     PullRequestClosed,
     describe_pr_stall,
+    pushed_head,
 )
 from shikiru.errors import InvariantError, ShikiruError
 from shikiru.paths import task_root
@@ -61,6 +66,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from shikiru.config.settings import OrchestrationConfig
+    from shikiru.domain.foreign_heads import ForeignHeadRound
     from shikiru.domain.tasks import Task
     from shikiru.engine.integration import IntegrationMetadata
     from shikiru.engine.pull_request_auto_merge import PullRequestAutoMerge
@@ -72,6 +78,7 @@ if TYPE_CHECKING:
     from shikiru.workspace.github import GitHub, PullRequestComment, PullRequestStatus, ReviewThread
 
 type PreparePublication = Callable[[Task], Awaitable[Task]]
+type ReplayForeign = Callable[[Task, str, str, str], Awaitable[Task]]
 
 _SOURCE_LINK = "{id}: {url}"
 _SOURCE_LINK_SEPARATOR = "; "
@@ -100,6 +107,8 @@ _NOTHING_VERIFIED = "{task} round {round} has no verified tip to publish"
 _ROUND_VANISHED = "{task} lost its feedback round while it ran"
 _NO_ANALYSIS = "{task} round {round} reached {stage} without an analysis"
 _REMOTE_REF = "+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
+_KEEP_PREFIX = "keep:"
+_REPLACE_DECISION = "replace"
 
 
 class FeedbackBlocked(IntegrationBlocked):
@@ -108,6 +117,12 @@ class FeedbackBlocked(IntegrationBlocked):
 
 class FeedbackQuestion(FeedbackBlocked):
     """A feedback analysis asks the Operator questions; an answer lets the round analyse again."""
+
+    reason = EscalationReason.FEEDBACK_NEEDS_OPERATOR
+
+
+class ForeignHeadQuestion(FeedbackBlocked):
+    """The Operator must choose whether to keep or replace foreign commits."""
 
     reason = EscalationReason.FEEDBACK_NEEDS_OPERATOR
 
@@ -161,6 +176,302 @@ class FeedbackRounds:
         """Return whether `task_id` has an unfinished feedback round."""
         return self._store.active(task_id) is not None
 
+    def foreign_pending(self, task_id: str) -> bool:
+        """Return whether a foreign head is awaiting analysis or adoption."""
+        return self._store.foreign_head(task_id) is not None
+
+    async def run_foreign(
+        self, task: Task, replay: ReplayForeign, publish: PreparePublication
+    ) -> None:
+        """Analyse and adopt an observed foreign head without discarding local work."""
+        active = self._store.foreign_head(task.id)
+        if active is None:
+            return
+        self._require_not_held(task.id)
+        if not await self._foreign_is_open(active):
+            return
+        if active.stage is ForeignHeadStage.PUBLISH:
+            await publish(task)
+            self._store.discard_foreign_head(task.id)
+            return
+        branch = self._branch(task)
+        replaying = active.stage in (ForeignHeadStage.REPLAY, ForeignHeadStage.REPLAY_VERIFY)
+        if not replaying and not await self._check_foreign_remote(active, branch):
+            return
+        task_dir = task_root(self._project_root, task.id)
+        local = await self._git.rev_parse(task_dir, branch)
+        already_aligned = local == active.foreign_sha
+        in_progress = await self._git.is_rebase_in_progress(task_dir)
+        if not in_progress and await self._git.status_porcelain(task_dir):
+            message = f"{task.id} has uncommitted work; preserving it"
+            raise FeedbackBlocked(message)
+        if replaying:
+            await self._replay_foreign(task, active, replay, publish)
+            return
+        if local != active.previous_sha and not already_aligned:
+            prior_in_local = await self._git.merge_base_is_ancestor(
+                task_dir, active.previous_sha, local
+            )
+            replayed = bool(active.local_sha) and await self._git.merge_base_is_ancestor(
+                task_dir, active.foreign_sha, local
+            )
+            if not prior_in_local and not replayed:
+                message = f"{task.id} has unrelated local commits; preserving them"
+                raise FeedbackBlocked(message)
+        await self._analyse_foreign(task, active)
+        active = self._store.foreign_head(task.id)
+        if active is None:
+            message = f"{task.id} lost its foreign-head round"
+            raise InvariantError(message)
+        await self._finish_analysed_foreign(
+            task, active, replay, publish, local=local, already_aligned=already_aligned
+        )
+
+    async def _finish_analysed_foreign(
+        self,
+        task: Task,
+        active: ForeignHeadRound,
+        replay: ReplayForeign,
+        publish: PreparePublication,
+        *,
+        local: str,
+        already_aligned: bool,
+    ) -> None:
+        branch = self._branch(task)
+        task_dir = task_root(self._project_root, task.id)
+        self._require_not_held(task.id)
+        if not await self._check_foreign_remote(active, branch):
+            return
+        if active.stage is ForeignHeadStage.REPLACE:
+            await self._replace_foreign(task, active, branch, local)
+            return
+        if local != active.previous_sha and not already_aligned:
+            if active.local_sha and await self._git.merge_base_is_ancestor(
+                task_dir, active.foreign_sha, local
+            ):
+                await self._publish_foreign_replay(task, active, publish)
+                return
+            self._store.start_foreign_replay(task.id, local)
+            replay_round = self._store.foreign_head(task.id)
+            if replay_round is None:
+                message = f"{task.id} lost its foreign-head round"
+                raise InvariantError(message)
+            await self._replay_foreign(task, replay_round, replay, publish)
+            return
+        await self._adopt_foreign(task, active, local, already_aligned)
+
+    async def _adopt_foreign(
+        self, task: Task, active: ForeignHeadRound, local: str, already_aligned: bool
+    ) -> None:
+        task_dir = task_root(self._project_root, task.id)
+        if not already_aligned:
+            if await self._git.merge_base_is_ancestor(task_dir, local, active.foreign_sha):
+                await self._git.merge_ff_only(task_dir, active.foreign_sha)
+            else:
+                await self._git.reset_hard(task_dir, active.foreign_sha)
+        self._finish_foreign_adoption(active)
+
+    def _finish_foreign_adoption(self, active: ForeignHeadRound) -> None:
+        self._store.update_feedback_after_foreign(
+            active.task_id, active.previous_sha, active.foreign_sha
+        )
+        self._store.finish_foreign_head(active.task_id, active.pull_request_url, active.foreign_sha)
+
+    async def _replay_foreign(
+        self,
+        task: Task,
+        active: ForeignHeadRound,
+        replay: ReplayForeign,
+        publish: PreparePublication,
+    ) -> None:
+        if active.stage is ForeignHeadStage.REPLAY:
+            task = await replay(task, active.previous_sha, active.foreign_sha, active.local_sha)
+            self._store.set_foreign_head_stage(task.id, ForeignHeadStage.REPLAY_VERIFY)
+        task_dir = task_root(self._project_root, task.id)
+        local = await self._git.rev_parse(task_dir, self._branch(task))
+        patch = await self._git.diff_patch(task_dir, f"{active.foreign_sha}..{local}", ())
+        removed = await self._git.diff_patch(
+            task_dir, f"{active.previous_sha}..{active.foreign_sha}", ()
+        )
+        context = (
+            f"Previous accepted head: {active.previous_sha}\nForeign head: {active.foreign_sha}\n"
+            f"Original local tip: {active.local_sha}\n"
+            f"Replayed local tip: {local}\nReview the replay for restored work removed by "
+            f"the foreign head and for compatibility with the task.\n"
+            f"Foreign diff:\n{removed}\nReplay diff:\n{patch}"
+        )
+        _, outcome = await self._steps.run_report_turn(
+            task,
+            role=Role.LEADER,
+            template=PromptName.FOREIGN_HEAD,
+            kind=ReportKind.FOREIGN_HEAD,
+            conflict_context=context,
+        )
+        if not isinstance(outcome, Verdict) or outcome.decision != DECISION_ACCEPT:
+            self._ask_foreign_operator(task, active)
+        latest = await self._git.fetch_remote_branch(
+            self._project_root,
+            self._remote,
+            self._branch(task),
+            timeout=self._settings.network.fetch_timeout_seconds,
+        )
+        if latest is None:
+            message = f"remote branch {self._branch(task)} no longer exists"
+            raise FeedbackBlocked(message)
+        if latest != active.foreign_sha:
+            self._finish_foreign_adoption(active)
+            self._store.start_foreign_head(
+                task.id, active.pull_request_url, latest, active.foreign_sha
+            )
+            raise FeedbackPending
+        await self._publish_foreign_replay(task, active, publish)
+
+    async def _publish_foreign_replay(
+        self, task: Task, active: ForeignHeadRound, publish: PreparePublication
+    ) -> None:
+        if self.pending(task.id):
+            self._finish_foreign_adoption(active)
+        else:
+            self._store.publish_foreign_replay(task.id, active.pull_request_url, active.foreign_sha)
+            await publish(task)
+            self._store.discard_foreign_head(task.id)
+
+    async def _foreign_is_open(self, active: ForeignHeadRound) -> bool:
+        status = await self._github.pull_request_status(self._project_root, active.pull_request_url)
+        if status.state is PullRequestState.CLOSED:
+            raise PullRequestClosed(active.pull_request_url)
+        if status.state is PullRequestState.MERGED:
+            self._store.discard_foreign_head(active.task_id)
+            return False
+        return True
+
+    async def _check_foreign_remote(self, active: ForeignHeadRound, branch: str) -> bool:
+        remote = await self._git.fetch_remote_branch(
+            self._project_root,
+            self._remote,
+            branch,
+            timeout=self._settings.network.fetch_timeout_seconds,
+        )
+        if remote is None:
+            message = f"remote branch {branch} no longer exists"
+            raise FeedbackBlocked(message)
+        if active.stage is ForeignHeadStage.REPLACE and remote == active.decision:
+            self._store.finish_foreign_head(active.task_id, active.pull_request_url, remote)
+            return False
+        if remote != active.foreign_sha:
+            if remote in self._store.known_heads(active.task_id, active.pull_request_url):
+                self._store.discard_foreign_head(active.task_id)
+            else:
+                self._store.start_foreign_head(
+                    active.task_id, active.pull_request_url, remote, active.previous_sha
+                )
+            raise FeedbackPending
+        return True
+
+    async def _analyse_foreign(self, task: Task, active: ForeignHeadRound) -> None:
+        task_dir = task_root(self._project_root, task.id)
+        if active.stage is ForeignHeadStage.ANALYSIS:
+            ancestor = await self._git.merge_base_is_ancestor(
+                task_dir, active.previous_sha, active.foreign_sha
+            )
+            commits = await self._git.log_oneline(
+                task_dir, f"{active.previous_sha}..{active.foreign_sha}"
+            )
+            dropped = await self._git.log_oneline(
+                task_dir, f"{active.foreign_sha}..{active.previous_sha}"
+            )
+            patch = await self._git.diff_patch(
+                task_dir, f"{active.previous_sha}..{active.foreign_sha}", ()
+            )
+            context = (
+                f"Previous accepted head: {active.previous_sha}\n"
+                f"Foreign head: {active.foreign_sha}\n"
+                f"History rewritten: {not ancestor}\n"
+                f"Foreign commits:\n"
+                + "\n".join(commits)
+                + "\nDropped commits:\n"
+                + "\n".join(dropped)
+                + f"\nDiff:\n{patch}"
+            )
+            _, outcome = await self._steps.run_report_turn(
+                task,
+                role=Role.LEADER,
+                template=PromptName.FOREIGN_HEAD,
+                kind=ReportKind.FOREIGN_HEAD,
+                conflict_context=context,
+            )
+            if not isinstance(outcome, Verdict) or outcome.decision != DECISION_ACCEPT:
+                self._ask_foreign_operator(task, active)
+            self._store.set_foreign_head_stage(task.id, ForeignHeadStage.ADOPTION)
+        elif active.stage is ForeignHeadStage.OPERATOR:
+            self._decide_foreign(task, active)
+
+    def _ask_foreign_operator(self, task: Task, active: ForeignHeadRound) -> NoReturn:
+        events = self._events.since(0, task_id=task.id)
+        marker = str(events[-1].id) if events else "0"
+        self._store.set_foreign_head_stage(task.id, ForeignHeadStage.OPERATOR, marker)
+        message = (
+            f"Foreign commits on {active.pull_request_url} contradict the task or "
+            "remove required work. Answer 'keep: <revised goal>' to keep them and "
+            "change the goal, or 'replace' to replace them."
+        )
+        raise ForeignHeadQuestion(message)
+
+    def _decide_foreign(self, task: Task, active: ForeignHeadRound) -> None:
+        answers = self._events.since(
+            int(active.decision), task_id=task.id, kinds=(EventKind.ESCALATION_RESOLVED,)
+        )
+        answer = next(
+            (
+                event.data.get(EVENT_TEXT_KEY, "")
+                for event in reversed(answers)
+                if event.data.get("resolution") == ResolutionKind.ANSWER.value
+            ),
+            "",
+        )
+        if (
+            isinstance(answer, str)
+            and answer.startswith(_KEEP_PREFIX)
+            and answer[len(_KEEP_PREFIX) :].strip()
+        ):
+            self._store.keep_foreign_head(task.id, answer[len(_KEEP_PREFIX) :].strip())
+            return
+        if answer == _REPLACE_DECISION:
+            self._store.set_foreign_head_stage(
+                task.id, ForeignHeadStage.REPLACE, active.previous_sha
+            )
+            return
+        message = "Answer 'keep: <revised goal>' or 'replace' to choose what happens to the commits"
+        raise ForeignHeadQuestion(message)
+
+    async def _replace_foreign(
+        self, task: Task, active: ForeignHeadRound, branch: str, local: str
+    ) -> None:
+        target = active.local_sha or active.previous_sha
+        if local != target:
+            await self._git.reset_hard(task_root(self._project_root, task.id), target)
+            local = target
+        self._store.set_foreign_head_stage(task.id, ForeignHeadStage.REPLACE, local)
+        try:
+            await self._git.push(self._project_root, self._remote, branch, lease=active.foreign_sha)
+        except ShikiruError:
+            await self._check_foreign_remote(active, branch)
+            raise
+        base = await self._git.merge_base(
+            task_root(self._project_root, task.id), self._base_ref(task), local
+        )
+        self._store.finish_foreign_head(task.id, active.pull_request_url, local)
+        self._events.append(
+            EventKind.FEEDBACK_PUBLISHED,
+            task_id=task.id,
+            message=f"{task.id} replaced the foreign pull request head",
+            data={
+                "url": active.pull_request_url,
+                PUBLISHED_TIP_KEY: local,
+                PUBLISHED_BASE_KEY: base,
+            },
+        )
+
     async def run(self, task: Task, prepare: PreparePublication) -> None:
         """Carry `task`'s unfinished round as far as it goes.
 
@@ -186,6 +497,7 @@ class FeedbackRounds:
         while (active := self._store.active(task.id)) is not None:
             self._require_not_held(task.id)
             status = await self._require_open(active)
+            await self._notice_foreign_head(active, status)
             if (
                 active.snapshot.failures
                 and active.stage is FeedbackStage.ANALYSIS
@@ -221,6 +533,7 @@ class FeedbackRounds:
         if not isinstance(outcome, FeedbackAnalysis):
             message = f"{task.id} feedback analysis produced no analysis"
             raise InvariantError(message)
+        await self._notice_foreign_head(active, await self._require_open(active))
         if active.snapshot.failures:
             nonrepair = [
                 decision
@@ -369,6 +682,8 @@ class FeedbackRounds:
     async def _publish(
         self, task: Task, active: FeedbackRound, prepare: PreparePublication
     ) -> Task:
+        await self._require_accepted_head(active)
+        await self._notice_foreign_head(active, await self._require_open(active))
         verified = active.verified_sha
         if verified is None:
             message = _NOTHING_VERIFIED.format(task=task.id, round=active.id)
@@ -396,15 +711,7 @@ class FeedbackRounds:
             expected=active.expected_remote_sha, remote_head=remote_head, local_tip=tip
         ):
             case PublicationAction.REMOTE_MOVED:
-                raise self._blocked(
-                    active,
-                    _REMOTE_MOVED.format(
-                        branch=branch,
-                        url=active.pull_request_url,
-                        remote_sha=remote_head,
-                        expected=active.expected_remote_sha,
-                    ),
-                )
+                await self._queue_moved_head(active, remote_head)
             case PublicationAction.PUSH:
                 await self._prepared(task, active, tip)
                 await self._push(active, branch, active.expected_remote_sha)
@@ -414,13 +721,42 @@ class FeedbackRounds:
         return current
 
     async def _push(self, active: FeedbackRound, branch: str, lease: str) -> None:
+        remote = await self._git.fetch_remote_branch(
+            self._project_root,
+            self._remote,
+            branch,
+            timeout=self._settings.network.fetch_timeout_seconds,
+        )
+        if remote != lease:
+            await self._queue_moved_head(active, remote)
         try:
             await self._git.push(self._project_root, self._remote, branch, lease=lease)
         except ShikiruError as error:
+            remote = await self._git.fetch_remote_branch(
+                self._project_root,
+                self._remote,
+                branch,
+                timeout=self._settings.network.fetch_timeout_seconds,
+            )
+            if remote != lease:
+                await self._queue_moved_head(active, remote)
             raise self._blocked(
                 active,
                 _PUSH_FAILED.format(branch=branch, url=active.pull_request_url, error=error),
             ) from error
+
+    async def _queue_moved_head(self, active: FeedbackRound, head: str | None) -> None:
+        if head is None:
+            raise self._blocked(active, f"remote branch of {active.pull_request_url} is missing")
+        previous = self._store.latest_accepted_sha(active.task_id, active.pull_request_url)
+        if previous is None:
+            previous = pushed_head(self._events, active.task_id, active.pull_request_url)
+        if previous is None:
+            raise self._blocked(active, f"{active.task_id} has no accepted pull request head")
+        if self._auto_merge is not None:
+            await self._auto_merge.withdraw(active.task_id, active.pull_request_url)
+        self._store.start_foreign_head(active.task_id, active.pull_request_url, head, previous)
+        raise FeedbackPending
 
     async def _prepared(self, task: Task, active: FeedbackRound, sha: str) -> None:
         base_sha = await self._git.merge_base(
@@ -575,6 +911,7 @@ class FeedbackRounds:
         )
 
     async def _align_with_remote(self, task: Task, active: FeedbackRound) -> None:
+        await self._require_accepted_head(active)
         task_dir = task_root(self._project_root, task.id)
         branch = self._branch(task)
         expected = active.expected_remote_sha
@@ -608,6 +945,12 @@ class FeedbackRounds:
                 ),
             )
 
+    async def _require_accepted_head(self, active: FeedbackRound) -> None:
+        known = self._store.known_heads(active.task_id, active.pull_request_url)
+        legacy = pushed_head(self._events, active.task_id, active.pull_request_url)
+        if active.expected_remote_sha not in known and active.expected_remote_sha != legacy:
+            await self._queue_moved_head(active, active.expected_remote_sha)
+
     async def _observed_head(self, active: FeedbackRound) -> str:
         feedback = await self._github.pull_request_feedback(
             self._project_root, active.pull_request_url
@@ -619,6 +962,25 @@ class FeedbackRounds:
         status = await self._github.pull_request_status(self._project_root, active.pull_request_url)
         self._end_unless_open(active, status.state)
         return status
+
+    async def _notice_foreign_head(self, active: FeedbackRound, status: PullRequestStatus) -> None:
+        head = status.head_sha
+        if head is None:
+            return
+        if active.stage is FeedbackStage.PUBLICATION and head == active.verified_sha:
+            prepared = self._events.since(
+                0, task_id=active.task_id, kinds=(EventKind.FEEDBACK_PREPARED,)
+            )
+            if any(
+                event.data.get("round") == active.id and event.data.get(PUBLISHED_TIP_KEY) == head
+                for event in prepared
+            ):
+                return
+        known = self._store.known_heads(active.task_id, active.pull_request_url)
+        legacy = pushed_head(self._events, active.task_id, active.pull_request_url)
+        if head in known or head == legacy:
+            return
+        await self._queue_moved_head(active, head)
 
     def _may_analyse(self, active: FeedbackRound, status: PullRequestStatus) -> bool:
         if status.checks_pending:

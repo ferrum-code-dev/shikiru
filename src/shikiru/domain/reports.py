@@ -470,6 +470,10 @@ class FeedbackVerdict(Verdict):
         return self
 
 
+class ForeignHeadVerdict(Verdict):
+    """The Leader's judgment of a foreign pull request head."""
+
+
 class PullRequestDescription(Verdict):
     """A Leader turn supplying a missing description for an accepted change."""
 
@@ -493,10 +497,16 @@ class ReportKind(StrEnum):
     FEEDBACK_REWORK = auto()
     FEEDBACK_VERDICT = auto()
     PULL_REQUEST_DESCRIPTION = auto()
+    FOREIGN_HEAD = auto()
 
 
 FEEDBACK_REPORT_KINDS: Final = frozenset(
-    {ReportKind.FEEDBACK_ANALYSIS, ReportKind.FEEDBACK_REWORK, ReportKind.FEEDBACK_VERDICT}
+    {
+        ReportKind.FEEDBACK_ANALYSIS,
+        ReportKind.FEEDBACK_REWORK,
+        ReportKind.FEEDBACK_VERDICT,
+        ReportKind.FOREIGN_HEAD,
+    }
 )
 
 Report = (
@@ -513,6 +523,7 @@ _MODELS_BY_KIND: dict[ReportKind, type[Report]] = {
     ReportKind.FEEDBACK_REWORK: FeedbackRework,
     ReportKind.FEEDBACK_VERDICT: FeedbackVerdict,
     ReportKind.PULL_REQUEST_DESCRIPTION: PullRequestDescription,
+    ReportKind.FOREIGN_HEAD: ForeignHeadVerdict,
 }
 
 

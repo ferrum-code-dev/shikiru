@@ -55,9 +55,9 @@ def _full_context(name: PromptName) -> dict[str, Any]:
         context["facts"] = "git log --oneline base..HEAD"
         context["base"] = _BASE
         context["final_round"] = False
-    if name is PromptName.CONFLICTS:
+    if name in (PromptName.CONFLICTS, PromptName.FOREIGN_HEAD):
         context["conflict"] = ""
-    if name in (PromptName.CONFLICTS, PromptName.HANDOFF):
+    if name in (PromptName.CONFLICTS, PromptName.HANDOFF, PromptName.FOREIGN_HEAD):
         context["facts"] = "git status --porcelain"
     return context
 

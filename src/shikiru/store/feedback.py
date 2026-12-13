@@ -14,6 +14,7 @@ from shikiru.domain.feedback_rounds import (
     FeedbackStage,
     ReplyState,
 )
+from shikiru.domain.foreign_heads import ForeignHeadRound, ForeignHeadStage
 from shikiru.domain.reports import FeedbackAnalysis
 from shikiru.store.check_repair import CheckRepairStore
 from shikiru.store.database import transaction
@@ -123,6 +124,92 @@ class FeedbackStore:
             (task_id, url),
         ).fetchall()
         return {str(row["sha"]) for row in rows}
+
+    def foreign_head(self, task_id: str) -> ForeignHeadRound | None:
+        """Return the unfinished foreign-head round for a task, if any."""
+        row = self._connection.execute(
+            "SELECT task_id, pull_request_url, foreign_sha, previous_sha, "
+            "stage, decision, local_sha "
+            "FROM foreign_head_rounds WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        return None if row is None else ForeignHeadRound.model_validate(dict(row))
+
+    def start_foreign_head(self, task_id: str, url: str, sha: str, previous: str) -> None:
+        """Persist a newly observed head, replacing any superseded observation."""
+        with transaction(self._connection):
+            self._connection.execute(
+                "INSERT INTO foreign_head_rounds "
+                "(task_id, pull_request_url, foreign_sha, previous_sha, stage) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET "
+                "pull_request_url = excluded.pull_request_url, foreign_sha = excluded.foreign_sha, "
+                "previous_sha = excluded.previous_sha, stage = excluded.stage, decision = '', "
+                "local_sha = ''",
+                (task_id, url, sha, previous, ForeignHeadStage.ANALYSIS.value),
+            )
+
+    def set_foreign_head_stage(
+        self, task_id: str, stage: ForeignHeadStage, decision: str = ""
+    ) -> None:
+        """Persist the stage and decision of an unfinished foreign-head round."""
+        self._connection.execute(
+            "UPDATE foreign_head_rounds SET stage = ?, decision = ? WHERE task_id = ?",
+            (stage.value, decision, task_id),
+        )
+
+    def start_foreign_replay(self, task_id: str, local_sha: str) -> None:
+        """Record the local tip before replaying its unpublished commits."""
+        self._connection.execute(
+            "UPDATE foreign_head_rounds SET stage = ?, local_sha = ? WHERE task_id = ?",
+            (ForeignHeadStage.REPLAY.value, local_sha, task_id),
+        )
+
+    def update_feedback_after_foreign(self, task_id: str, previous: str, foreign: str) -> None:
+        """Move an unfinished feedback round to its analysed publication base."""
+        self._connection.execute(
+            "UPDATE feedback_rounds SET expected_remote_sha = ?, "
+            "stage = CASE WHEN stage = ? THEN ? ELSE stage END "
+            "WHERE task_id = ? AND expected_remote_sha = ? AND stage IN "
+            f"({_marks(_UNFINISHED)})",
+            (
+                foreign,
+                FeedbackStage.PUBLICATION.value,
+                FeedbackStage.VERIFICATION.value,
+                task_id,
+                previous,
+                *_UNFINISHED,
+            ),
+        )
+
+    def keep_foreign_head(self, task_id: str, goal: str) -> None:
+        """Record an Operator's changed goal and authorize adopting the foreign head."""
+        with transaction(self._connection):
+            self._connection.execute(
+                "UPDATE tasks SET request = request || ? WHERE id = ?",
+                (f"\n\nOperator revised goal: {goal}", task_id),
+            )
+            self._connection.execute(
+                "UPDATE foreign_head_rounds SET stage = ?, decision = ? WHERE task_id = ?",
+                (ForeignHeadStage.ADOPTION.value, "keep", task_id),
+            )
+
+    def finish_foreign_head(self, task_id: str, url: str, sha: str) -> None:
+        """Record an adopted head and remove its unfinished round atomically."""
+        with transaction(self._connection):
+            self._record_head(task_id, url, sha)
+            self._connection.execute(
+                "DELETE FROM foreign_head_rounds WHERE task_id = ?", (task_id,)
+            )
+
+    def publish_foreign_replay(self, task_id: str, url: str, sha: str) -> None:
+        """Accept the foreign head and durably require publication of replayed work."""
+        with transaction(self._connection):
+            self._record_head(task_id, url, sha)
+            self.set_foreign_head_stage(task_id, ForeignHeadStage.PUBLISH)
+
+    def discard_foreign_head(self, task_id: str) -> None:
+        """Discard an observation superseded by an already accepted remote head."""
+        self._connection.execute("DELETE FROM foreign_head_rounds WHERE task_id = ?", (task_id,))
 
     def record_pushed(self, task_id: str, pull_request_url: str, sha: str) -> None:
         """Record `sha`, a head an integration pushed to the pull request, as its latest head."""

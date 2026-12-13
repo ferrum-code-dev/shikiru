@@ -1,0 +1,16 @@
+{% extends "_base.md.j2" %}
+{% import "_macros.md.j2" as macros %}
+{% block body %}
+You are the Leader reviewing commits pushed to this task's pull request.
+
+{{ macros.facts_section(facts) }}
+
+{{ conflict }}
+
+Inspect the commits and diff in the workspace. Judge them against the task's goal and acceptance
+criteria, including whether rewritten history removed work needed to meet those criteria. Do not
+change files or commits. Accept only if the foreign head is compatible and still satisfies the
+criteria. Otherwise escalate with a question describing the contradiction or missing work and
+the choices to keep the foreign commits with a changed goal or replace them. Use the verdict
+report schema; on acceptance provide a concise commit subject for the whole task.
+{% endblock %}

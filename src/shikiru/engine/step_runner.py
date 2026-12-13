@@ -101,13 +101,20 @@ class StepRunner:
         template: PromptName,
         kind: ReportKind,
         feedback: FeedbackInput | None = None,
+        conflict_context: str | None = None,
     ) -> tuple[Task, ImplementationReport | Verdict | FeedbackAnalysis]:
         """Run one integration report through the shared turn and recovery loop."""
         result = await self._loop.run(
             task,
             Step.INTEGRATE,
             TurnCounters(),
-            TurnOverrides(role=role, template=template, kind=kind, feedback=feedback),
+            TurnOverrides(
+                role=role,
+                template=template,
+                kind=kind,
+                feedback=feedback,
+                conflict_context=conflict_context,
+            ),
         )
         if isinstance(result, TurnsStopped):
             raise TurnStopped

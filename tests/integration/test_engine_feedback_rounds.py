@@ -443,8 +443,11 @@ async def test_a_push_that_loses_the_lease_keeps_both_sides_and_sends_no_replies
         engine_env.project_root, "push", pull.settings.repo.remote, f"{other}:refs/heads/{branch}"
     )
     await pull.dispatch()
-    await wait_until(pull.escalated, WAIT_SECONDS)
+    await wait_until(pull.flow.done, WAIT_SECONDS)
 
+    pending = pull.store.foreign_head(pull.task.id)
+    assert pending is not None
+    assert pending.foreign_sha == other
     assert await pull.remote_branch() == other
     assert pull.replies() == []
     assert pull.store.active(pull.task.id) is not None

@@ -9,6 +9,7 @@ from shikiru.domain.reports import (
     DECISION_ACCEPT,
     ConsultAnswer,
     FeedbackVerdict,
+    ForeignHeadVerdict,
     ImplementationReport,
     PlanReport,
     PullRequestDescription,
@@ -116,6 +117,8 @@ class ReportHistory:
         description = ""
         rejected_turns: set[str] = set()
         for label, report in reversed(history):
+            if isinstance(report, ForeignHeadVerdict):
+                continue
             if isinstance(report, Verdict) and report.decision != DECISION_ACCEPT:
                 rejected_turns.add(label)
             if isinstance(report, PullRequestDescription):
