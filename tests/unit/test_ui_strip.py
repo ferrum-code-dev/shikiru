@@ -58,6 +58,14 @@ def test_rendered_width_never_exceeds_available_columns(mode: Mode, width: int) 
         assert cell_len(line) <= width
 
 
+@pytest.mark.parametrize("mode", [Mode.IMPLEMENT, Mode.PLAN])
+def test_narrow_strip_is_one_line_of_spaced_pieces_without_panel_bars(mode: Mode) -> None:
+    text = TaskStrip(_build(mode)).render(NARROW_WIDTH).plain
+
+    assert "\n" not in text
+    assert "|" not in text
+
+
 def test_wide_panel_headers_are_shown_in_full_when_the_width_allows() -> None:
     text = TaskStrip(_build(Mode.IMPLEMENT)).render(WIDE_WIDTH)
 

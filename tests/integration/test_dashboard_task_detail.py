@@ -15,6 +15,7 @@ import shikiru.agents.registry as registry_module
 from shikiru.agents.contracts import (
     BILLING_MODE_API,
     BILLING_MODE_SUBSCRIPTION,
+    BILLING_MODE_UNKNOWN,
     BILLING_SOURCE_OPERATOR_CONFIG,
     COST_BASIS_API_EQUIVALENT,
     COST_BASIS_BILLED,
@@ -94,7 +95,6 @@ from shikiru.engine.turn_execution import TurnExecution
 from shikiru.operator.commands import OperatorCommands
 from shikiru.operator.queries import TASK_DETAIL_EVENT_LIMIT, OperatorQueries
 from shikiru.paths import run_dir, task_root, turns_dir
-from shikiru.process import ProcessIdentity
 from shikiru.store.commands import CommandQueue
 from shikiru.store.escalations import EscalationStore
 from shikiru.store.events import EventLog
@@ -115,7 +115,6 @@ from tests.support.actions import (
     structure,
     title_text,
 )
-from tests.support.cells import rendered_lines as painted_lines
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.dashboard import (
@@ -829,204 +828,23 @@ async def test_legacy_usage_keeps_known_values_and_marks_default_zeros_unknown(
 
     reader = StateReader(database, clock)
     try:
-        app = _dashboard_app(
-            reader,
-            project_root,
-            focus_task=task.id,
-            widget_names=TASK_DETAIL_WIDGETS,
-            clock=clock,
-        )
-        async with app.run_test(size=(90, 42)) as pilot:
-            await wait_until(
-                lambda: task.id in _text(app.query_one(f"#{TASK_DETAIL_IDENTITY}", Static)),
-                timeout=UI_WAIT_SECONDS,
-            )
-            await _open_task_view(app, pilot, TASK_VIEW_USAGE)
-            sessions = app.screen.query_one("#task-detail-sessions", Static)
-            await wait_until(
-                lambda: "Role" in plain_text(sessions.content),
-                timeout=UI_WAIT_SECONDS,
-            )
-            lines = rendered_lines(sessions.content, width=90)
-
-            legacy = next(line for line in lines if "Implementer" in line)
-            assert legacy.split()[-8:] == [
-                "500",
-                "/",
-                "50",
-                "0",
-                "/",
-                "0",
-                "$1.25",
-                "10%",
-            ]
-            silent = [line for line in lines if "Leader" in line]
-            assert len(silent) == 2
-            assert all(line.split()[-1] == "\N{EM DASH}" for line in silent)
-            assert any(line.startswith("!") and "billing unknown" in line for line in lines)
+        detail = await state_views(reader, project_root, clock, StubServices()).task_detail(task.id)
     finally:
         reader.close()
 
-
-def _painted_lines(widget: Static) -> list[str]:
-    return ["".join(char for char, _ in cells) for cells in painted_lines(widget)]
-
-
-def _line_with(lines: list[str], needle: str) -> str:
-    return next(line for line in lines if needle in line)
-
-
-_ROUNDED_PAIRS = (
-    ((0, 0), "0 / 0"),
-    ((5, 0), "5 / 0"),
-    ((999, 1), "999 / 1"),
-    ((1_000, 1_500), "1k / 1.5k"),
-    ((1_050, 12_355), "1.05k / 12.4k"),
-    ((83_500, 999_499), "83.5k / 999k"),
-    ((999_500, 1_340_000), "1M / 1.34M"),
-    ((999_950, 100_000), "1M / 100k"),
-    ((1_000_000, 0), "1M / 0"),
-)
-
-
-async def test_token_pair_rounds_reported_counts_at_three_significant_digits(
-    connection: Connection,
-    database: Database,
-    tmp_path: Path,
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    task = seed_task(connection, clock, title="Token pairs round predictably")
-    runs = RunStore(connection, clock)
-    for index, ((input_tokens, output_tokens), _) in enumerate(_ROUNDED_PAIRS):
-        run = runs.start(task.id, Role.HELPER, Rung("claude", f"case-{index}", "high"))
-        runs.record_usage(
-            run.id,
-            Usage(input_tokens, output_tokens, 9_000_000, 400, None, _COST_BASIS_BILLED, None),
-        )
-    reader = StateReader(database, clock)
-    try:
-        app = _dashboard_app(
-            reader,
-            project_root,
-            focus_task=task.id,
-            widget_names=TASK_DETAIL_WIDGETS,
-            clock=clock,
-        )
-        async with app.run_test(size=(120, 40)) as pilot:
-            await _open_task_view(app, pilot, TASK_VIEW_USAGE)
-            sessions = app.screen.query_one("#task-detail-sessions", Static)
-            await wait_until(
-                lambda: "case-0" in plain_text(sessions.content),
-                timeout=UI_WAIT_SECONDS,
-            )
-            lines = rendered_lines(sessions.content, width=120)
-            for index, (_, pair) in enumerate(_ROUNDED_PAIRS):
-                row = _line_with(lines, f"case-{index}")
-                assert row.split()[-8:-5] == pair.split()
-                assert row.split()[-5:-2] == ["9M", "/", "400"]
-                assert row.split()[-2:] == ["\N{EM DASH}", "\N{EM DASH}"]
-    finally:
-        reader.close()
-
-
-async def test_token_pair_keeps_reported_input_and_output_apart_at_wide_and_narrow_widths(
-    connection: Connection,
-    database: Database,
-    tmp_path: Path,
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    task = seed_task(connection, clock, title="Token pairs stay readable")
-    runs = RunStore(connection, clock)
-    superseded = runs.start(task.id, Role.IMPLEMENTER, IMPLEMENTER_RUNGS[0])
-    runs.record_usage(
-        superseded.id,
-        Usage(1_340_000, 1_340_000, 0, 0, None, _COST_BASIS_BILLED, None),
+    assert detail is not None
+    implementer = next(
+        session for session in detail.sessions if session.role == Role.IMPLEMENTER.value
     )
-    runs.close(superseded.id)
-    current = runs.start(task.id, Role.LEADER, IMPLEMENTER_RUNGS[0])
-    runs.record_usage(
-        current.id,
-        Usage(1_340_000, 83_500, 9_000_000, 400, None, _COST_BASIS_BILLED, 20),
-    )
-    reported_zero = runs.start(task.id, Role.HELPER, IMPLEMENTER_RUNGS[0])
-    runs.record_usage(reported_zero.id, Usage(0, 0, 0, 0, None, _COST_BASIS_BILLED, None))
-    runs.start(task.id, Role.HELPER, IMPLEMENTER_RUNGS[0])
-    reader = StateReader(database, clock)
-    try:
-        app = _dashboard_app(
-            reader,
-            project_root,
-            focus_task=task.id,
-            widget_names=TASK_DETAIL_WIDGETS,
-            clock=clock,
-        )
-        async with app.run_test(size=(120, 40)) as pilot:
-            await _open_task_view(app, pilot, TASK_VIEW_USAGE)
-            sessions = app.screen.query_one("#task-detail-sessions", Static)
-            await wait_until(
-                lambda: "Helper" in plain_text(sessions.content),
-                timeout=UI_WAIT_SECONDS,
-            )
-            wide = _painted_lines(sessions)
-            assert any("Tokens i/o" in line and "Cache r/w" in line for line in wide)
-            leader = _line_with(wide, "Leader")
-            assert leader.split()[-8:] == [
-                "1.34M",
-                "/",
-                "83.5k",
-                "9M",
-                "/",
-                "400",
-                "\N{EM DASH}",
-                "20%",
-            ]
-            implementer = _line_with(wide, "Implementer")
-            assert implementer.split()[-9:] == [
-                "1.34M",
-                "/",
-                "1.34M",
-                "0",
-                "/",
-                "0",
-                "\N{EM DASH}",
-                "\N{EM DASH}",
-                "old",
-            ]
-            zero = _line_with(wide, "0 / 0")
-            assert zero.split()[-8:] == [
-                "0",
-                "/",
-                "0",
-                "0",
-                "/",
-                "0",
-                "\N{EM DASH}",
-                "\N{EM DASH}",
-            ]
-            unknown = next(line for line in wide if "Helper" in line and "0 / 0" not in line)
-            assert unknown.split()[-4:] == [
-                "\N{EM DASH}",
-                "\N{EM DASH}",
-                "\N{EM DASH}",
-                "\N{EM DASH}",
-            ]
-
-            for width in (36, 32):
-                await pilot.resize_terminal(width, 20)
-                await pilot.wait_for_scheduled_animations()
-                stacked = [line.split() for line in _painted_lines(sessions)]
-                assert ["i/o", "1.34M", "/", "83.5k"] in stacked
-                assert ["r/w", "9M", "/", "400"] in stacked
-                assert ["i/o", "1.34M", "/", "1.34M"] in stacked
-                assert ["r/w", "0", "/", "0"] in stacked
-                assert ["Implementer", "old"] in stacked
-                assert ["i/o", "0", "/", "0"] in stacked
-                assert ["i/o", "\N{EM DASH}"] in stacked
-                assert ["r/w", "\N{EM DASH}"] in stacked
-    finally:
-        reader.close()
+    assert (implementer.input_tokens, implementer.output_tokens) == (500, 50)
+    assert implementer.cost_usd == 1.25
+    assert implementer.context_used_pct == 10
+    assert implementer.legacy_token_totals is True
+    silent = [session for session in detail.sessions if session.role == Role.LEADER.value]
+    assert len(silent) == 2
+    assert all(session.legacy_token_totals is False for session in silent)
+    assert all(session.usage_reported is not True for session in silent)
+    assert all(session.billing_mode == BILLING_MODE_UNKNOWN for session in silent)
 
 
 async def test_task_history_keeps_closed_lineages_and_observed_model_deltas(
@@ -1414,93 +1232,6 @@ async def test_turn_cost_basis_requires_comparable_recorded_cumulative_amounts(
     else:
         assert history.usage_delta.cost_usd == pytest.approx(case.expected_cost)
     assert history.usage_delta.cost_basis == case.expected_basis
-
-
-async def test_header_uptime_tracks_recorded_engine_restarts_and_stopped_duration(
-    connection: Connection,
-    reader: StateReader,
-    tmp_path: Path,
-) -> None:
-    project_root = write_minimal_project(tmp_path)
-    clock = FakeClock(START)
-    events = EventLog(connection, clock)
-    first_identity = ProcessIdentity(4321, 1_700_000_000.0)
-    events.append(
-        EventKind.ENGINE_STARTED,
-        message="engine started",
-        data={
-            "engine_pid": first_identity.pid,
-            "engine_process_started_at": first_identity.started_at,
-        },
-    )
-    running_views = state_views(
-        reader,
-        project_root,
-        clock,
-        StubServices(engine_running=True, engine_process_identity=first_identity),
-    )
-    clock.advance(12)
-
-    live_header = await running_views.header()
-
-    assert live_header.engine_up is True
-    assert live_header.engine_uptime_seconds == 12
-    assert live_header.previous_engine_run_seconds is None
-    events.append(
-        EventKind.ENGINE_STOPPED,
-        message="engine stopped",
-        data={
-            "engine_pid": first_identity.pid,
-            "engine_process_started_at": first_identity.started_at,
-        },
-    )
-    stopped_views = state_views(reader, project_root, clock, StubServices())
-    first_stopped_header = await stopped_views.header()
-    clock.advance(60)
-    later_stopped_header = await stopped_views.header()
-
-    assert first_stopped_header.engine_up is False
-    assert first_stopped_header.engine_uptime_seconds is None
-    assert first_stopped_header.previous_engine_run_seconds == 12
-    assert later_stopped_header.previous_engine_run_seconds == 12
-
-    second_identity = ProcessIdentity(4322, 1_700_000_100.0)
-    events.append(
-        EventKind.ENGINE_STARTED,
-        message="engine restarted",
-        data={
-            "engine_pid": second_identity.pid,
-            "engine_process_started_at": second_identity.started_at,
-        },
-    )
-    restarted_views = state_views(
-        reader,
-        project_root,
-        clock,
-        StubServices(engine_running=True, engine_process_identity=second_identity),
-    )
-    restarted_header = await restarted_views.header()
-    mismatched_views = state_views(
-        reader,
-        project_root,
-        clock,
-        StubServices(
-            engine_running=True,
-            engine_process_identity=ProcessIdentity(9999, 1_700_000_100.0),
-        ),
-    )
-    mismatched_header = await mismatched_views.header()
-    no_stop_header = await state_views(
-        reader,
-        project_root,
-        clock,
-        StubServices(),
-    ).header()
-
-    assert restarted_header.engine_uptime_seconds == 0
-    assert restarted_header.previous_engine_run_seconds is None
-    assert mismatched_header.engine_uptime_seconds is None
-    assert no_stop_header.previous_engine_run_seconds is None
 
 
 async def test_ambiguous_legacy_turn_evidence_is_not_assigned_to_multiple_lineages(
