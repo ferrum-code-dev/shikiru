@@ -14,11 +14,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from shikiru.process import SubprocessRunner
+from shikiru.store.database import TEST_STATE_ROOTS_ENV_VAR
 from tests.support.e2e_root import E2E_PROJECTS_PARENT
 from tests.support.fake_cli_environment import is_fake_cli_variable
 from tests.support.shards import SHARD_OPTION, Shard, parse_shard
 from tests.support.spawn_hook import spawn_hook
-from tests.support.state_guard import confine_state_databases
 from tests.support.waiting import SHORT_WAIT_SECONDS, scaled
 from tests.support.xdist_workers import CPUS_PER_WORKER_ENV, worker_count
 
@@ -142,11 +142,16 @@ def colour_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NO_COLOR", raising=False)
 
 
-@pytest.fixture(autouse=True)
-def state_databases_confined(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
-    confine_state_databases(monkeypatch, (tmp_path_factory.getbasetemp(), E2E_PROJECTS_PARENT))
+@pytest.fixture(autouse=True, scope="session")
+def state_databases_confined(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Let state databases open only under the test run's temporary directory or e2e parent.
+
+    The limit is an environment variable, so the processes the tests spawn keep it too.
+    """
+    roots = (tmp_path_factory.getbasetemp(), E2E_PROJECTS_PARENT)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(TEST_STATE_ROOTS_ENV_VAR, os.pathsep.join(str(root) for root in roots))
+        yield
 
 
 @pytest.fixture(autouse=True, scope="session")

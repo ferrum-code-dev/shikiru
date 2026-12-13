@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3  # noqa: TID251
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from importlib import resources
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from shikiru.errors import DatabaseError
+from shikiru.errors import DatabaseError, InvariantError
 from shikiru.paths import SCHEMA_BACKUPS_DIR_NAME
 from shikiru.private import create_private_file, make_private_dir
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from pathlib import Path
 
     from pydantic import TypeAdapter
 
@@ -30,6 +31,10 @@ _BACKUP_SUFFIX = ".db"
 _BEGIN = "BEGIN"
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
 _READ_VERSION = "PRAGMA user_version"
+TEST_STATE_ROOTS_ENV_VAR = "SHIKIRU_TEST_STATE_ROOTS"
+_OUTSIDE_TEST_ROOTS_MESSAGE = (
+    "a test may open only state databases under its temporary directories: {path}"
+)
 
 
 class Database:
@@ -42,6 +47,7 @@ class Database:
         database has. Openers then accept an older schema, without migrating it, so `restart` can
         stop that engine before it migrates the database.
         """
+        _refuse_outside_test_roots(path)
         self._path = path
         self._running_engine = running_engine
 
@@ -214,6 +220,19 @@ def _statements(sql: str) -> list[str]:
 
 def _schema_version(connection: sqlite3.Connection) -> int:
     return connection.execute(_READ_VERSION).fetchone()[0]
+
+
+def _refuse_outside_test_roots(path: Path) -> None:
+    """Refuse a database outside the test roots that `SHIKIRU_TEST_STATE_ROOTS` lists, if set.
+
+    The test suite sets the variable, so every process a test spawns inherits the same limit.
+    """
+    listed = os.environ.get(TEST_STATE_ROOTS_ENV_VAR)
+    if listed is None:
+        return
+    roots = [Path(root).resolve() for root in listed.split(os.pathsep) if root]
+    if not any(path.resolve().is_relative_to(root) for root in roots):
+        raise InvariantError(_OUTSIDE_TEST_ROOTS_MESSAGE.format(path=path))
 
 
 def _require_schema(
