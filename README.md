@@ -192,6 +192,7 @@ ladder = ["codex:gpt-6.1-sol:high", { agent = "claude", model = "claude-sonnet-5
 
 Use the table form when a model or effort contains `:` or effort is empty.
 For `agy`, sign in with `agy login` and use `agy:<base model>:<effort>`.
+To confine `agy` to its task, set `sandbox = "on"` under `[agents.agy.options]`; the default is `"off"`.
 
 Recovery: rejected work gets another iteration; unavailable providers back off then fall back; quota waits or moves to another provider; stalls get limited continuations; auth failure asks you.
 Nothing completes silently.
@@ -243,7 +244,7 @@ Shikiru orchestrates agents; it does not sandbox them.
 - Claude Code defaults to `--permission-mode bypassPermissions`.
 - Codex turns use `--dangerously-bypass-approvals-and-sandbox`. Agents have your filesystem and network access, including Git refs, hooks and configuration. Setting `agents.codex.options.args` replaces this default; include the flag explicitly to retain it.
 - Muse defaults to `--trust-workspace --disable-sandbox --disable-approval`.
-- Antigravity CLI turns use `--dangerously-skip-permissions` with per-call settings that allow host access (`allowNonWorkspaceAccess`).
+- Antigravity CLI turns use `--dangerously-skip-permissions` with per-call settings that allow host access (`allowNonWorkspaceAccess`). With `sandbox = "on"` they run in its native sandbox instead: writes are limited to the task worktree, its Git metadata, the plans and the run directory.
 - Worktrees separate task files but do not isolate tasks from the main checkout or each other.
 - Project instructions and notification commands run with your privileges.
 - Prompts, reports and exports can contain sensitive content. Review them before sharing.

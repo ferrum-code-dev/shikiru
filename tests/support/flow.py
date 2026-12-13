@@ -50,6 +50,7 @@ from tests.support.engine import (
     FAKE_AGENT_NAME,
     FAKE_RUNG,
     EngineEnv,
+    build_quota_scopes,
     build_reconciler,
     build_registry,
 )
@@ -276,6 +277,7 @@ def build_flow(
             tasks=env.tasks,
             events=system.events,
             quota=QuotaStore(env.connection),
+            scopes=build_quota_scopes(settings, flow_clock),
             reconciler=build_reconciler(
                 quotas=system.quotas,
                 agents=AgentPool(

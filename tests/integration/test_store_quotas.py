@@ -33,7 +33,7 @@ def test_active_blocks_excludes_expired_blocks_and_other_agents(connection: Conn
 
     active = store.active_blocks(START)
 
-    assert [block.agent for block in active] == ["claude"]
+    assert [block.scope for block in active] == ["claude"]
 
 
 def test_clear_block_removes_it(connection: Connection) -> None:
@@ -73,7 +73,7 @@ def test_active_blocks_orders_correctly_at_sub_second_precision(connection: Conn
     until = START + timedelta(microseconds=500)
     store.block("claude", until, "quota", LONG_AGO)
 
-    assert [block.agent for block in store.active_blocks(START)] == ["claude"]
+    assert [block.scope for block in store.active_blocks(START)] == ["claude"]
     assert store.active_blocks(until) == []
 
 
@@ -170,7 +170,7 @@ def test_a_failed_clear_keeps_the_block_visible(connection: Connection) -> None:
         store.clear_block("claude")
     connection.set_authorizer(None)
 
-    assert [block.agent for block in store.active_blocks(START)] == ["claude"]
+    assert [block.scope for block in store.active_blocks(START)] == ["claude"]
 
 
 def test_a_block_written_inside_a_larger_transaction_rolls_back_with_it(
@@ -195,7 +195,7 @@ def test_a_block_survives_reopening_the_database(tmp_path: Path) -> None:
     reopened = database.connect()
     try:
         [active] = _make_store(reopened).active_blocks(START)
-        assert (active.agent, active.blocked_at) == ("claude", START)
+        assert (active.scope, active.blocked_at) == ("claude", START)
     finally:
         reopened.close()
 
@@ -224,7 +224,7 @@ def test_upgrade_repairs_block_rows_left_half_written_by_the_previous_schema(
     try:
         store = _make_store(connection)
         [active] = store.active_blocks(START)
-        assert active.agent == "claude"
+        assert active.scope == "claude"
         assert active.blocked_at > START
         assert store.block_for("codex") is None
         store.block("codex", until, "quota", START)

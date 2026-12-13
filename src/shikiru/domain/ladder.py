@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from shikiru.domain.quota_scopes import agent_scope, is_blocked
 from shikiru.domain.tasks import DEFAULT_COMPLEXITY, Counters, Role, Task
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from shikiru.agents.contracts import Rung
     from shikiru.config.settings import Settings
 
@@ -61,8 +64,9 @@ def move_up(
     settings: Settings,
     *,
     different_agent: bool = False,
-    blocked_agents: frozenset[str] = frozenset(),
+    blocked_scopes: frozenset[str] = frozenset(),
     allow_earlier: bool = True,
+    scope_of: Callable[[Rung], str] = agent_scope,
 ) -> RungMove | None:
     """Advance `role` one rung up its ladder from the rung currently resolved by `pick_rung`.
 
@@ -73,26 +77,29 @@ def move_up(
     blocked agent. The store clears it only while it still equals that observed rung, so a pin the
     operator set since survives.
     For the Implementer, `rejections_on_rung` also resets, since it counts rework at one rung.
-    Agents in `blocked_agents` are skipped when selecting the destination rung.
+    A rung whose quota scope `blocked_scopes` holds for is skipped (see `covers`), and so is
+    every rung of an agent named there. `scope_of` gives each rung's quota scope.
 
-    With `different_agent=True` rungs above the current one come
-    first, then the rungs from the bottom of the ladder up, so a role parked on the last rung can
-    return to an earlier agent that is no longer blocked. `allow_earlier=False` drops that second
-    leg, so the move only ever goes up.
+    With `different_agent=True` a rung in the current quota scope is skipped, so the move goes to
+    another scope: another agent, or another model group of the same agent. Rungs above the
+    current one come first, then the rungs from the bottom of the ladder up, so a role parked on
+    the last rung can return to an earlier scope that is no longer blocked. `allow_earlier=False`
+    drops that second leg, so the move only ever goes up.
 
     Returns `None` once no rung satisfies the constraints; the caller then keeps the task on its
     current rung.
     """
     ladder = _ladder_for(role, task, settings)
-    current_rung = pick_rung(task, role, settings)
+    current_scope = scope_of(pick_rung(task, role, settings))
     current_index = task.rung_index.get(role, 0)
     above = range(current_index + 1, len(ladder))
     below = range(current_index + 1) if different_agent and allow_earlier else range(0)
     for index in (*above, *below):
         candidate = ladder[index]
-        if candidate.agent in blocked_agents:
+        scope = scope_of(candidate)
+        if is_blocked(scope, blocked_scopes):
             continue
-        if different_agent and candidate.agent == current_rung.agent:
+        if different_agent and scope == current_scope:
             continue
         rung_index = dict(task.rung_index)
         rung_index[role] = index

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from shikiru.agents.contracts import PERCENT, QuotaWindow
 from shikiru.errors import ShikiruError
+from shikiru.plugins.agents.agy.quota import GROUP_SCOPES
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -69,6 +70,7 @@ def _window(group: str, bucket: _Bucket, observed_at: datetime) -> QuotaWindow:
         used_pct=PERCENT * (1 - bucket.remaining_fraction),
         resets_at=bucket.reset_time,
         observed_at=observed_at,
+        scope=GROUP_SCOPES.get(group),
     )
 
 

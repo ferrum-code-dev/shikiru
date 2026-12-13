@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 from shikiru.plugins.agents.agy.options import AGY_COMMAND
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import pytest
 
 _FIXTURES = Path(__file__).parents[1] / "fixtures" / "agents" / "agy"
@@ -29,6 +31,7 @@ _USAGE_STDOUT_ENV = "FAKE_AGY_USAGE_STDOUT"
 _USAGE_EXIT_ENV = "FAKE_AGY_USAGE_EXIT"
 _STREAM_ENV = "FAKE_AGY_STREAM"
 _STREAM_EXIT_ENV = "FAKE_AGY_STREAM_EXIT"
+_STREAM_SCRIPT_ENV = "FAKE_AGY_STREAM_SCRIPT"
 ARGV_LOG_ENV = "FAKE_AGY_ARGV_LOG"
 HOLD_SECONDS_ENV = "FAKE_AGY_HOLD_SECONDS"
 ENGINE_MODE_ENV = "FAKE_AGY_ENGINE_MODE"
@@ -75,6 +78,17 @@ if os.environ.get("FAKE_AGY_ENGINE_MODE"):
 def emit(record):
     sys.stdout.write(json.dumps(record) + "\\n")
     sys.stdout.flush()
+
+def next_stream():
+    script = os.environ.get("FAKE_AGY_STREAM_SCRIPT")
+    if not script:
+        return os.environ["FAKE_AGY_STREAM"], int(os.environ["FAKE_AGY_STREAM_EXIT"])
+    counter = Path(script + ".count")
+    index = int(counter.read_text()) if counter.exists() else 0
+    counter.write_text(str(index + 1))
+    entries = json.loads(Path(script).read_text(encoding="utf-8"))
+    entry = entries[min(index, len(entries) - 1)]
+    return entry["stream"], entry["exit"]
 
 def engine_turn(argv):
     run_dir = Path(os.environ["SHIKIRU_RUN_DIR"])
@@ -179,13 +193,14 @@ if argv == ["usage", "--json"]:
 if "--output-format" in argv and "stream-json" in argv:
     if os.environ.get("FAKE_AGY_ENGINE_MODE"):
         engine_turn(argv)
-    sys.stdout.write(os.environ["FAKE_AGY_STREAM"])
+    stream, stream_exit = next_stream()
+    sys.stdout.write(stream)
     sys.stdout.flush()
     if os.environ.get("FAKE_AGY_HOLD_SECONDS"):
         import time
 
         time.sleep(float(os.environ["FAKE_AGY_HOLD_SECONDS"]))
-    sys.exit(int(os.environ["FAKE_AGY_STREAM_EXIT"]))
+    sys.exit(stream_exit)
 if os.environ.get("FAKE_AGY_ENGINE_MODE"):
     signal.pause()
 sys.exit(2)
@@ -252,6 +267,20 @@ def install_fake_stream(
     """Make the fake `agy` stream-json turns print `stream` and exit with `exit_code`."""
     monkeypatch.setenv(_STREAM_ENV, stream)
     monkeypatch.setenv(_STREAM_EXIT_ENV, str(exit_code))
+
+
+def install_scripted_streams(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, responses: Sequence[tuple[str, int]]
+) -> None:
+    """Make successive fake `agy` stream-json processes print `responses` in order.
+
+    Each process takes the next `(stream, exit_code)` pair; the last pair repeats once the list
+    is used up.
+    """
+    script = tmp_path / "fake-agy-streams.json"
+    entries = [{"stream": stream, "exit": exit_code} for stream, exit_code in responses]
+    script.write_text(json.dumps(entries), encoding="utf-8")
+    monkeypatch.setenv(_STREAM_SCRIPT_ENV, str(script))
 
 
 def hold_stream_open(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:

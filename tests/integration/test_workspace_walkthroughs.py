@@ -37,6 +37,7 @@ from shikiru.domain.events import EventKind
 from shikiru.domain.steps import CONSULT_LIMIT
 from shikiru.domain.tasks import Hold, Mode, Role, Status, StatusReason, Step
 from shikiru.engine.daemon import Engine, engine_is_running
+from shikiru.engine.quota_scopes import QuotaScopes
 from shikiru.operator.commands import OperatorCommands
 from shikiru.operator.evidence_export import EXPORT_FORMAT_JSON, TaskEvidenceExporter
 from shikiru.operator.evidence_writer import LocalEvidenceWriter
@@ -58,6 +59,7 @@ from tests.support.dashboard import (
     enter_text,
     fixed_settings,
     live_agent_limits,
+    live_agent_pool,
     live_work_service,
     open_command_history,
 )
@@ -206,6 +208,7 @@ class WorkspaceRuntime:
             ),
             work=live_work_service(self.clock, self.settings),
             agent_limits=live_agent_limits(self.clock, self.settings),
+            quota_scope_of=QuotaScopes(live_agent_pool(self.clock, self.settings)).of,
         )
         app_ref: list[DashboardApp] = []
         resolution_screen = resolution_factory(self.commands, self.queries, self.clock, self.reader)

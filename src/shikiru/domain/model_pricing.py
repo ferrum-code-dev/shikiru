@@ -11,6 +11,7 @@ from shikiru.agents.contracts import COST_BASIS_API_EQUIVALENT, TokenCounts, Usa
 
 _MUSE_VENDOR = "meta"
 _GOOGLE_VENDOR = "google"
+_VENDOR_SEPARATOR = "/"
 
 
 def token_cost(pricing: Mapping[str, Any], tokens: TokenCounts) -> float | None:
@@ -91,10 +92,15 @@ def _price_selected(
 
 
 def model_price(models: Mapping[str, Any], vendor: str, name: str) -> Mapping[str, Any] | None:
-    """Return the exact model's price, with the approved Muse version retry."""
-    identifier = f"{vendor}/{name}"
+    """Return the exact model's price, with the approved Muse version retry.
+
+    A name that already carries its vendor (`vendor/model`) is looked up as given, so a plugin can
+    price a model hosted by another vendor.
+    """
+    qualified = _VENDOR_SEPARATOR in name
+    identifier = name if qualified else f"{vendor}/{name}"
     model = models.get(identifier)
-    if model is None and vendor == _MUSE_VENDOR:
+    if model is None and vendor == _MUSE_VENDOR and not qualified:
         if name.endswith("-1.0"):
             model = models.get(identifier[: -len("-1.0")])
         elif name.endswith(".0"):

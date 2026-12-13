@@ -41,6 +41,7 @@ from shikiru.plugins.agents.agy.options import (
     AGY_COMMAND,
     AGY_VENDOR,
     AUTO_COMPACT_OVERRIDE_ENV_VAR,
+    COMPACT_PROMPT,
     CONVERSATION_FLAG,
     EFFORT_FLAG,
     MODEL_FLAG,
@@ -50,6 +51,8 @@ from shikiru.plugins.agents.agy.options import (
     STREAM_JSON_VALUE,
     auto_compact_override,
 )
+from shikiru.plugins.agents.agy.pricing import priced_name
+from shikiru.plugins.agents.agy.sandbox import sandboxed_args, turn_roots
 from shikiru.plugins.agents.agy.transcript import (
     priced_calls,
     transcript_records,
@@ -104,14 +107,17 @@ _MALFORMED_MESSAGE = "Antigravity CLI emitted malformed JSONL"
 _NO_TERMINAL_MESSAGE = "Antigravity CLI turn ended without a terminal record"
 _AUTH_TEXTS = ("not logged in", "not authenticated", "unauthorized", "invalid credentials")
 _QUOTA_TEXTS = ("quota", "rate limit", "resource exhausted", "resource_exhausted")
-_OTHER_TEXTS = (
-    "not recognized",
-    "conflicts with",
-    "invalid model selection",
+_CONTEXT_OVERFLOW_TEXTS = (
     "context length",
     "context window",
     "context_length_exceeded",
     "too many tokens",
+)
+_OTHER_TEXTS = (
+    "not recognized",
+    "conflicts with",
+    "invalid model selection",
+    *_CONTEXT_OVERFLOW_TEXTS,
 )
 _UNAVAILABLE_TEXTS = (
     "overloaded",
@@ -126,6 +132,8 @@ _RESETS_IN_PATTERN = re.compile(
 )
 _EXIT_CODE_PATTERN = re.compile(r"Command exited with code (?P<code>-?\d+)\.")
 _COMMAND_OUTPUT_HEADER = "Command output:"
+_NOT_COMPACTED_DETAIL = "no compaction was recorded"
+_COMPACTION_FAILED_PREFIX = "compaction did not complete: "
 _COMMAND_LINE_KEY = "CommandLine"
 _DETAIL_KEYS = (_COMMAND_LINE_KEY, "Path", "Query")
 
@@ -159,6 +167,7 @@ class AgyTurnParser:
         prices: Mapping[str, Any] | None = None,
         pricer: PriceUsage | None = None,
         model_map: Mapping[str, str] | None = None,
+        compaction_of: TurnFailed | None = None,
     ) -> None:
         self._clock = clock
         self._initial_usage = initial_usage or Usage(0, 0, 0, 0, None, COST_BASIS_UNKNOWN, None)
@@ -167,6 +176,7 @@ class AgyTurnParser:
         self._home = home or agy_home()
         self._session_id = session_id
         self._model_map = model_map or {}
+        self._compaction_of = compaction_of
         self._initial_record_count = self._snapshot_record_count()
         self._input_tokens = 0
         self._output_tokens = 0
@@ -220,6 +230,16 @@ class AgyTurnParser:
 
     def finish(
         self, exit_code: int, stderr: str, *, interrupted: bool = False
+    ) -> list[AgentSignal]:
+        signals = self._finish_signals(exit_code, stderr, interrupted=interrupted)
+        if self._compaction_of is None:
+            return signals
+        return _compaction_outcome(
+            signals, self._compaction_of, compacted=bool(self._compacted_steps)
+        )
+
+    def _finish_signals(
+        self, exit_code: int, stderr: str, *, interrupted: bool
     ) -> list[AgentSignal]:
         unfinished: list[AgentSignal] = [
             ToolFinished(tool.name, None, None) for tool in self._pending_tools.values()
@@ -405,8 +425,8 @@ class AgyTurnParser:
             [call.cache_write_tokens for call in calls],
         )
         return [
-            self._effective_model(
-                call.model,
+            (
+                priced_name(call.model, self._model_map, self._prices),
                 TokenCounts(call.input_tokens, call.output_tokens, call.cache_read_tokens, written),
             )
             for call, written in zip(calls, writes, strict=True)
@@ -416,14 +436,6 @@ class AgyTurnParser:
         if not self._usage_seen or self._cache_write_steps != self._usage_steps:
             return None
         return self._cache_write_tokens
-
-    def _effective_model(self, model: str, tokens: TokenCounts) -> tuple[str, TokenCounts]:
-        if f"{AGY_VENDOR}/{model}" in self._prices:
-            return model, tokens
-        base = self._model_map.get(model)
-        if base is not None and f"{AGY_VENDOR}/{base}" in self._prices:
-            return base, tokens
-        return model, tokens
 
     def _terminal_signals(
         self, exit_code: int, stderr: str, *, interrupted: bool
@@ -448,7 +460,12 @@ class AgyTurnParser:
 
 
 class AgyTurnSequence(TurnProcessSequence):
-    """Build Antigravity CLI's fresh process-per-turn invocation."""
+    """Build Antigravity CLI's process-per-turn invocations, with one compaction-and-retry.
+
+    A context overflow compacts the conversation with the native `/compact` prompt and retries
+    the turn once. A compaction that does not record a completed checkpoint leaves the overflow
+    as the turn's failure, and a retry that overflows again is not compacted a second time.
+    """
 
     def __init__(
         self,
@@ -461,8 +478,10 @@ class AgyTurnSequence(TurnProcessSequence):
         prices: Mapping[str, Any] | None = None,
         pricer: PriceUsage | None = None,
         model_map: Mapping[str, str] | None = None,
+        sandboxed: bool = False,
     ) -> None:
         self._args = tuple(args)
+        self._sandboxed = sandboxed
         self._base_environment = base_environment
         self._clock = clock
         self._compact_at_pct = compact_at_pct
@@ -472,20 +491,32 @@ class AgyTurnSequence(TurnProcessSequence):
         self._model_map = model_map or {}
         self._session_id: str | None = None
         self._usage: Usage | None = None
+        self._recovered = False
+        self._compacting: TurnFailed | None = None
 
     def start(self, spec: TurnSpec) -> TurnProcess:
         self._session_id = spec.session_id
         self._usage = spec.usage
-        return self._process(spec)
+        write_prompt_if_missing(spec.turn_dir / PROMPT_FILENAME, spec.prompt)
+        return self._process(spec, anchored_prompt(spec.cwd, spec.prompt))
 
     def advance(self, spec: TurnSpec, previous: TurnProcessResult) -> TurnProcess | None:
-        del spec
         self._remember_state(previous.signals)
-        return None
+        if self._compacting is not None:
+            self._compacting = None
+            if _compacted(previous.signals):
+                return self._process(spec, anchored_prompt(spec.cwd, spec.prompt))
+            return None
+        overflow = _context_overflow(previous.signals)
+        if overflow is None or self._recovered or self._session_id is None:
+            return None
+        self._recovered = True
+        self._compacting = overflow
+        return self._process(spec, COMPACT_PROMPT, compaction_of=overflow)
 
-    def _process(self, spec: TurnSpec) -> TurnProcess:
-        anchored = anchored_prompt(spec.cwd, spec.prompt)
-        write_prompt_if_missing(spec.turn_dir / PROMPT_FILENAME, spec.prompt)
+    def _process(
+        self, spec: TurnSpec, prompt: str, *, compaction_of: TurnFailed | None = None
+    ) -> TurnProcess:
         environment = {
             **self._base_environment,
             **spec.env,
@@ -499,9 +530,10 @@ class AgyTurnSequence(TurnProcessSequence):
             prices=self._prices,
             pricer=self._pricer,
             model_map=self._model_map,
+            compaction_of=compaction_of,
         )
         return TurnProcess(
-            argv=self._argv(spec, anchored),
+            argv=self._argv(spec, prompt),
             cwd=spec.cwd,
             env=environment,
             parser=parser,
@@ -515,9 +547,14 @@ class AgyTurnSequence(TurnProcessSequence):
             argv.extend((EFFORT_FLAG, spec.rung.effort))
         if self._session_id is not None:
             argv.extend((CONVERSATION_FLAG, self._session_id))
-        argv.extend(self._args)
+        argv.extend(self._session_args(spec))
         argv.extend((PRINT_FLAG, prompt))
         return tuple(argv)
+
+    def _session_args(self, spec: TurnSpec) -> tuple[str, ...]:
+        if not self._sandboxed:
+            return self._args
+        return sandboxed_args(self._args, turn_roots(spec.cwd, spec.run_dir, spec.add_dirs))
 
     def _remember_state(self, signals: Sequence[AgentSignal]) -> None:
         for signal in signals:
@@ -525,6 +562,35 @@ class AgyTurnSequence(TurnProcessSequence):
                 self._session_id = signal.session_id
             elif isinstance(signal, UsageReported):
                 self._usage = signal.usage
+
+
+def _context_overflow(signals: Sequence[AgentSignal]) -> TurnFailed | None:
+    for signal in reversed(signals):
+        if isinstance(signal, TurnFailed) and is_context_overflow(signal.message):
+            return signal
+    return None
+
+
+def _compacted(signals: Sequence[AgentSignal]) -> bool:
+    return any(isinstance(signal, Compacted) for signal in signals) and any(
+        isinstance(signal, TurnEnded) for signal in signals
+    )
+
+
+def _compaction_outcome(
+    signals: Sequence[AgentSignal], overflow: TurnFailed, *, compacted: bool
+) -> list[AgentSignal]:
+    """Report a compaction as its turn's success only when it recorded a checkpoint and ended."""
+    rest = [signal for signal in signals if not isinstance(signal, TurnEnded | TurnFailed)]
+    terminal = next(
+        (signal for signal in reversed(signals) if isinstance(signal, TurnEnded | TurnFailed)),
+        None,
+    )
+    if compacted and isinstance(terminal, TurnEnded):
+        return [*rest, terminal]
+    detail = terminal.message if isinstance(terminal, TurnFailed) else _NOT_COMPACTED_DETAIL
+    failure = f"{overflow.message}; {_COMPACTION_FAILED_PREFIX}{detail}"
+    return [*rest, TurnFailed(overflow.kind, failure, None)]
 
 
 def anchored_prompt(cwd: Path, prompt: str) -> str:
@@ -535,6 +601,11 @@ def anchored_prompt(cwd: Path, prompt: str) -> str:
         f"for example with `git -C {worktree}`, and never run them in any other directory.\n\n"
         f"{prompt}"
     )
+
+
+def is_context_overflow(reason: str) -> bool:
+    """Return whether an Antigravity CLI failure text reports a conversation past its context."""
+    return _contains(reason.lower(), _CONTEXT_OVERFLOW_TEXTS)
 
 
 def classify_failure(reason: str, now: datetime) -> TurnFailed:

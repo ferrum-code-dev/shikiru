@@ -113,15 +113,30 @@ above. The engine offers no stronger process isolation.
 The scheduler respects dependency completion, task priority, available parallel slots, task holds,
 CPU/free-RAM dispatch gates and provider quota blocks. A cancelled prerequisite cancels dependent
 queued work. Limits on dispatch do not cap resources already-running agent processes can consume.
-When a queued task's selected agent has a quota block beyond `max_quota_wait` (in seconds),
-the scheduler advances that role to an unblocked different agent in its ladder: a later rung
-first, otherwise the earliest suitable rung below. The move waits while a probe that a requeue
+When a queued task's selected quota scope has a block beyond `max_quota_wait` (in seconds), the
+scheduler advances that role to a rung in an unblocked different quota scope: a later rung first,
+otherwise the earliest suitable rung below. A quota scope is an agent, or one model group of an
+agent whose plugin splits its quota (see the next paragraph). The move waits while a probe that a requeue
 demanded for that block is running, so a reading that releases the block keeps the task on its
 rung. Routine refreshes never hold a move back, so a block that a completed probe confirmed still
 falls back. Shorter blocks wait for reset; without an available different agent, the task stays
 queued until the block expires.
 
-A persisted quota block is a prediction, not a lock. While a task waits on a block, in a turn's
+A quota scope is the key a block and its windows are stored under: the agent's name, or
+`<agent>:<group>` for a plugin that splits its quota by model group. Antigravity CLI reports two
+groups, so its scopes are `agy:gemini` (Gemini and Orchestrator models) and `agy:claude-gpt` (Claude
+and GPT models). A rung whose model is in no known family, such as the `default` rung, takes the
+agent-wide scope `agy`. A block on a group leaves the other group's rungs eligible; a block on `agy`,
+which a persisted block from before groups also is, holds every group; and a rung on `agy` is held
+by any group block, so it is never a fallback while a group of that agent is blocked. Each
+reading's windows are stored under their group's scope. A block on a group is released only by a
+reading observed after it that covers that group's windows with none exhausted; a block on `agy` is
+released only when every group reports fresh, healthy windows. One probe reads an agent's blocked
+scopes together, so several blocks cost one `agy usage --json` read. A turn that fails for quota on
+an agent that splits its quota reads usage once, bounded by the probe timeout, before its block is
+set, so the exhausted windows and their reset time are stored; a failed read is recorded as a fault
+and the block is still set. A persisted quota block is a
+prediction, not a lock. While a task waits on a block, in a turn's
 quota wait or queued, including after an engine restart, the engine revalidates it every
 `[orchestration.quota_refresh] interval_seconds` by asking the agent plugin's optional
 `read_quota(since)` capability for a fresh reading. The capability is a blocking call: the engine
@@ -161,7 +176,7 @@ compaction behavior. Muse performs compaction internally using its context thres
 log records installed compactions, which the plugin maps to the shared `Compacted` signal after a
 turn. The JSON stream itself has no compaction record. Antigravity CLI also compacts internally;
 its `stream-json` carries `checkpoint` steps, which the plugin maps to `Compacted` and whose usage
-counts toward the turn. The configured `compact_at_pct` is passed to every Antigravity CLI process
+counts toward the turn. A context-overflow failure is compacted with the native `/compact` prompt on the same conversation (`agy --conversation <id> -p /compact`, which records a `checkpoint` step) and the turn's prompt is retried once. A compaction that records no checkpoint, or fails, leaves the overflow as the turn's failure; a second overflow is not compacted again. The configured `compact_at_pct` is passed to every Antigravity CLI process
 as the native `AGY_CLI_AUTO_COMPACT_OVERRIDE` percentage (`80%`), including resumed turns, Helper
 calls and interactive take-over. Antigravity CLI models are base models with efforts: a rung's
 `model` is the base ID and its `effort` is passed separately as `--effort`; a legacy
@@ -172,7 +187,7 @@ counts only when the stream reports cache writes on every usage step, the stream
 cover the same calls, and exactly one call lacks a count; otherwise the call is priced with zero
 cache writes, while the aggregate remains in reported usage. The unified base is used for the
 OpenRouter lookup when the per-call variant has no exact price. A missing, unreadable or malformed
-transcript adds no calls: the turn keeps any prior estimate and otherwise leaves the cost unknown.
+transcript adds no calls: the turn keeps any prior estimate and otherwise leaves the cost unknown. Antigravity CLI context occupancy is unknown, not estimated: `stream-json` (init, steps, result), the session transcript and headless `/context` (refused in print mode) carry no occupancy or window, and its `statusLine` hook fires only in the TUI. A resumed TUI probe reported `context_window` values, but no headless source was verified, so the plugin never emits `ContextWindowReported`, never divides cumulative usage by a guessed window, and leaves `context_used_pct` unknown across turns, model changes and compactions.
 Claude's context window is identified from
 the model, never guessed from a model name or a default: each turn's result reports the window of
 the model it ran on as `ContextWindowReported`, the engine stores it per agent and model, and the
@@ -576,15 +591,16 @@ rejects the command. Dismissal records `engine_fault_dismissed`, closing the ope
 writing `engine_recovered`. The event stays in history, and a later failure of the same task and
 scope opens a new streak.
 
-Codex, Muse and Antigravity CLI may record API-equivalent estimates using OpenRouter’s public model list, refreshed daily and retained locally for outages. Exact vendor-prefixed IDs are used; after a Muse exact miss, `-1.0` is removed in full, or otherwise a trailing `.0` is removed; an Antigravity per-call variant such as `gemini-4-hydrogen-low` falls back to its unified base `gemini-4-hydrogen` only when the base price exists, otherwise the exact ID is kept. New calls are priced individually at their prompt-length tier, while previously recorded usage is not re-priced. Claude retains its provider-reported cost. Estimates sum each reliably attributable, priceable call or token category once and cover only the usage Shikiru can price; a missing cache-write count, a missing price for one category, or an incomplete stream does not erase the cost of the priceable categories. A run with no priceable call keeps the cost unknown. Muse prices each session-log completion whose `run_id` is a `command_id` that this `muse exec` process emitted on its stream, counting each record ID once. Completions of prior turns, of takeovers and of other processes are excluded, and a completion is priced even when the stream's call count is incomplete. For each command, token categories come from whichever source records more calls, the session log or `run.usage`, so no call is counted from both. A reported cache-write aggregate is retained in Usage, but it is assigned to an individual completion only when the stream and session log cover the same command calls and the same calls for that model, and exactly one call for the model lacks a count. Stream writes without a model are reconciled against logged writes without adding overlapping totals or assigning them to a model. Otherwise its per-call cost is left out; ordinary input for calls that could contain those writes is also excluded, while their output and cache reads remain priceable at the call’s prompt-length tier. A model the stream omits takes the session log's cache writes for that model. Antigravity CLI assigns a stream cache-write residual to a transcript call only when the stream and transcript cover the same calls and exactly one call lacks a count; otherwise the aggregate stays in Usage without being assigned to a per-call price. It prices the transcript records after the initial count and the stream delta. A category with zero tokens does not make a call priced, so a call counts as priced only when a category it actually uses has a price.
+Codex, Muse and Antigravity CLI may record API-equivalent estimates using OpenRouter’s public model list, refreshed daily and retained locally for outages. Exact vendor-prefixed IDs are used; after a Muse exact miss, `-1.0` is removed in full, or otherwise a trailing `.0` is removed; an Antigravity per-call variant such as `gemini-4-hydrogen-low` falls back to its unified base `gemini-4-hydrogen` only when the base price exists, otherwise the exact ID is kept. A transcript call of a verified third-party model is priced under its exact upstream identifier, for example `claude-sonnet-5-5-low` as `anthropic/claude-sonnet-5.5` and `claude-opus-5-5-*` as `anthropic/claude-opus-5.5`; a model without that mapping or a listed price stays unknown. New calls are priced individually at their prompt-length tier, while previously recorded usage is not re-priced. Claude retains its provider-reported cost. Estimates sum each reliably attributable, priceable call or token category once and cover only the usage Shikiru can price; a missing cache-write count, a missing price for one category, or an incomplete stream does not erase the cost of the priceable categories. A run with no priceable call keeps the cost unknown. Muse prices each session-log completion whose `run_id` is a `command_id` that this `muse exec` process emitted on its stream, counting each record ID once. Completions of prior turns, of takeovers and of other processes are excluded, and a completion is priced even when the stream's call count is incomplete. For each command, token categories come from whichever source records more calls, the session log or `run.usage`, so no call is counted from both. A reported cache-write aggregate is retained in Usage, but it is assigned to an individual completion only when the stream and session log cover the same command calls and the same calls for that model, and exactly one call for the model lacks a count. Stream writes without a model are reconciled against logged writes without adding overlapping totals or assigning them to a model. Otherwise its per-call cost is left out; ordinary input for calls that could contain those writes is also excluded, while their output and cache reads remain priceable at the call’s prompt-length tier. A model the stream omits takes the session log's cache writes for that model. Antigravity CLI assigns a stream cache-write residual to a transcript call only when the stream and transcript cover the same calls and exactly one call lacks a count; otherwise the aggregate stays in Usage without being assigned to a per-call price. It prices the transcript records after the initial count and the stream delta. A category with zero tokens does not make a call priced, so a call counts as priced only when a category it actually uses has a price.
 
 Usage preserves provenance and uncertainty: absent tokens/cost/context/billing are not invented,
 and quota readings can be stale. A window whose known reset has passed shows as unknown (`○ --%`,
 `resets unknown`) until a newer reading replaces it; stored readings still drive blocks and JSON.
 Antigravity CLI's model-group windows come from `agy usage --json`, read by a plugin's optional
 `usage_limits()` capability in the background and cached for `[dashboard] agent_limits_cache_seconds`.
-They show as Limits rows, one per group and window, with `usage unavailable` when a read fails. They
-are never stored as quota readings, so they never block dispatch, release a block or choose a rung.
+They show as Limits rows, one per group and window, with `usage unavailable` when a read fails. The
+popup reads them for display only and stores nothing; the quota probe above reads the same report
+only while a block is in effect, and stores each group's windows under its group scope.
 An active quota block shows as a banner in the home usage section
 and in the expanded usage view, counting the tasks waiting on it; a queued task whose recorded wait
 reason is quota, or a running task in a mid-turn quota wait, carries an amber `quota` marker in the
@@ -640,12 +656,35 @@ Agents run with the Operator's privileges and environment. Claude Code defaults 
 `bypassPermissions`; Codex turns use `--dangerously-bypass-approvals-and-sandbox`. Muse defaults
 to `--trust-workspace --disable-sandbox --disable-approval`. Agents have the Operator's filesystem
 and network access, including outside the task worktree. Explicit Codex `options.args` replace its
-default arguments and must include the bypass flag to retain that access. Approval prompts are off because an
+default arguments and must include the bypass flag to retain that access. Antigravity CLI is
+unsandboxed by default; its `sandbox = "on"` option confines it as described under Antigravity CLI sandbox below. Approval prompts are off because an
 unattended turn has no one to answer an escalation. Worktree separation is a convention, not
 enforced host isolation. Owner-only state files protect against other local users, not an agent
 running as the Operator. Project instructions, provider tools and notification commands can execute with those
 privileges; reports/exports may contain sensitive project data. Agent review is assistance, not a
 correctness or security proof.
+
+### Antigravity CLI sandbox
+
+`[agents.agy.options] sandbox = "on"` runs Leader, Implementer and Helper calls, and interactive take-over,
+in Antigravity CLI's native sandbox (`--sandbox`, with `enableTerminalSandbox`, `toolPermission:
+"proceed-in-sandbox"` and `allowNonWorkspaceAccess: false` in a per-process `--settings` object). The
+session's `permissions.allow` rules are its only mounts: `write_file` for the task worktree, the
+repository's shared Git directory (`<common>` of a linked worktree), the task's run directory and the
+plans directory, and `read_file` for the Shikiru state directory and the Python prefixes that run
+`shikiru report`. The default session settings (`--dangerously-skip-permissions`, and
+`allowNonWorkspaceAccess: true`) are dropped in this mode, because a permission bypass lets
+sandboxed-out commands run unprompted; other `args` are kept. Live checks in a disposable repository with a
+linked worktree (Antigravity CLI 1.5.28, `claude-sonnet-5-5`, low effort) showed: a bypassed session
+wrote to `$HOME` unrestricted; with the bypass dropped the same write failed with `operation not
+permitted`; a sandboxed turn committed in the linked worktree, wrote a plan and a report under the
+run directory and submitted it with `shikiru report`, and a headless network request failed at DNS
+without stalling the turn. The commit and report also worked with the `.git` and interpreter rules
+removed, so those rules are explicit rather than proven necessary. Temporary directories stay writable
+inside the sandbox, so an unrelated scratch write there is not denied. An interactive take-over starts
+under the same settings and then shows Antigravity CLI's own trust prompt for a new folder; it was not
+exercised through a handback. `doctor --probe` runs its live turns with the configured options, so
+the probe exercises the configured mode.
 
 Implementation boundaries keep decisions auditable: pure domain rules; SQL in `store`; subprocesses
 through `process.SubprocessRunner`; time through `clock.Clock`; constructor-injected dependencies;

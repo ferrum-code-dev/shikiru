@@ -43,6 +43,7 @@ from shikiru.domain.escalation import EscalationStatus, options_for
 from shikiru.domain.events import EventKind
 from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import EscalationReason, Role, Status
+from shikiru.engine.quota_scopes import QuotaScopes
 from shikiru.operator.lifecycle import task_dashboard_command
 from shikiru.operator.queries import OperatorQueries
 from shikiru.paths import project_state_dir, run_dir, state_db_path
@@ -84,6 +85,7 @@ from tests.support.dashboard import (
     fixed_settings,
     focus,
     live_agent_limits,
+    live_agent_pool,
     live_work_service,
     open_project_diagnostics,
     widget_context,
@@ -229,6 +231,7 @@ def _dashboard_views(
         ),
         work=live_work_service(clock, settings),
         agent_limits=live_agent_limits(clock, settings),
+        quota_scope_of=QuotaScopes(live_agent_pool(clock, settings)).of,
     )
 
 

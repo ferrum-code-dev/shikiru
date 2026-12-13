@@ -43,6 +43,7 @@ SECONDS_PER_MINUTE = 60
 SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE
 SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR
 TURN_AGENT = "start-override"
+TURN_MODEL = "override-model"
 BLOCK_UNTIL = datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
 
 
@@ -60,6 +61,7 @@ def test_current_turn_quota_wait_uses_the_agent_recorded_when_the_turn_started()
                 "iteration": task.iteration,
                 "role": Role.IMPLEMENTER.value,
                 "agent": TURN_AGENT,
+                "model": TURN_MODEL,
             },
         ),
         Event(
@@ -76,7 +78,12 @@ def test_current_turn_quota_wait_uses_the_agent_recorded_when_the_turn_started()
             task_id=task.id,
             kind=EventKind.QUOTA_BLOCKED,
             message="quota wait",
-            data={"agent": TURN_AGENT, "until": BLOCK_UNTIL.isoformat()},
+            data={
+                "agent": TURN_AGENT,
+                "model": TURN_MODEL,
+                "scope": TURN_AGENT,
+                "until": BLOCK_UNTIL.isoformat(),
+            },
         ),
     ]
 
@@ -97,7 +104,8 @@ def test_current_turn_quota_wait_uses_the_agent_recorded_when_the_turn_started()
     turn_wait = current_turn_quota_wait(task, latest_events)
 
     assert turn_wait is not None
-    assert (turn_wait.role, turn_wait.agent) == (Role.IMPLEMENTER, TURN_AGENT)
+    assert (turn_wait.role, turn_wait.rung) == (Role.IMPLEMENTER, (TURN_AGENT, TURN_MODEL))
+    assert turn_wait.scope == TURN_AGENT
 
 
 @pytest.mark.parametrize(

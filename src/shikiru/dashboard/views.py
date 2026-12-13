@@ -110,11 +110,11 @@ from shikiru.domain.scheduling import (
     WaitReason,
     dispatch_sort_key,
     occupied_slot_ids,
-    quota_blocked_agents,
-    quota_blocking_agent,
+    quota_blocked_scopes,
+    quota_blocking_scope,
     quota_wait_reroutes,
     running_quota_wait_moves,
-    task_agents,
+    task_scopes,
 )
 from shikiru.domain.steps import (
     TURN_LIFECYCLE_KINDS,
@@ -147,7 +147,7 @@ from shikiru.view_log import turn_iteration
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
-    from shikiru.agents.contracts import QuotaWindow
+    from shikiru.agents.contracts import QuotaWindow, Rung
     from shikiru.clock import Clock
     from shikiru.dashboard.agent_limits import AgentLimitsService
     from shikiru.dashboard.live_settings import LiveSettings
@@ -326,7 +326,7 @@ class _FoundBlocker:
 @dataclass(frozen=True)
 class _QuotaWaits:
     task_ids: frozenset[str]
-    waiting_by_agent: Counter[str]
+    waiting_by_scope: Counter[str]
 
 
 class _VersionedCache[K, V]:
@@ -392,8 +392,12 @@ class StateDashboardViews:
         motion: DashboardMotion,
         work: TaskWorkService,
         agent_limits: AgentLimitsService,
+        quota_scope_of: Callable[[Rung], str],
     ) -> None:
-        """Use `state`, shared operator queries, sources and `clock` for widget data."""
+        """Use `state`, shared operator queries, sources and `clock` for widget data.
+
+        `quota_scope_of` gives each rung's quota scope, the key its blocks are listed under.
+        """
         self._state = state
         self._focus_task = focus_task
         self._settings = settings
@@ -403,6 +407,7 @@ class StateDashboardViews:
         self._motion = motion
         self._work = work
         self._agent_limits = agent_limits
+        self._quota_scope_of = quota_scope_of
         self._usage_version = -1
         self._resource_listeners: list[Callable[[], None]] = []
         self._project_usage_cache: tuple[list[UsageView], dict[str, list[QuotaWindow]]] | None = (
@@ -772,7 +777,7 @@ class StateDashboardViews:
         return self._tick_memo.get("quota_waits", lambda: self._build_quota_waits(now))
 
     def _build_quota_waits(self, now: datetime) -> _QuotaWaits:
-        blocked_until = {block.agent: block.until for block in self._active_blocks(now)}
+        blocked_until = {block.scope: block.until for block in self._active_blocks(now)}
         settings = self._settings.current()
         task_ids: set[str] = set()
         waiting: Counter[str] = Counter()
@@ -780,22 +785,23 @@ class StateDashboardViews:
             running_wait = self._running_quota_wait(task, now)
             if running_wait is not None:
                 task_ids.add(task.id)
-                waiting[running_wait.block.agent] += 1
+                waiting[running_wait.block.scope] += 1
         for task in self._cached_tasks(statuses=(Status.QUEUED,)):
             if task.wait_reason == WaitReason.QUOTA.value:
                 task_ids.add(task.id)
-                waiting.update(quota_blocked_agents(task_agents(task, settings), blocked_until))
-        return _QuotaWaits(task_ids=frozenset(task_ids), waiting_by_agent=waiting)
+                scopes = task_scopes(task, settings, self._quota_scope_of)
+                waiting.update(quota_blocked_scopes(scopes, blocked_until))
+        return _QuotaWaits(task_ids=frozenset(task_ids), waiting_by_scope=waiting)
 
     def _queued_quota_block(self, task: Task, now: datetime) -> AgentBlock | None:
         if task.status is not Status.QUEUED or task.wait_reason != WaitReason.QUOTA.value:
             return None
-        blocks = {block.agent: block for block in self._active_blocks(now)}
-        agent = quota_blocking_agent(
-            task_agents(task, self._settings.current()),
+        blocks = {block.scope: block for block in self._active_blocks(now)}
+        scope = quota_blocking_scope(
+            task_scopes(task, self._settings.current(), self._quota_scope_of),
             {name: block.until for name, block in blocks.items()},
         )
-        return None if agent is None else blocks[agent]
+        return None if scope is None else blocks[scope]
 
     def _active_blocks(self, now: datetime) -> list[AgentBlock]:
         return self._tick_memo.get("active_blocks", lambda: self._state.active_agent_blocks(now))
@@ -1425,7 +1431,7 @@ class StateDashboardViews:
             *(block.until for block in self._active_blocks(now)),
         )
         return QuotaWaitView(
-            agent=quota_block.agent,
+            agent=quota_block.scope,
             until=quota_block.until,
             refresh_at=next_quota_reload(now, changes),
         )
@@ -1476,18 +1482,18 @@ class StateDashboardViews:
         now: datetime,
     ) -> _BlockerParts:
         settings = self._settings.current()
-        agents = task_agents(task, settings)
-        blocked = {block.agent: block.until for block in self._active_blocks(now)}
+        scopes = task_scopes(task, settings, self._quota_scope_of)
+        blocked = {block.scope: block.until for block in self._active_blocks(now)}
         quotas = tuple(
-            self._quota_evidence(agent, blocked[agent], now)
-            for agent in quota_blocked_agents(agents, blocked)
+            self._quota_evidence(scope, blocked[scope], now)
+            for scope in quota_blocked_scopes(scopes, blocked)
         )
         raw = tuple(
             line
-            for agent in dict.fromkeys((agents.leader, agents.implementer))
+            for scope in dict.fromkeys((scopes.leader, scopes.implementer))
             for line in (
-                _account_raw(agent, self._state.agent_block(agent), now),
-                *self._provider_quota_raw(agent),
+                _account_raw(scope, self._state.agent_block(scope), now),
+                *self._provider_quota_raw(scope),
             )
         )
         if quota_block is None:
@@ -1498,7 +1504,7 @@ class StateDashboardViews:
             quotas=quotas,
             raw=raw,
             budget_ends=wait_limit,
-            moves=quota_wait_reroutes(task, settings, blocked, wait_limit),
+            moves=quota_wait_reroutes(task, settings, blocked, wait_limit, self._quota_scope_of),
             exhausted_text=_QUOTA_WAITS_NO_OTHER_AGENT,
         )
 
@@ -1507,14 +1513,19 @@ class StateDashboardViews:
     ) -> _BlockerParts:
         settings = self._settings.current()
         until = running_wait.block.until
-        blocked_agents = frozenset(block.agent for block in self._active_blocks(now))
+        blocked_scopes = frozenset(block.scope for block in self._active_blocks(now))
         return _quota_parts(
             until,
             quotas=(running_wait.quota,),
             raw=running_wait.raw,
             budget_ends=running_wait.budget_ends,
             moves=running_quota_wait_moves(
-                task, settings, until, running_wait.budget_ends, blocked_agents
+                task,
+                settings,
+                until,
+                running_wait.budget_ends,
+                blocked_scopes,
+                scope_of=self._quota_scope_of,
             ),
             exhausted_text=_QUOTA_ESCALATES_AT_LIMIT,
         )
@@ -1527,11 +1538,11 @@ class StateDashboardViews:
         turn_wait = current_turn_quota_wait(
             task,
             self._state.latest_events,
-            current_agent=pick_rung(task, role, settings).agent,
+            current_rung=_rung_key(pick_rung(task, role, settings)),
         )
-        if turn_wait is None:
+        if turn_wait is None or turn_wait.scope is None:
             return None
-        agent = turn_wait.agent
+        agent = turn_wait.scope
         block = self._state.agent_block(agent)
         if block is None or block.until <= now:
             return None
@@ -1809,13 +1820,13 @@ class StateDashboardViews:
     def quota_blocks(self) -> list[QuotaBlockView]:
         """Build one banner per agent whose quota block is still in effect."""
         now = self._now()
-        waiting = self._quota_waits(now).waiting_by_agent
+        waiting = self._quota_waits(now).waiting_by_scope
         return [
             QuotaBlockView(
-                agent=block.agent,
+                agent=block.scope,
                 banner=quota_banner(
-                    quota_wait_description(block.agent, to_local(block.until), to_local(now)),
-                    waiting[block.agent],
+                    quota_wait_description(block.scope, to_local(block.until), to_local(now)),
+                    waiting[block.scope],
                 ),
             )
             for block in self._active_blocks(now)
@@ -2017,6 +2028,10 @@ def _quota_parts(
         quotas=quotas,
         raw=raw,
     )
+
+
+def _rung_key(rung: Rung) -> tuple[str, str]:
+    return (rung.agent, rung.model)
 
 
 def _account_raw(agent: str, block: AgentBlock | None, now: datetime) -> str:

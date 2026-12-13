@@ -370,9 +370,9 @@ def _turn_is_waiting(task: Task, reader: StateReader, now: datetime) -> bool:
     if task.held or task.wait_reason is not None:
         return True
     turn_wait = current_turn_quota_wait(task, reader.latest_events)
-    if turn_wait is None:
+    if turn_wait is None or turn_wait.scope is None:
         return False
-    block = reader.agent_block(turn_wait.agent)
+    block = reader.agent_block(turn_wait.scope)
     return block is not None and block.until > now
 
 

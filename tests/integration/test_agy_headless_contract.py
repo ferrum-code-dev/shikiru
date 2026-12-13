@@ -43,6 +43,7 @@ from shikiru.plugins.agents.agy.agent import AgyAgent, create
 from shikiru.plugins.agents.agy.options import (
     AGY_COMMAND,
     AUTO_COMPACT_OVERRIDE_ENV_VAR,
+    COMPACT_PROMPT,
     CONVERSATION_FLAG,
     DEFAULT_ARGS,
     EFFORT_FLAG,
@@ -75,6 +76,7 @@ _OTHER_MODEL = "gemini-4-hydrogen"
 _EFFORT = "high"
 _LIVE_CHANGE_MODEL = "gemini-4-hydrogen"
 _HEADLESS_MODEL = "gemini-4-hydrogen"
+_CONTEXT_SESSION = "00000000-0000-7000-9000-000000000006"
 _COMPACT_OVERRIDE = "80%"
 _LIVE_COMPACT_AT_PCT_OPTION = "compact_at_pct"
 _LIVE_COMPACT_AT_PCT = 5.0
@@ -128,6 +130,19 @@ def _turn_argv(
     argv.extend(DEFAULT_ARGS)
     argv.extend((PRINT_FLAG, anchored_prompt(spec.cwd, spec.prompt)))
     return tuple(argv)
+
+
+def _compaction_argv(session_id: str) -> tuple[str, ...]:
+    return (
+        AGY_COMMAND,
+        OUTPUT_FORMAT_FLAG,
+        STREAM_JSON_VALUE,
+        CONVERSATION_FLAG,
+        session_id,
+        *DEFAULT_ARGS,
+        PRINT_FLAG,
+        COMPACT_PROMPT,
+    )
 
 
 def _interactive_argv(
@@ -397,7 +412,7 @@ class TestAgyHeadlessContract(AgentContractSuite):
                 expected_argv=[_turn_argv(threshold)],
             ),
             CompactionScenario(
-                name="a context failure ends as an unrecovered failure",
+                name="a context failure whose native compaction fails stays a failure",
                 case=CompactionCase.FAILED_RECOVERY,
                 options={},
                 spec=recovery,
@@ -405,12 +420,22 @@ class TestAgyHeadlessContract(AgentContractSuite):
                     ReplayedProcess(
                         stream=_stream(
                             "turn_context_failure",
-                            session_id="00000000-0000-7000-9000-000000000006",
+                            session_id=_CONTEXT_SESSION,
                             exit_code=_EXIT_FAILED,
                         )
-                    )
+                    ),
+                    ReplayedProcess(
+                        stream=_stream(
+                            "turn_context_failure",
+                            session_id=_CONTEXT_SESSION,
+                            exit_code=_EXIT_FAILED,
+                        )
+                    ),
                 ],
-                expected_argv=[_turn_argv(recovery)],
+                expected_argv=[
+                    _turn_argv(recovery),
+                    _compaction_argv(_CONTEXT_SESSION),
+                ],
             ),
         ]
 

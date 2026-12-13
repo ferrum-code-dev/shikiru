@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from shikiru.domain.events import EventKind
 from shikiru.domain.faults import next_backoff
 from shikiru.domain.ladder import move_up, pick_rung
+from shikiru.domain.quota_scopes import covering_scope, covers
 from shikiru.domain.scheduling import (
     Dispatch,
     ReadySchedule,
@@ -18,7 +19,7 @@ from shikiru.domain.scheduling import (
     WaitReason,
     occupied_slot_ids,
     pick_ready,
-    task_agents,
+    task_scopes,
 )
 from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import Role, Status, StatusReason, Step, Task
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from shikiru.engine.fault_reporter import FaultReporter
     from shikiru.engine.layout_guard import LayoutGuard
     from shikiru.engine.quota_reconciler import QuotaReconciler
+    from shikiru.engine.quota_scopes import QuotaScopes
     from shikiru.engine.root_preparation import RootPreparation
     from shikiru.engine.titles import TaskTitles
     from shikiru.store.events import EventLog
@@ -58,6 +60,7 @@ class Scheduler:
         settings: Settings,
         quotas: QuotaStore,
         reconciler: QuotaReconciler,
+        scopes: QuotaScopes,
         resources: ResourceSampler,
         clock: Clock,
         layout: LayoutGuard,
@@ -77,6 +80,7 @@ class Scheduler:
         self._settings = settings
         self._quotas = quotas
         self._reconciler = reconciler
+        self._scopes = scopes
         self._resources = resources
         self._clock = clock
         self._layout = layout
@@ -134,18 +138,24 @@ class Scheduler:
                 task
                 for task in tasks
                 if task.status is Status.QUEUED
-                and block.agent in dataclasses.astuple(task_agents(task, self._settings))
+                and any(
+                    covers(block.scope, scope)
+                    for scope in dataclasses.astuple(
+                        task_scopes(task, self._settings, self._scopes.of)
+                    )
+                )
             ]
             if queued:
                 requeues = [task.requeued_at for task in queued if task.requeued_at is not None]
-                demands[block.agent] = max(requeues, default=None)
-        for agent, demanded_at in demands.items():
-            self._reconciler.request_refresh(agent, demanded_at=demanded_at)
+                demands[block.scope] = max(requeues, default=None)
+        for scope, demanded_at in demands.items():
+            self._reconciler.request_refresh(scope, demanded_at=demanded_at)
 
     def _advance_quota_blocked(self, tasks: list[Task], schedule: ReadySchedule) -> bool:
         now = self._clock.now()
-        blocks = {block.agent: block for block in self._quotas.active_blocks(now)}
-        blocked_agents = frozenset(blocks)
+        blocks = {block.scope: block for block in self._quotas.active_blocks(now)}
+        blocked_scopes = frozenset(blocks)
+        deadlines = {scope: block.until for scope, block in blocks.items()}
         wait_limit = now + timedelta(seconds=self._settings.orchestration.timeouts.max_quota_wait)
         changed = False
         for queued in tasks:
@@ -154,13 +164,18 @@ class Scheduler:
             task = queued
             for role in (Role.LEADER, Role.IMPLEMENTER):
                 old_rung = pick_rung(task, role, self._settings)
-                block = blocks.get(old_rung.agent)
-                if block is None or block.until <= wait_limit:
+                blocking = covering_scope(self._scopes.of(old_rung), deadlines)
+                if blocking is None or deadlines[blocking] <= wait_limit:
                     continue
-                if self._reconciler.awaiting_demanded_probe(block):
+                if self._reconciler.awaiting_demanded_probe(blocks[blocking]):
                     continue
                 move = move_up(
-                    task, role, self._settings, different_agent=True, blocked_agents=blocked_agents
+                    task,
+                    role,
+                    self._settings,
+                    different_agent=True,
+                    blocked_scopes=blocked_scopes,
+                    scope_of=self._scopes.of,
                 )
                 if move is None:
                     continue
@@ -193,17 +208,17 @@ class Scheduler:
         slots = frozenset(range(self._settings.orchestration.max_parallel)) - occupied_slot_ids(
             tasks
         )
-        blocked = frozenset(block.agent for block in self._quotas.active_blocks(self._clock.now()))
-        agents = {
-            task.id: task_agents(task, self._settings)
+        blocked = frozenset(block.scope for block in self._quotas.active_blocks(self._clock.now()))
+        scopes = {
+            task.id: task_scopes(task, self._settings, self._scopes.of)
             for task in tasks
             if task.status is Status.QUEUED
         }
         return SchedulingGates(
             free_slots=slots,
             resources_ok=self._resources.resources_ok(self._settings.orchestration.resources),
-            blocked_agents=blocked,
-            agents=agents,
+            blocked_scopes=blocked,
+            scopes=scopes,
         )
 
     def _persist_wait_reasons(self, tasks: list[Task], schedule: ReadySchedule) -> None:

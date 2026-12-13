@@ -595,9 +595,10 @@ context-compaction signals, an authoritative model catalog, `doctor` checks, a s
    The `default` rung omits `--model` like Muse.
 7. **Interactive take-over:** `agy --conversation <id> [--model] [--effort] <args>` in the task
    worktree; verified in tmux showing the resumed conversation.
-8. **Suite extension:** agy compacts internally with no operator knob and no retry-on-context-
-   failure flow, so `AgentContractSuite.compaction_cases` is now `{THRESHOLD,
-   FAILED_RECOVERY}` (checkpoint fixtures) and `live_compaction_turn` is `False`.
+8. **Suite extension:** agy compacts internally with no operator knob, so
+   `AgentContractSuite.compaction_cases` is `{THRESHOLD, FAILED_RECOVERY}` (checkpoint
+   fixtures) and `live_compaction_turn` is `False`. A context-length failure is retried once
+   after `/compact` (see Antigravity CLI completion, T-226).
 
 ## Priceable API-equivalent estimates (T-214)
 
@@ -608,3 +609,34 @@ Agy and Muse estimates sum each reliably attributable, priceable call or token c
 Each xdist worker starts one private tmux server, and each `tmux_server` test gets a fresh `test` session on it that is killed afterwards. The server's state (server and session options, global environment, window options and key bindings) is read in one tmux call per test and compared with the baseline the server had when it started. A test that changes it makes the server restart, so later tests see the defaults. The server's environment excludes the `SHIKIRU_TASK`, `SHIKIRU_PROJECT`, `SHIKIRU_SLOT` and `SHIKIRU_FAKE_*` variables that `clear_fake_cli_environment` isolates; both use `tests/support/fake_cli_environment.py`. Engine tests that do not assert pane decorations use `undecorated_engine_env`, whose `NoopPaneDecorator` skips titles, colours and pane state. Pane and window creation stay real: a no-op `Tmux` would have to fake the pane and window state those flows read. For the six engine files named in the request, the decorator accounted for 5,696 of 7,246 tmux spawns (18,946 spawns in total before, 13,250 with decoration skipped).
 
 The fold-click test in `test_dashboard_task_detail.py` failed on Ubuntu CI shard 1: Textual's `Pilot.click` computes the offset before its pause, so a briefing render or scroll during the pause sent the click to another widget. The test now waits for the briefing and retries the header click inside `wait_until`. The same change lands in T-220.
+
+## Antigravity CLI completion (T-226)
+
+- **Context telemetry:** unknown, not a guess. Headless `agy` exposes no context occupancy:
+  stream-json and the transcript carry only usage counters, `agy -p "/context"` is refused in print
+  mode (exit 2), and the statusLine `context_window` block is TUI-only. No `ContextWindowReported` is
+  emitted; a unit test pins this for each headless turn shape. The OpenRouter window for
+  `google/gemini-4-hydrogen` is not used because it would be a guess about the served model.
+- **Pricing:** agy turns on `claude-sonnet-5-5` price as `anthropic/claude-sonnet-5.5` and
+  `claude-opus-5-5` as `anthropic/claude-opus-5.5`, both from the OpenRouter public list. The Opus
+  mapping rests on the catalog display name; no live check confirmed the served identity. Gemini
+  stays on Google pricing; an unmapped model stays unknown.
+- **Overflow:** a context-length failure sends `/compact` on the same conversation
+  (`-p "/compact"`, verified live: a checkpoint step, `SUCCESS`, exit 0) and then retries the
+  anchored prompt once. An unsuccessful or unsupported compaction keeps the original failure. The
+  live overflow-then-retry path was not exercised (it needs a conversation near the window limit);
+  fake-agy integration tests cover it.
+- **Sandbox:** opt-in `sandbox = "on"` adds `--sandbox` and a `--settings` JSON with
+  `toolPermission: proceed-in-sandbox` and per-root `write_file`/`read_file` rules, and drops
+  `--dangerously-skip-permissions`, which bypassed the sandbox in live probes. Verified live: a
+  linked-worktree commit, a plan write and a `shikiru report` succeed; a `$HOME` write is denied; a
+  network request fails without stalling.
+- **Model-group quota recovery:** implemented as quota scopes (`agy:gemini`, `agy:claude-gpt`, and the
+  agent-wide `agy` for an unidentified group). A rung's scope comes from its model family
+  (`gemini-*`, `claude-*`/`gpt-*`), matching the members `agy usage --json` lists per group. Blocks,
+  windows, ladder moves, scheduling, waits and the dashboard key on the scope; auth and unavailable
+  chains still skip by agent name. A reading's windows are partitioned by their group and each block
+  is released only by fresh evidence for its own scope, or for every group when agent-wide. One probe
+  per agent covers every blocked scope. A quota failure first reads usage once, bounded, so the
+  exhausted windows and reset time are stored before the block is set; an agent-wide block takes its
+  reset from every group. Compaction runs only once the conversation ID is known.

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from shikiru.agents.contracts import FailureKind
 from shikiru.domain.events import EventKind
 from shikiru.domain.ladder import move_up, pick_rung
+from shikiru.domain.quota_scopes import agent_of
 from shikiru.domain.recovery import (
     QUOTA_MARGIN,
     Backoff,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from shikiru.domain.recovery import Action, TurnResult
     from shikiru.domain.tasks import Role, Step, Task
     from shikiru.engine.quota_reconciler import QuotaReconciler
+    from shikiru.engine.quota_scopes import QuotaScopes
     from shikiru.engine.transitions import TransitionWriter
     from shikiru.engine.turn_execution import TurnExecution
     from shikiru.store.events import EventLog
@@ -70,6 +72,7 @@ class TurnRecovery:
         events: EventLog,
         quota: QuotaStore,
         reconciler: QuotaReconciler,
+        scopes: QuotaScopes,
         clock: Clock,
         writer: TransitionWriter,
         settings: Settings,
@@ -79,6 +82,7 @@ class TurnRecovery:
         self._events = events
         self._quota = quota
         self._reconciler = reconciler
+        self._scopes = scopes
         self._clock = clock
         self._writer = writer
         self._settings = settings
@@ -92,6 +96,8 @@ class TurnRecovery:
         counters: TurnCounters,
     ) -> RecoveryStep:
         """Apply the recovery `domain.recovery.decide` chooses for `execution`'s failed result."""
+        if isinstance(execution.result, Failed) and execution.result.kind is FailureKind.QUOTA:
+            await self._reconciler.probe_exhausted(self._scopes.of(execution.rung))
         execution = self._with_known_reset(execution)
         result = execution.result
         if isinstance(result, Failed) and result.kind is FailureKind.AUTH:
@@ -129,7 +135,12 @@ class TurnRecovery:
         )
 
     def _with_known_reset(self, execution: TurnExecution) -> TurnExecution:
-        windows = self._quota.windows_for(execution.rung.agent)
+        scope = self._scopes.of(execution.rung)
+        windows = [
+            window
+            for covered in self._scopes.covered_scopes(scope)
+            for window in self._quota.windows_for(covered)
+        ]
         result = with_known_quota_reset(execution.result, windows, self._clock.now())
         return dataclasses.replace(execution, result=result)
 
@@ -141,8 +152,14 @@ class TurnRecovery:
         *,
         quota_wait_exhausted: bool,
     ) -> RecoveryPolicy:
-        current = move_up(task, role, self._settings, blocked_agents=counters.auth_failed_agents)
-        blocked = self._blocked_agents() | counters.auth_failed_agents
+        current = move_up(
+            task,
+            role,
+            self._settings,
+            blocked_scopes=counters.auth_failed_agents,
+            scope_of=self._scopes.of,
+        )
+        blocked = self._blocked_scopes() | counters.auth_failed_agents
         if counters.auth_failed_agents:
             blocked |= counters.unavailable_agents
         different = move_up(
@@ -150,7 +167,8 @@ class TurnRecovery:
             role,
             self._settings,
             different_agent=True,
-            blocked_agents=blocked,
+            blocked_scopes=blocked,
+            scope_of=self._scopes.of,
         )
         retries = self._settings.orchestration.retries
         return RecoveryPolicy(
@@ -222,11 +240,11 @@ class TurnRecovery:
     ) -> RecoveryStep:
         blocked = counters.auth_failed_agents
         if action.different_agent:
-            blocked |= self._blocked_agents()
+            blocked |= self._blocked_scopes()
             if counters.auth_failed_agents:
                 blocked |= counters.unavailable_agents
         updated = await self._move_rung(
-            task, step, role, action.different_agent, result=result, blocked_agents=blocked
+            task, step, role, action.different_agent, result=result, blocked_scopes=blocked
         )
         if updated is not None:
             return RecoveryStep(
@@ -254,14 +272,15 @@ class TurnRecovery:
         different_agent: bool,
         *,
         result: TurnResult,
-        blocked_agents: frozenset[str],
+        blocked_scopes: frozenset[str],
     ) -> Task | None:
         move = move_up(
             task,
             role,
             self._settings,
             different_agent=different_agent,
-            blocked_agents=blocked_agents,
+            blocked_scopes=blocked_scopes,
+            scope_of=self._scopes.of,
         )
         if move is None:
             return None
@@ -284,28 +303,35 @@ class TurnRecovery:
         )
         return updated
 
-    def _blocked_agents(self) -> frozenset[str]:
-        return frozenset(block.agent for block in self._quota.active_blocks(self._clock.now()))
+    def _blocked_scopes(self) -> frozenset[str]:
+        return frozenset(block.scope for block in self._quota.active_blocks(self._clock.now()))
 
     def _block_quota(self, task: Task, role: Role, resets_at: datetime | None) -> None:
-        agent = pick_rung(task, role, self._settings).agent
+        rung = pick_rung(task, role, self._settings)
+        scope = self._scopes.of(rung)
         now = self._clock.now()
         until = quota_block_until(resets_at, now)
-        self._quota.block(agent, until, QUOTA_BLOCK_REASON, now)
+        self._quota.block(scope, until, QUOTA_BLOCK_REASON, now)
         self._events.append(
             EventKind.QUOTA_BLOCKED,
             task_id=task.id,
-            message=f"{agent} quota blocked until {until.isoformat()}",
-            data={"agent": agent, "until": until.isoformat(), "reason": QUOTA_BLOCK_REASON},
+            message=f"{scope} quota blocked until {until.isoformat()}",
+            data={
+                "agent": rung.agent,
+                "model": rung.model,
+                "scope": scope,
+                "until": until.isoformat(),
+                "reason": QUOTA_BLOCK_REASON,
+            },
         )
 
     async def _wait_for_quota(self, task: Task, role: Role) -> Failed | None:
-        agent = pick_rung(task, role, self._settings).agent
+        scope = self._scopes.of(pick_rung(task, role, self._settings))
         deadline = self._clock.now() + timedelta(
             seconds=self._settings.orchestration.timeouts.max_quota_wait
         )
         while True:
-            current = self._quota.block_for(agent)
+            current = self._quota.block_for(scope)
             now = self._clock.now()
             if current is None:
                 return None
@@ -318,15 +344,15 @@ class TurnRecovery:
                     )
                 remaining = min(current.until, deadline) - now
                 delay = min(remaining.total_seconds(), self._reconciler.interval_seconds)
-                self._reconciler.expect_check(agent, now + timedelta(seconds=delay))
+                self._reconciler.expect_check(scope, now + timedelta(seconds=delay))
                 await self._clock.sleep(delay)
-                await self._reconciler.refresh(agent)
+                await self._reconciler.refresh(scope)
                 continue
-            self._quota.clear_block(agent)
+            self._quota.clear_block(scope)
             self._events.append(
                 EventKind.QUOTA_CLEARED,
                 task_id=task.id,
-                message=f"{agent} quota block cleared",
-                data={"agent": agent},
+                message=f"{scope} quota block cleared",
+                data={"agent": agent_of(scope), "scope": scope},
             )
             return None

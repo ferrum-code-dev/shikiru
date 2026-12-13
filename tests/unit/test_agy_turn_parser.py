@@ -13,6 +13,7 @@ from shikiru.agents.contracts import (
     COST_BASIS_UNKNOWN,
     TOOL_DETAIL_MAX_CHARS,
     Compacted,
+    ContextWindowReported,
     FailureKind,
     Message,
     SessionStarted,
@@ -95,6 +96,25 @@ def _usage(input_tokens: int, output_tokens: int, cache_read_tokens: int) -> Usa
     return UsageReported(
         Usage(input_tokens, output_tokens, cache_read_tokens, 0, None, COST_BASIS_UNKNOWN, None)
     )
+
+
+@pytest.mark.parametrize(
+    ("fixture", "exit_code"),
+    [
+        ("turn_first", _EXIT_OK),
+        ("turn_resume", _EXIT_OK),
+        ("turn_tool", _EXIT_OK),
+        ("turn_compacted", _EXIT_OK),
+    ],
+    ids=["fresh", "resumed", "tool", "compacted"],
+)
+def test_headless_turns_report_no_context_occupancy_or_window(fixture: str, exit_code: int) -> None:
+    signals = _parse(fixture, exit_code)
+
+    assert not any(isinstance(signal, ContextWindowReported) for signal in signals)
+    reported = [signal.usage for signal in signals if isinstance(signal, UsageReported)]
+    assert reported
+    assert all(usage.context_used_pct is None for usage in reported)
 
 
 def test_first_turn_maps_init_steps_tools_usage_and_result() -> None:
@@ -588,6 +608,51 @@ def test_variant_model_falls_back_to_the_unified_base_price(tmp_path: Path) -> N
     )
     assert unmapped.cost_basis == "unknown"
     assert unmapped.cost_usd is None
+
+
+_HOSTED_SONNET_PRICES = {
+    "anthropic/claude-sonnet-5.5": {
+        "pricing": {
+            "prompt": "0.000002",
+            "completion": "0.00001",
+            "input_cache_read": "0.0000001",
+            "input_cache_write": "0.0000025",
+        }
+    }
+}
+
+
+def test_a_captured_hosted_sonnet_turn_is_priced_from_its_upstream_identity(tmp_path: Path) -> None:
+    captured = [{**_planner_line(6692, 8755, 4), "model": "claude-sonnet-5-5-low"}]
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_HOSTED_SONNET_PRICES,
+            transcript_lines=captured,
+            model_map={"claude-sonnet-5-5-low": "claude-sonnet-5-5"},
+        )
+    )
+
+    assert usage.cost_basis == "api_equivalent"
+    assert usage.cost_usd == pytest.approx(6692 * 0.000002 + 4 * 0.00001 + 8755 * 0.0000001)
+
+
+def test_a_hosted_sonnet_turn_without_a_catalog_mapping_stays_unknown(tmp_path: Path) -> None:
+    captured = [{**_planner_line(6692, 8755, 4), "model": "claude-sonnet-5-5-low"}]
+    usage = _reported(
+        _parse_priced(
+            "turn_first",
+            _EXIT_OK,
+            home=tmp_path,
+            prices=_HOSTED_SONNET_PRICES,
+            transcript_lines=captured,
+        )
+    )
+
+    assert usage.cost_basis == "unknown"
+    assert usage.cost_usd is None
 
 
 def test_missing_cache_write_price_prices_the_other_categories(tmp_path: Path) -> None:
