@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import shutil
 import tempfile
@@ -14,7 +15,7 @@ import pytest
 
 from shikiru.process import SubprocessRunner
 from tests.support.fake_cli_environment import is_fake_cli_variable
-from tests.support.shards import SHARD_OPTION, parse_shard
+from tests.support.shards import SHARD_OPTION, Shard, parse_shard
 from tests.support.spawn_hook import spawn_hook
 from tests.support.waiting import SHORT_WAIT_SECONDS, scaled
 from tests.support.xdist_workers import CPUS_PER_WORKER_ENV, worker_count
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
 _TMUX_DIR_PARENT = "/tmp"  # noqa: S108
 _TMUX_DEFAULT_SOCKET = "default"
 _PYTEST_TIMEOUT_MARKER = "timeout"
+_SUITE_DIRECTORY = "tests"
+_TEST_FILE_PATTERN = "test_*.py"
+_NOT_COLLECTED_DIRECTORY = "fixtures"
 
 pytest_plugins = [
     "tests.support.tmux",
@@ -51,9 +55,21 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(SHARD_OPTION, type=parse_shard, help="run one part, as INDEX/COUNT")
 
 
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Skip each test file that another shard runs, so this run never imports it."""
+    shard = config.getoption(SHARD_OPTION)
+    if shard is None or not collection_path.is_relative_to(config.rootpath):
+        return None
+    name = collection_path.relative_to(config.rootpath).as_posix()
+    if name in _suite_file_weights(config.rootpath) and name not in _own_files(
+        config.rootpath, shard
+    ):
+        return True
+    return None
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Keep this run's shard and scale each pytest-timeout limit by the test time scale."""
-    _keep_shard(config, items)
+    """Scale each pytest-timeout limit by the test time scale."""
     configured = _configured_timeout(config)
     for item in items:
         marker = item.get_closest_marker(_PYTEST_TIMEOUT_MARKER)
@@ -64,13 +80,19 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         item.add_marker(pytest.mark.timeout(scaled(limit)))
 
 
-def _keep_shard(config: pytest.Config, items: list[pytest.Item]) -> None:
-    shard = config.getoption(SHARD_OPTION)
-    if shard is None:
-        return
-    chosen = shard.select([item.nodeid for item in items])
-    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in chosen])
-    items[:] = [item for item in items if item.nodeid in chosen]
+@functools.cache
+def _own_files(root: Path, shard: Shard) -> frozenset[str]:
+    return shard.select(_suite_file_weights(root))
+
+
+@functools.cache
+def _suite_file_weights(root: Path) -> dict[str, int]:
+    weights: dict[str, int] = {}
+    for path in (root / _SUITE_DIRECTORY).rglob(_TEST_FILE_PATTERN):
+        relative = path.relative_to(root)
+        if _NOT_COLLECTED_DIRECTORY not in relative.parts:
+            weights[relative.as_posix()] = path.stat().st_size
+    return weights
 
 
 def _configured_timeout(config: pytest.Config) -> float | None:

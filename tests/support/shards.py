@@ -1,4 +1,4 @@
-"""The `--shard INDEX/COUNT` rule that splits the test suite across CI runners."""
+"""The `--shard INDEX/COUNT` rule that splits the test files across CI runners."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Mapping
 
 SHARD_OPTION = "--shard"
 _SEPARATOR = "/"
@@ -20,9 +20,25 @@ class Shard:
     index: int
     count: int
 
-    def select(self, test_ids: Collection[str]) -> frozenset[str]:
-        """Return every `count`-th id in sorted order, so each file spreads across the shards."""
-        return frozenset(sorted(test_ids)[self.index - _FIRST_SHARD :: self.count])
+    def select(self, file_weights: Mapping[str, int]) -> frozenset[str]:
+        """Return the files this shard runs, when the files are packed by weight."""
+        assignment = pack_files(file_weights, self.count)
+        return frozenset(name for name, shard in assignment.items() if shard == self.index)
+
+
+def pack_files(file_weights: Mapping[str, int], count: int) -> dict[str, int]:
+    """Assign each file to a shard: heaviest first, each into the currently lightest shard.
+
+    Equal loads go to the lower shard number and equal weights to the lower file name, so every
+    process computes the same assignment whatever order it lists the files in.
+    """
+    loads = dict.fromkeys(range(_FIRST_SHARD, count + _FIRST_SHARD), 0)
+    assignment: dict[str, int] = {}
+    for name, weight in sorted(file_weights.items(), key=lambda item: (-item[1], item[0])):
+        shard = min(loads, key=lambda number: (loads[number], number))
+        loads[shard] += weight
+        assignment[name] = shard
+    return assignment
 
 
 def parse_shard(text: str) -> Shard:

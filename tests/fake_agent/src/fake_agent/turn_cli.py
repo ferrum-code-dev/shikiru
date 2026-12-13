@@ -67,6 +67,7 @@ from shikiru.domain.reports import CURRENT_TURN_LINK_NAME, REPORT_FILENAME
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from types import FrameType
 
     from fake_agent.scripted import SessionState
 
@@ -108,6 +109,7 @@ _HOLDER_PROGRAM = "import time; time.sleep(600)"
 _CHATTER_TEXT = "still working"
 _CHATTER_INTERVAL_SECONDS = 0.01
 _CHATTER_PAUSE = threading.Event()
+_STOP_REQUESTED = threading.Event()
 
 
 class TurnHost(Protocol):
@@ -127,6 +129,14 @@ class TurnHost(Protocol):
 
     def ignore_stop(self) -> None:
         """Ignore the stop request the engine sends after the report is submitted."""
+        ...
+
+    def hold_stop(self) -> None:
+        """Record a stop request instead of acting on it, until `release_stop`."""
+        ...
+
+    def release_stop(self) -> None:
+        """Stop acting on recorded requests as before, and honour one that arrived while held."""
         ...
 
 
@@ -153,6 +163,21 @@ class ProcessHost:
     def ignore_stop(self) -> None:
         """Make this process ignore SIGTERM."""
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+    def hold_stop(self) -> None:
+        """Record SIGTERM instead of letting it end this process."""
+        signal.signal(signal.SIGTERM, _record_stop)
+
+    def release_stop(self) -> None:
+        """Restore the default SIGTERM action, ending this process at once if one was recorded."""
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        if _STOP_REQUESTED.is_set():
+            os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _record_stop(signal_number: int, frame: FrameType | None) -> None:
+    del signal_number, frame
+    _STOP_REQUESTED.set()
 
 
 def _session_started(host: TurnHost, session_id: str) -> None:
@@ -226,6 +251,8 @@ async def _report(
     host: TurnHost, context: ScriptContext, step: TurnStep, prompt: str, current_turn: Path
 ) -> None:
     await _await_release(step)
+    if step.fail_after_report is not None:
+        host.hold_stop()
     host.emit(
         {"event": _EVENT_TOOL_STARTED, "name": _REPORT_TOOL_NAME, "detail": _REPORT_TOOL_DETAIL}
     )
@@ -240,6 +267,7 @@ async def _report(
     if step.fail_after_report is not None:
         host.emit(finished)
         host.emit(_failure_entry(step.fail_after_report, None))
+        host.release_stop()
     else:
         host.emit(finished)
     while step.chatter_after_report:

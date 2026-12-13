@@ -69,6 +69,12 @@ class _InProcessHost:
         """Refuse: an in-process turn has no process whose SIGTERM it could ignore."""
         raise ProcessOnlyStepError(_PROCESS_ONLY_MESSAGE.format(step="ignore_stop_after_report"))
 
+    def hold_stop(self) -> None:
+        """Do nothing: an in-process turn receives no SIGTERM to defer."""
+
+    def release_stop(self) -> None:
+        """Do nothing: an in-process turn receives no SIGTERM to release."""
+
 
 class InProcessTurn:
     """One headless turn run as coroutines in this process, yielding the signals it streams."""
