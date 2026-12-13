@@ -157,7 +157,7 @@ async def test_home_prefix_space_and_ctrl_p_open_actions_in_the_existing_dashboa
         "set-environment", "-t", expected_session, PROJECT_DIR_ENV_VAR, str(project_dir)
     )
     database = Database(project_dir / ".shikiru" / "state.db")
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     clock = FakeClock(LONG_AGO)
     task = seed_task(connection, clock, title="tmux overlay route proof")
     queued_before = CommandQueue(connection, clock).pending()
@@ -189,7 +189,7 @@ async def test_home_prefix_space_and_ctrl_p_open_actions_in_the_existing_dashboa
         await _exercise_live_home_palette_routes(
             tmux_server, expected_session, pane_id, pane_pid, task
         )
-        connection = database.connect()
+        connection = database.connect_and_migrate()
         try:
             assert CommandQueue(connection, clock).pending() == queued_before
         finally:

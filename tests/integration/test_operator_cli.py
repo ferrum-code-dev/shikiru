@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from shikiru.agents.contracts import Rung
-from shikiru.bootstrap import build_operator
+from shikiru.bootstrap import build_operator, migrate_state_database
 from shikiru.clock import SystemClock
 from shikiru.config.loader import load_settings
 from shikiru.domain.commands import (
@@ -160,7 +160,7 @@ async def test_human_submit_reports_the_engine_acknowledgement_and_allocated_ide
     assert stderr == ""
 
     database = Database(state_db_path(tmp_path))
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     queue = CommandQueue(connection, SystemClock())
     lock = EngineLock(engine_lock_path(tmp_path))
     if outcome != "pending":
@@ -209,7 +209,7 @@ async def test_human_status_limits_rows_and_json_keeps_full_task_collections(
     assert stderr == ""
 
     database = Database(state_db_path(tmp_path))
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     clock = FakeClock(START)
     tasks = TaskStore(connection, clock)
     escalations = EscalationStore(connection, clock)
@@ -300,7 +300,7 @@ async def test_task_lists_and_shows_tasks_in_human_and_json_output(tmp_path: Pat
     assert (code, stderr) == (0, "")
     assert json.loads(stdout) == []
 
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     clock = FakeClock(START)
     tasks = TaskStore(connection, clock)
     queued = seed_task(connection, clock, title="queued work")
@@ -391,7 +391,7 @@ async def test_task_actions_queue_their_command_for_the_task(
     code, _, stderr = await _cli(tmp_path, "init", "--yes")
     assert code == 0
     assert stderr == ""
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     queue = CommandQueue(connection, SystemClock())
     try:
         code, stdout, stderr = await _cli(tmp_path, "task", "T-1", *arguments)
@@ -422,7 +422,7 @@ async def test_task_action_json_acknowledges_the_engine_outcome(
     code, _, stderr = await _cli(tmp_path, "init", "--yes")
     assert code == 0
     assert stderr == ""
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     queue = CommandQueue(connection, SystemClock())
     lock = EngineLock(engine_lock_path(tmp_path))
     lock.acquire()
@@ -454,7 +454,7 @@ async def test_task_wait_shows_a_task_that_needs_nothing_more(
     code, _, stderr = await _cli(tmp_path, "init", "--yes")
     assert code == 0
     assert stderr == ""
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     clock = FakeClock(START)
     task = seed_task(connection, clock, title="settled work")
     TaskStore(connection, clock).apply_transition(
@@ -478,7 +478,7 @@ async def test_task_wait_times_out_with_its_own_exit_code(tmp_path: Path) -> Non
     code, _, stderr = await _cli(tmp_path, "init", "--yes")
     assert code == 0
     assert stderr == ""
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     task = seed_task(connection, FakeClock(START))
     connection.close()
 
@@ -532,7 +532,7 @@ async def test_escalation_lists_and_shows_escalations_in_human_and_json_output(
     assert (code, stderr) == (0, "")
     assert json.loads(stdout) == []
 
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     clock = FakeClock(START)
     first = _open_escalation(connection, clock, "first [bold]decision[/]")
     second = _open_escalation(connection, clock, "second decision")
@@ -614,7 +614,7 @@ async def test_escalation_actions_queue_their_resolution(
     code, _, stderr = await _cli(tmp_path, "init", "--yes")
     assert code == 0
     assert stderr == ""
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     queue = CommandQueue(connection, SystemClock())
     try:
         code, stdout, stderr = await _cli(tmp_path, "escalation", "E-1", *arguments)
@@ -644,7 +644,7 @@ async def test_escalation_action_json_acknowledges_the_engine_outcome(
     code, _, stderr = await _cli(tmp_path, "init", "--yes")
     assert code == 0
     assert stderr == ""
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     queue = CommandQueue(connection, SystemClock())
     lock = EngineLock(engine_lock_path(tmp_path))
     lock.acquire()
@@ -673,7 +673,7 @@ async def test_escalation_wait_shows_what_is_already_open_or_settled(tmp_path: P
     code, _, stderr = await _cli(tmp_path, "init", "--yes")
     assert code == 0
     assert stderr == ""
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     clock = FakeClock(START)
     open_id = _open_escalation(connection, clock, "still open")
     settled_id = _open_escalation(connection, clock, "already settled")
@@ -706,7 +706,7 @@ async def test_escalation_wait_times_out_with_its_own_exit_code(
     code, _, stderr = await _cli(tmp_path, "init", "--yes")
     assert code == 0
     assert stderr == ""
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     escalation_id = _open_escalation(connection, FakeClock(START), "undecided")
     if not by_id:
         EscalationStore(connection, FakeClock(START)).resolve(escalation_id, "answered")
@@ -773,7 +773,7 @@ async def test_submit_parser_rejects_missing_request_before_project_or_queue_wri
     assert code == 0
     assert stderr == ""
 
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     queue = CommandQueue(connection, FakeClock(START))
     try:
         code, stdout, stderr = await _cli(tmp_path, "submit")
@@ -895,8 +895,10 @@ async def test_start_reports_that_an_existing_engine_was_reused(
         session=SessionView(tmux),
         clock=clock,
         operator_factory=build_services,
+        restart_operator_factory=build_services,
         plugin_validator=validate_plugins,
         engine_up=lambda _root: True,
+        state_migrator=migrate_state_database,
     )
 
     result = await lifecycle.start(tmp_path, (), attach=False)

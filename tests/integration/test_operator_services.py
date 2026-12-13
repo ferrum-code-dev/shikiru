@@ -128,8 +128,8 @@ async def test_a_command_queued_while_the_database_is_locked_fails_as_a_shikiru_
     tmp_path: Path,
 ) -> None:
     database = Database(tmp_path / "state.db")
-    holder = database.connect()
-    client = database.connect()
+    holder = database.connect_and_migrate()
+    client = database.connect_and_migrate()
     client.execute(f"PRAGMA busy_timeout = {round(scaled(LOCKED_DATABASE_WAIT_MILLISECONDS))}")
     clock = FakeClock(START)
     commands = OperatorCommands(CommandQueue(client, clock), clock, engine_up=lambda: True)
@@ -207,7 +207,7 @@ async def test_status_uptime_uses_live_engine_lock_and_recorded_start_event(
     write_minimal_project(tmp_path)
     clock = FakeClock(START)
     services = build_operator(tmp_path, load_settings(tmp_path), clock=clock)
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     lock_path = engine_lock_path(tmp_path)
 
     try:
@@ -268,7 +268,7 @@ async def test_status_watch_redraws_when_a_quota_reset_passes_without_a_state_ch
     write_minimal_project(tmp_path)
     clock = FakeClock(START)
     services = build_operator(tmp_path, load_settings(tmp_path), clock=clock)
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     QuotaStore(connection).record(
         "codex",
         QuotaWindow(

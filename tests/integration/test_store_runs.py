@@ -109,7 +109,7 @@ def test_session_message_and_usage_round_trip(connection: Connection) -> None:
 
 
 def test_migrating_legacy_runs_preserves_unknown_usage_provenance(database: Database) -> None:
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     clock = FakeClock(START)
     task = seed_task(connection, clock)
     store = RunStore(connection, clock)
@@ -121,7 +121,7 @@ def test_migrating_legacy_runs_preserves_unknown_usage_provenance(database: Data
     connection.execute("PRAGMA user_version = 7")
     connection.close()
 
-    migrated = database.connect()
+    migrated = database.connect_and_migrate()
     try:
         [legacy_run] = fetch_runs_for_task(migrated, task.id)
         assert legacy_run.usage_reported is None

@@ -103,7 +103,7 @@ def test_legacy_builtin_window_aliases_are_dropped_and_never_shown_beside_canoni
     tmp_path: Path,
 ) -> None:
     database = Database(tmp_path / "state.db")
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     _insert_legacy(connection, "claude", "five_hour", 36.0)
     _insert_legacy(connection, "codex", "primary", 20.0)
     _insert_legacy(connection, "other", "primary", 7.0)
@@ -111,7 +111,7 @@ def test_legacy_builtin_window_aliases_are_dropped_and_never_shown_beside_canoni
     connection.commit()
     connection.close()
 
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     try:
         assert fetch_quotas(connection, "claude") == []
         assert fetch_quotas(connection, "codex") == []
@@ -188,11 +188,11 @@ def test_a_block_written_inside_a_larger_transaction_rolls_back_with_it(
 
 def test_a_block_survives_reopening_the_database(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
-    first = database.connect()
+    first = database.connect_and_migrate()
     _make_store(first).block("claude", START + timedelta(minutes=10), "quota", START)
     first.close()
 
-    reopened = database.connect()
+    reopened = database.connect_and_migrate()
     try:
         [active] = _make_store(reopened).active_blocks(START)
         assert (active.scope, active.blocked_at) == ("claude", START)
@@ -207,7 +207,7 @@ def test_upgrade_repairs_block_rows_left_half_written_by_the_previous_schema(
     tmp_path: Path,
 ) -> None:
     database = Database(tmp_path / "state.db")
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     until = START + timedelta(hours=1)
     connection.execute(
         "INSERT INTO agent_blocks (agent, until, reason) VALUES ('claude', ?, 'quota')",
@@ -220,7 +220,7 @@ def test_upgrade_repairs_block_rows_left_half_written_by_the_previous_schema(
     connection.execute(f"PRAGMA user_version = {_ORPHAN_REPAIR_BEFORE_VERSION}")
     connection.close()
 
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     try:
         store = _make_store(connection)
         [active] = store.active_blocks(START)

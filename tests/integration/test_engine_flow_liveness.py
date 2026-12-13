@@ -117,7 +117,7 @@ async def _engine(tmp_path: Path, tmux_server: TmuxServer) -> AsyncGenerator[_Pr
     task_supervisor = engine._task_supervisor  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
     finishing_flow = _FinishingFlow(task_supervisor._flow)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
     task_supervisor._flow = finishing_flow  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     project = _Project(
         clock,
         finishing_flow,

@@ -14,7 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from shikiru.agents.contracts import Rung
-from shikiru.bootstrap import build_operator
+from shikiru.bootstrap import build_operator, migrate_state_database
 from shikiru.cli.app import app
 from shikiru.config.loader import load_settings
 from shikiru.domain.ladder import pick_rung
@@ -79,7 +79,7 @@ WINDOW_PANE_GEOMETRY_FORMAT = "#{window_width}\t#{window_height}\t#{pane_width}\
 def _make_project(root: Path, statuses: tuple[Status, ...]) -> None:
     state_dir = root / ".shikiru"
     state_dir.mkdir(parents=True)
-    connection = Database(state_dir / "state.db").connect()
+    connection = Database(state_dir / "state.db").connect_and_migrate()
     clock = FakeClock(START)
     try:
         tasks = TaskStore(connection, clock)
@@ -112,7 +112,7 @@ def _make_unavailable_project(root: Path, failure_mode: str) -> None:
         shutil.rmtree(state_dir)
     elif failure_mode == "malformed_task_data":
         _make_project(root, (Status.QUEUED,))
-        connection = Database(state_dir / "state.db").connect()
+        connection = Database(state_dir / "state.db").connect_and_migrate()
         try:
             task = connection.execute("SELECT id FROM tasks").fetchone()
             assert task is not None
@@ -131,7 +131,7 @@ def _park_task(
     holds: frozenset[Hold] = frozenset(),
     wait_reason: WaitReason | None = None,
 ) -> None:
-    connection = Database(root / ".shikiru" / "state.db").connect()
+    connection = Database(root / ".shikiru" / "state.db").connect_and_migrate()
     try:
         task = connection.execute(
             "SELECT id FROM tasks ORDER BY seq LIMIT 1 OFFSET ?", (index,)
@@ -153,7 +153,7 @@ def _first_turn(connection: Connection, clock: FakeClock, root: Path) -> tuple[T
 
 
 def _record_quota_wait(root: Path, clock: FakeClock) -> None:
-    connection = Database(root / ".shikiru" / "state.db").connect()
+    connection = Database(root / ".shikiru" / "state.db").connect_and_migrate()
     try:
         task, role, rung = _first_turn(connection, clock, root)
         record_quota_wait(connection, clock, task, role=role, rung=rung, until=QUOTA_BLOCK_UNTIL)
@@ -162,7 +162,7 @@ def _record_quota_wait(root: Path, clock: FakeClock) -> None:
 
 
 def _restart_turn(root: Path, clock: FakeClock) -> None:
-    connection = Database(root / ".shikiru" / "state.db").connect()
+    connection = Database(root / ".shikiru" / "state.db").connect_and_migrate()
     try:
         task, role, rung = _first_turn(connection, clock, root)
         record_turn_start(connection, clock, task, role, rung)
@@ -421,7 +421,7 @@ async def test_lister_reads_two_projects_progress_and_liveness_without_mutations
     second_state = second / ".shikiru"
     first_lock = EngineLock(first_state / "engine.lock")
     first_lock.acquire()
-    active_writer = Database(first_state / "state.db").connect()
+    active_writer = Database(first_state / "state.db").connect_and_migrate()
     committed_task = seed_task(active_writer, FakeClock(START), title="committed WAL task")
     assert committed_task.status is Status.QUEUED
     wal_path = first_state / "state.db-wal"
@@ -600,7 +600,7 @@ async def test_lister_surfaces_unavailable_project_database(
     elif failure_mode == "corrupt_database":
         assert (state_dir / "state.db").stat().st_size == 0
     else:
-        connection = Database(state_dir / "state.db").connect()
+        connection = Database(state_dir / "state.db").connect_and_migrate()
         try:
             stored_task = connection.execute("SELECT created_at FROM tasks").fetchone()
             assert stored_task is not None
@@ -844,7 +844,7 @@ async def test_turn_quota_wait_uses_started_agent_when_rung_index_is_out_of_rang
     session = f"{SESSION_PREFIX}project"
     await _add_session(tmux_server, session, project)
     clock = FakeClock(START)
-    connection = Database(project / ".shikiru" / "state.db").connect()
+    connection = Database(project / ".shikiru" / "state.db").connect_and_migrate()
     try:
         task, role, _ = _first_turn(connection, clock, project)
         started_rung = Rung(agent="start-override", model="model")
@@ -1346,8 +1346,12 @@ ladder = [{agent = "fake", model = "default"}]
         operator_factory=lambda root, project_settings: build_operator(
             root, project_settings, clock=clock
         ),
+        restart_operator_factory=lambda root, project_settings: build_operator(
+            root, project_settings, clock=clock
+        ),
         plugin_validator=validate_settings,
         engine_up=lambda _root: False,
+        state_migrator=migrate_state_database,
     )
 
     original_windows = await tmux.list_session_windows(target)

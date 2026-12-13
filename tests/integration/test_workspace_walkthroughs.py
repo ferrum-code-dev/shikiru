@@ -278,7 +278,7 @@ async def _runtime(project_root: Path, tmux_server: TmuxServer) -> WorkspaceRunt
     await SessionView(tmux).ensure(settings.project.name, project_root, home_command=("/bin/sh",))
     clock = FakeClock(TASK_CREATED_AT)
     database = Database(state_db_path(project_root))
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     reader = StateReader(Database(state_db_path(project_root)), clock)
 
     def engine_is_up() -> bool:
@@ -516,7 +516,7 @@ async def test_fake_agent_escalation_disables_an_open_resolution_resolved_by_ano
             assert DECISION_QUESTION in _rendered_lines(
                 resolution.query_one("#resolution-decision")
             )
-            external_connection = Database(state_db_path(tmp_path)).connect()
+            external_connection = Database(state_db_path(tmp_path)).connect_and_migrate()
             external_queue = CommandQueue(external_connection, runtime.clock)
             external_queued = external_queue.append(
                 runtime.commands.prepare_resolve_escalation(escalation.id, CancelResolution())

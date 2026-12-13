@@ -9,10 +9,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.support.e2e_root import E2E_PROJECTS_PARENT
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-E2E_PROJECTS_PARENT = Path.home() / ".cache" / "shikiru-e2e"
 E2E_PROJECTS_PREFIX = "p"
 
 

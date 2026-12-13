@@ -125,7 +125,7 @@ class _Harness:
     def __init__(self, project: Path, engine: Engine, clock: FakeClock) -> None:
         self.clock = clock
         self.engine = engine
-        self.connection = Database(project / ".shikiru" / "state.db").connect()
+        self.connection = Database(project / ".shikiru" / "state.db").connect_and_migrate()
         self.tasks = TaskStore(self.connection, clock)
         self.runs = RunStore(self.connection, clock)
         self.events = EventLog(self.connection, clock)
@@ -196,7 +196,7 @@ async def _engine(
 async def _seed_tasks(
     database: Database, clock: FakeClock, project: Path, *, held_running: bool = False
 ) -> None:
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     try:
         tasks = TaskStore(connection, clock)
         events = EventLog(connection, clock)
@@ -373,7 +373,7 @@ async def test_scheduler_time_does_not_stall_a_held_agent_turn(
 
 
 async def _seed_held_running_with_resume(database: Database, clock: FakeClock, _: Path) -> None:
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     try:
         tasks = TaskStore(connection, clock)
         queue = CommandQueue(connection, clock)
@@ -427,7 +427,7 @@ async def test_no_flow_starts_beside_an_orphan_the_start_could_not_end(
 
     async def seed(database: Database, clock: FakeClock, project: Path) -> None:
         await _seed_held_running_with_resume(database, clock, project)
-        connection = database.connect()
+        connection = database.connect_and_migrate()
         try:
             TaskStore(connection, clock).set_holds("T-1", frozenset())
         finally:
@@ -568,7 +568,7 @@ async def test_an_engine_that_starts_while_the_database_is_unwritable_keeps_tryi
     tmp_path: Path, tmux_server: TmuxServer
 ) -> None:
     async def lock(database: Database, _clock: FakeClock, _project: Path) -> None:
-        connection = database.connect()
+        connection = database.connect_and_migrate()
         connection.execute("ALTER TABLE events RENAME TO events_away")
         connection.close()
 

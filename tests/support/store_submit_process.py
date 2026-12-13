@@ -13,7 +13,7 @@ from shikiru.store.database import Database
 
 def main(db_path: str, count: str) -> None:
     """Append `count` `Submit` commands to `db_path`, printing each allocated task id."""
-    connection = Database(Path(db_path)).connect()
+    connection = Database(Path(db_path)).connect_and_migrate()
     try:
         queue = CommandQueue(connection, SystemClock())
         for _ in range(int(count)):

@@ -76,7 +76,7 @@ def test_unqueued_submit_cannot_be_inserted_as_a_task(connection: Connection) ->
 
 async def test_concurrent_command_append_allocates_unique_task_ids(tmp_path: Path) -> None:
     db_path = tmp_path / "state.db"
-    Database(db_path).connect().close()
+    Database(db_path).connect_and_migrate().close()
     runner = SubprocessRunner()
 
     def argv(count: int) -> list[str]:

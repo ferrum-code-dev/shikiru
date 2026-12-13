@@ -23,7 +23,8 @@ Built-in agent plugins are Claude Code (`claude`), OpenAI Codex (`codex`), Meta 
 provider-specific command-line tools.
 
 The project is one committed Git repository. Each task receives its own branch and worktree under
-`.shikiru/worktrees/`, keeping concurrent task files separate. Tracker files are optional project
+`.shikiru/worktrees/`, keeping concurrent task files separate. Project discovery never climbs out of
+that directory, so a command run inside a task worktree names its owning project with `--project`. Tracker files are optional project
 plans/checklists included in agent context and updated as work proceeds. When a project configures no
 trackers, every prompt shows the untracked `<project root>/.shikiru/plans/` folder instead of a
 `Trackers:` line and passes that folder to every agent turn as an extra writable directory. A plan
@@ -154,7 +155,7 @@ the stored sample of the same window, that show no exhausted window and cover ev
 block was exhausted on, whose reset is unknown or still ahead (`domain.quota_blocks`). A missing
 reset is not proof that a window expired. Older samples, other quota buckets, null or missing
 windows and the mere passing of an interval never release a block. A block's deadline and set time
-are written in one transaction, and opening a database repairs rows left half-written by earlier
+are written in one transaction, and migrating a database repairs rows left half-written by earlier
 versions: a deadline without a set time gets the upgrade time, so only a newer reading releases it,
 and a set time without a deadline is dropped. A plugin without the capability, or a probe that
 finds nothing newer, keeps the block until its deadline; a probe that fails or times out is an
@@ -672,7 +673,7 @@ A turn that the engine stops after its report, with no terminal result, still re
 
 **Installing and updating use the package manager.** Shikiru is installed and updated like any Python tool under its distribution name `shikiru-cli` (PyPI does not allow `shikiru`; the command and package stay `shikiru`): `uv tool install shikiru-cli`, `uv tool upgrade shikiru-cli`, and `uv tool install shikiru-cli==<version>` to go back. Shikiru has no update command of its own. An engine keeps the code it was started with, so after an upgrade `shikiru restart` (per project) moves it to the new code. `restart` stops the engine of the project and starts it again, refuses while a task is running so a turn is not cut off unless `--force` is given, and keeps the project state and the tmux panes, as `stop` does. With `--kill-session`, it closes the tmux session once the engine has stopped, which disconnects its clients and terminates the processes in its panes, then starts a fresh session; a failed stop leaves the session alone.
 
-**One-way schema, with a backup.** Before Shikiru migrates a project's state database to a newer schema, it copies the database with SQLite's online backup to `.shikiru/backups/state-schema<N>.db`, where N is the schema being left, and keeps the last three. A database with a schema newer than the code knows is refused with an error naming both versions and the newest backup, never opened. Going back to an older release after a migration therefore stops instead of corrupting state; restoring the backup is the owner's decision. Migrations are reviewed as one-way changes.
+**One-way schema, with a backup.** Only `start` and `restart` migrate a project's state database: the engine migrates on start, and `restart` checks for running tasks and stops an engine still running an older schema first, using that schema without migrating; it migrates once the old engine has released its lock, just before the new one starts. A refused restart therefore leaves the database unchanged. Before a migration to a newer schema, the database is copied with SQLite's online backup to `.shikiru/backups/state-schema<N>.db`, where N is the schema being left, and the last three are kept. Every other entry point (CLI, MCP server, dashboard and `doctor`) never migrates an existing database. It refuses one whose schema is older than the code's with an error telling the Operator to restart the engine (`shikiru restart`), and leaves it unchanged. It refuses a schema newer than the code knows with an error naming both versions and the newest backup, never opening it. A client that finds no database creates one at the latest schema. `doctor` reports a missing database as not created until the engine starts, and never creates it. Going back to an older release after a migration therefore stops instead of corrupting state; restoring the backup is the owner's decision. Migrations are reviewed as one-way changes.
 
 ## Trust and implementation boundaries
 

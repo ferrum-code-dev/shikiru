@@ -76,7 +76,7 @@ async def test_commands_are_processed_while_a_task_root_build_hangs_on_the_remot
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     queue = CommandQueue(connection, clock)
     running = asyncio.create_task(engine.run())
     writer: int | None = None

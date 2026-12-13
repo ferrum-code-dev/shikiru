@@ -45,7 +45,7 @@ class _Harness:
         self.tmp_path = tmp_path
         self.engine = engine
         self.clock = clock
-        self.connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+        self.connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
         self.queue = CommandQueue(self.connection, clock)
         self.events = EventLog(self.connection, clock)
         self.engine_task: asyncio.Task[None] = asyncio.create_task(engine.run())
@@ -197,7 +197,7 @@ async def _stop(env: _Harness) -> None:
 
 
 def _append_while_down(tmp_path: Path, *events: tuple[EventKind, str]) -> None:
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     try:
         log = EventLog(connection, FakeClock(TASK_CREATED_AT))
         for kind, message in events:

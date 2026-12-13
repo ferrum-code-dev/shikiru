@@ -2041,7 +2041,7 @@ async def test_legacy_quota_rows_give_way_to_canonical_observations_in_project_v
     connection.execute("PRAGMA user_version = 9")
     connection.commit()
 
-    migrated = database.connect()
+    migrated = database.connect_and_migrate()
     try:
         reader = StateReader(database, clock)
         try:

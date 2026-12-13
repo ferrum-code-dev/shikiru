@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3  # noqa: TID251
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from importlib import resources
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from shikiru.errors import DatabaseError
+from shikiru.errors import DatabaseError, InvariantError
 from shikiru.paths import SCHEMA_BACKUPS_DIR_NAME
 from shikiru.private import create_private_file, make_private_dir
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from pathlib import Path
 
     from pydantic import TypeAdapter
 
@@ -30,14 +31,25 @@ _BACKUP_SUFFIX = ".db"
 _BEGIN = "BEGIN"
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
 _READ_VERSION = "PRAGMA user_version"
+TEST_STATE_ROOTS_ENV_VAR = "SHIKIRU_TEST_STATE_ROOTS"
+_OUTSIDE_TEST_ROOTS_MESSAGE = (
+    "a test may open only state databases under its temporary directories: {path}"
+)
 
 
 class Database:
-    """Opens `.shikiru/state.db`, keeping its schema migrated to the packaged latest version."""
+    """Opens `.shikiru/state.db` at the packaged latest schema, migrating it only for the engine."""
 
-    def __init__(self, path: Path) -> None:
-        """Point at the SQLite file `path`; no connection is opened until asked for one."""
+    def __init__(self, path: Path, *, running_engine: bool = False) -> None:
+        """Point at the SQLite file `path`; no connection is opened until asked for one.
+
+        `running_engine` is set when the engine using `path` is still running on the schema the
+        database has. Openers then accept an older schema, without migrating it, so `restart` can
+        stop that engine before it migrates the database.
+        """
+        _refuse_outside_test_roots(path)
         self._path = path
+        self._running_engine = running_engine
 
     @property
     def path(self) -> Path:
@@ -45,14 +57,27 @@ class Database:
         return self._path
 
     def connect(self) -> sqlite3.Connection:
-        """Open a read-write connection and migrate the schema up to date.
+        """Open a read-write connection for a client, never migrating an existing database.
 
-        The engine uses this for every state table; clients (CLI, MCP) use it only to append
-        `commands` rows and, for `Submit`, to allocate the task id from `sequences`.
+        Clients (CLI, MCP server, dashboard) use this to append `commands` rows and, for `Submit`,
+        to allocate the task id. A database that does not exist yet is created at the latest
+        schema. One whose schema is older or newer than the code's is refused and left unchanged.
+        """
+        if not self._path.is_file():
+            return self.connect_and_migrate()
+        return _require_schema(
+            self._connect(mode="rw"), self._path, accepts_older=self._running_engine
+        )
+
+    def connect_and_migrate(self) -> sqlite3.Connection:
+        """Create the database if needed, migrate it to the latest schema and open it read-write.
+
+        Only the engine's start and `restart` (through `ProjectLifecycle`, once the old engine has
+        stopped) use this. Every other entry point refuses an older schema instead.
         """
         make_private_dir(self._path.parent)
         create_private_file(self._path)
-        connection = _guard_schema(self._connect(mode="rwc"), self._path)
+        connection = _require_schema(self._connect(mode="rwc"), self._path, accepts_older=True)
         connection.execute("PRAGMA journal_mode = WAL")
         try:
             _migrate(connection, self._path)
@@ -62,20 +87,20 @@ class Database:
         return connection
 
     def connect_readonly(self) -> sqlite3.Connection:
-        """Open a connection SQLite itself refuses to let write."""
+        """Open a connection SQLite itself refuses to let write, at the latest schema only."""
         try:
             connection = self._connect(mode="ro")
         except sqlite3.Error as error:
             message = f"could not open read-only database {self._path}: {error}"
             raise DatabaseError(message) from error
-        return _guard_schema(connection, self._path)
+        return _require_schema(connection, self._path, accepts_older=self._running_engine)
 
     def schema_version(self, connection: sqlite3.Connection) -> int:
         """Return the migrated schema version for an open database connection."""
         return _schema_version(connection)
 
     def health(self) -> int:
-        """Open and migrate the database, returning its schema version."""
+        """Open the database as a client, returning its schema version."""
         connection: sqlite3.Connection | None = None
         try:
             connection = self.connect()
@@ -197,18 +222,39 @@ def _schema_version(connection: sqlite3.Connection) -> int:
     return connection.execute(_READ_VERSION).fetchone()[0]
 
 
-def _guard_schema(connection: sqlite3.Connection, path: Path) -> sqlite3.Connection:
+def _refuse_outside_test_roots(path: Path) -> None:
+    """Refuse a database outside the test roots that `SHIKIRU_TEST_STATE_ROOTS` lists, if set.
+
+    The test suite sets the variable, so every process a test spawns inherits the same limit.
+    """
+    listed = os.environ.get(TEST_STATE_ROOTS_ENV_VAR)
+    if listed is None:
+        return
+    roots = [Path(root).resolve() for root in listed.split(os.pathsep) if root]
+    if not any(path.resolve().is_relative_to(root) for root in roots):
+        raise InvariantError(_OUTSIDE_TEST_ROOTS_MESSAGE.format(path=path))
+
+
+def _require_schema(
+    connection: sqlite3.Connection, path: Path, *, accepts_older: bool
+) -> sqlite3.Connection:
     stored = _schema_version(connection)
     known = _migration_files()[-1][0]
+    if stored == known or (accepts_older and stored < known):
+        return connection
+    connection.close()
     if stored > known:
-        connection.close()
         message = (
             f"state database {path} has schema version {stored}, newer than the version "
             f"{known} this Shikiru knows; use the Shikiru release that wrote it"
             f"{_restore_hint(path)}"
         )
-        raise DatabaseError(message)
-    return connection
+    else:
+        message = (
+            f"state database {path} has schema version {stored}, but this Shikiru uses {known}; "
+            "restart the engine with `shikiru restart` so it migrates the database"
+        )
+    raise DatabaseError(message)
 
 
 def _restore_hint(path: Path) -> str:

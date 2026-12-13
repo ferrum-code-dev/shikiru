@@ -10,9 +10,16 @@ from typing import TYPE_CHECKING
 
 from shikiru.bootstrap import build_session_tools
 from shikiru.errors import ConfigError, NotInitialisedError, UsageError
-from shikiru.paths import SHIKIRU_DIR_NAME, project_config_path, project_state_dir
+from shikiru.paths import (
+    SHIKIRU_DIR_NAME,
+    WORKTREES_DIR_NAME,
+    project_config_path,
+    project_state_dir,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import typer
 
 CURRENT_DIRECTORY = "."
@@ -108,17 +115,39 @@ def project_root(state: CliState, *, require_config: bool = True) -> Path:
     return root
 
 
-def nearest_project(start: Path) -> Path:
-    """Find the nearest initialized project at or above `start`."""
+def enclosing_directories(start: Path) -> Iterator[Path]:
+    """Yield `start` and its ancestors, ending at the task worktrees directory.
+
+    A task worktree lives under `<project>/.shikiru/worktrees/`, and its owning project is above
+    that directory, so the walk stops there and never reaches the owner.
+    """
     current = start.resolve()
     while True:
-        if project_state_dir(current).is_dir():
-            return current
-        if current.parent == current:
-            message = f"no {SHIKIRU_DIR_NAME}/ directory found from {start}"
-            raise NotInitialisedError(
-                message,
-                project_root=start.resolve(),
-                missing_path=project_state_dir(start),
-            )
+        yield current
+        if current.parent == current or _is_task_worktrees_dir(current):
+            return
         current = current.parent
+
+
+def _is_task_worktrees_dir(directory: Path) -> bool:
+    return directory.name == WORKTREES_DIR_NAME and directory.parent.name == SHIKIRU_DIR_NAME
+
+
+def nearest_project(start: Path) -> Path:
+    """Find the nearest initialized project at or above `start`, never a task worktree's owner."""
+    directories = list(enclosing_directories(start))
+    for directory in directories:
+        if project_state_dir(directory).is_dir():
+            return directory
+    if _is_task_worktrees_dir(directories[-1]):
+        message = (
+            f"{start} is inside a task worktree, which is not a project; "
+            "name the owning project with --project PATH"
+        )
+        raise NotInitialisedError(message)
+    message = f"no {SHIKIRU_DIR_NAME}/ directory found from {start}"
+    raise NotInitialisedError(
+        message,
+        project_root=start.resolve(),
+        missing_path=project_state_dir(start),
+    )

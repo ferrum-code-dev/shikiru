@@ -322,6 +322,11 @@ def build_doctor(project_root: Path) -> Doctor:
     )
 
 
+def migrate_state_database(project_root: Path) -> None:
+    """Create or migrate the project's state database to the latest schema, then close it."""
+    Database(state_db_path(project_root)).connect_and_migrate().close()
+
+
 def build_lifecycle() -> ProjectLifecycle:
     """Build the detached engine lifecycle service."""
     clock = build_clock()
@@ -333,6 +338,9 @@ def build_lifecycle() -> ProjectLifecycle:
 
     def operator_factory(project_root: Path, settings: Settings) -> OperatorServices:
         return build_operator(project_root, settings, clock=clock)
+
+    def restart_operator_factory(project_root: Path, settings: Settings) -> OperatorServices:
+        return build_operator(project_root, settings, clock=clock, running_engine=True)
 
     async def plugin_validator(settings: Settings) -> None:
         results = [
@@ -354,8 +362,10 @@ def build_lifecycle() -> ProjectLifecycle:
         session=session,
         clock=clock,
         operator_factory=operator_factory,
+        restart_operator_factory=restart_operator_factory,
         plugin_validator=plugin_validator,
         engine_up=engine_up,
+        state_migrator=migrate_state_database,
     )
 
 
@@ -397,12 +407,6 @@ def build_project_starter(project_root: Path, overrides: Sequence[str]) -> Start
     return start_engine
 
 
-def _open_migrated_state_reader(project_root: Path, clock: Clock) -> StateReader:
-    database = Database(state_db_path(project_root))
-    database.connect().close()
-    return StateReader(database, clock)
-
-
 async def run_dashboard(
     project_root: Path,
     overrides: Sequence[str],
@@ -420,7 +424,7 @@ async def run_dashboard(
     dashboard_activity_module = import_module("shikiru.dashboard.activity")
     clock = build_clock()
     runner = SubprocessRunner()
-    state = _open_migrated_state_reader(project_root, clock)
+    state = StateReader(Database(state_db_path(project_root)), clock)
     live_settings = import_module("shikiru.dashboard.live_settings").LiveSettings(
         state,
         lambda: load_settings(project_root, overrides),
@@ -647,11 +651,16 @@ def build_operator(
     settings: Settings | None = None,
     *,
     clock: Clock | None = None,
+    running_engine: bool = False,
 ) -> OperatorServices:
-    """Build read, command and event services for one initialized project."""
+    """Build read, command and event services for one initialized project.
+
+    `running_engine` serves a database whose still-running engine has an older schema: `restart`
+    uses it to stop that engine before the database is migrated.
+    """
     resolved_clock = clock if clock is not None else build_clock()
     resolved_settings = settings if settings is not None else load_settings(project_root)
-    database = Database(state_db_path(project_root))
+    database = Database(state_db_path(project_root), running_engine=running_engine)
     connection = database.connect()
     reader = StateReader(database, resolved_clock)
     command_queue = CommandQueue(connection, resolved_clock)
@@ -823,7 +832,7 @@ def build_engine(
         for rung in resolved_settings.roles.helper.ladder
     )
     helper = Helper(helper_entries, resolved_clock)
-    connection = Database(state_db_path(project_root)).connect()
+    connection = Database(state_db_path(project_root)).connect_and_migrate()
     tasks = TaskStore(connection, resolved_clock)
     runs = RunStore(connection, resolved_clock)
     events = EventLog(connection, resolved_clock)

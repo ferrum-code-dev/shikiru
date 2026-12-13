@@ -275,7 +275,7 @@ async def test_a_long_lived_engine_keeps_its_run_directories_bounded(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(state_db_path(tmp_path)).connect()
+    connection = Database(state_db_path(tmp_path)).connect_and_migrate()
     queue = CommandQueue(connection, clock)
     tasks = TaskStore(connection, clock)
     running = asyncio.create_task(engine.run())

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from shikiru.bootstrap import build_operator
+from shikiru.bootstrap import build_operator, migrate_state_database
 from shikiru.config.loader import load_settings
 from shikiru.engine.daemon import EngineLock, engine_is_running
 from shikiru.errors import ShikiruError
@@ -45,7 +45,7 @@ OVERRIDES = [
 
 class SlowEngine:
     def __init__(self, root: Path, clock: FakeClock) -> None:
-        self._connection = Database(state_db_path(root)).connect()
+        self._connection = Database(state_db_path(root)).connect_and_migrate()
         self._queue = CommandQueue(self._connection, clock)
         self.lock = EngineLock(engine_lock_path(root))
         self.lock.acquire()
@@ -75,8 +75,12 @@ async def _setup(
         session=SessionView(Tmux(runner, socket=socket)),
         clock=clock,
         operator_factory=lambda root, loaded: build_operator(root, loaded, clock=clock),
+        restart_operator_factory=lambda root, loaded: build_operator(
+            root, loaded, clock=clock, running_engine=True
+        ),
         plugin_validator=_no_validation,
         engine_up=lambda root: engine_is_running(engine_lock_path(root)),
+        state_migrator=migrate_state_database,
     )
     return lifecycle, clock, SlowEngine(tmp_path, clock), settings
 

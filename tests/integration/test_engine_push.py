@@ -652,7 +652,7 @@ async def test_a_hung_push_never_stops_the_engine_from_processing_commands(
     (project_root / "integrated.txt").write_text("integrated\n")
     await commit_all(_RUNNER, project_root, "integrated locally")
     clock = FakeClock(TASK_CREATED_AT)
-    connection = Database(state_db_path(project_root)).connect()
+    connection = Database(state_db_path(project_root)).connect_and_migrate()
     PushTargets(connection).register("main", now=clock.now(), interval=0)
     tmux = build_tmux(tmux_server)
     await SessionView(tmux).ensure("test", project_root, home_command=("/bin/sh",))

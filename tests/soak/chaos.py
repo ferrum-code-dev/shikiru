@@ -184,7 +184,7 @@ class ChaosInjector:
 
     async def _lock_database(self, seconds: float) -> str:
         def hold() -> None:
-            connection = self._arena.database.connect()
+            connection = self._arena.database.connect_and_migrate()
             try:
                 with transaction(connection, immediate=True):
                     threading.Event().wait(seconds)

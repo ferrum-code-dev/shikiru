@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from shikiru.errors import EXIT_COMMAND_REJECTED
+from shikiru.paths import state_db_path
 from tests.support.engine_project import RUNNER, engine_project
+from tests.support.schema import KNOWN_SCHEMA_VERSION, database_at_schema, user_version
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -20,6 +22,7 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.asyncio
 
 TASK_ID = "T-1"
+OLDER_SCHEMA_VERSION = KNOWN_SCHEMA_VERSION - 1
 SESSION_ID_FORMAT = "#{session_id}"
 
 
@@ -97,3 +100,28 @@ async def test_restart_replaces_an_idle_engine_and_starts_one_when_none_runs(
         assert "Engine started" in stdout
         assert await _session_id(tmux_server, session) != stale_session_id
         assert project.engine_pid() is not None
+
+
+async def test_restart_migrates_a_database_an_older_release_left(
+    tmp_path: Path, tmux_server: TmuxServer
+) -> None:
+    async with engine_project(tmp_path, tmux_server) as project:
+        await _start_project(project)
+        await project.cli("stop")
+        database = state_db_path(project.root)
+        for leftover in (
+            database,
+            database.with_name("state.db-wal"),
+            database.with_name("state.db-shm"),
+        ):
+            leftover.unlink(missing_ok=True)
+        database_at_schema(database, OLDER_SCHEMA_VERSION)
+
+        code, _, stderr = await project.run("status")
+        stdout = await project.cli("restart")
+
+        assert code != 0
+        assert "shikiru restart" in " ".join(stderr.split())
+        assert "Engine started" in stdout
+        assert user_version(database) == KNOWN_SCHEMA_VERSION
+        assert (database.parent / "backups" / f"state-schema{OLDER_SCHEMA_VERSION}.db").is_file()

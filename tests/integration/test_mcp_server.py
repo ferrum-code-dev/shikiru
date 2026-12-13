@@ -55,7 +55,7 @@ async def test_mcp_escalation_tools_return_agent_options_and_resolutions_as_json
 ) -> None:
     project_root = write_minimal_project(tmp_path)
     services = build_operator(project_root, load_settings(project_root))
-    connection = Database(state_db_path(project_root)).connect()
+    connection = Database(state_db_path(project_root)).connect_and_migrate()
     try:
         clock = FakeClock(LONG_AGO)
         task = seed_task(connection, clock, title="decide")

@@ -98,7 +98,7 @@ async def _engine(
         tmux=tmux,
         registry=build_registry(),
     )
-    connection = Database(tmp_path / ".shikiru" / "state.db").connect()
+    connection = Database(tmp_path / ".shikiru" / "state.db").connect_and_migrate()
     engine_task = asyncio.create_task(engine.run())
     try:
         yield _Project(clock, TaskStore(connection, clock), CommandQueue(connection, clock))

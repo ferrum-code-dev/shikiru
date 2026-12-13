@@ -16,7 +16,7 @@ from shikiru.plugins.agents.codex.options import DANGEROUS_BYPASS_FLAG
 from tests.e2e.real_agent_config import REAL_ROLE_LADDERS
 from tests.support.e2e_attempts import AttemptRecord, total_cost
 from tests.support.e2e_provenance import source_state, tool_versions
-from tests.support.project_dir import E2E_PROJECTS_PARENT
+from tests.support.e2e_root import E2E_PROJECTS_PARENT
 
 if TYPE_CHECKING:
     from datetime import datetime

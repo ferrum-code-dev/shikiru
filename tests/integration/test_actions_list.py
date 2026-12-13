@@ -805,7 +805,7 @@ async def test_standalone_project_actions_start_stop_and_report_start_failure(
 
 def _seed_dashboard_decision_state(root: Path, clock: FakeClock) -> tuple[StateReader, str]:
     database = Database(state_db_path(root))
-    connection = database.connect()
+    connection = database.connect_and_migrate()
     task = seed_task(connection, clock, title=_TASK_IN_DECISION, mode=Mode.IMPLEMENT)
     runs = RunStore(connection, clock)
     panes: dict[Role, str] = {}

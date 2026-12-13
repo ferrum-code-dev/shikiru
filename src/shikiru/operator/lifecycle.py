@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     OperatorFactory = Callable[[Path, Settings], OperatorServices]
     PluginValidator = Callable[[Settings], Awaitable[None]]
     EngineState = Callable[[Path], bool]
+    StateMigrator = Callable[[Path], None]
 
 PACKAGE_NAME = "shikiru"
 DISTRIBUTION_NAME = "shikiru-cli"
@@ -86,17 +87,25 @@ class ProjectLifecycle:
         session: SessionView,
         clock: Clock,
         operator_factory: OperatorFactory,
+        restart_operator_factory: OperatorFactory,
         plugin_validator: PluginValidator,
         engine_up: EngineState,
+        state_migrator: StateMigrator,
     ) -> None:
-        """Store process, tmux, state-service and validation boundaries."""
+        """Store process, tmux, state-service, validation and migration boundaries.
+
+        `operator_factory` serves the state database at the current schema. The restart factory
+        serves it while an engine that runs on an older schema is stopped.
+        """
         self._runner = runner
         self._tmux = tmux
         self._session = session
         self._clock = clock
         self._operator_factory = operator_factory
+        self._restart_operator_factory = restart_operator_factory
         self._plugin_validator = plugin_validator
         self._engine_up = engine_up
+        self._state_migrator = state_migrator
 
     async def start(
         self,
@@ -158,6 +167,18 @@ class ProjectLifecycle:
         kill_session: bool,
     ) -> Ack:
         """Stop a running engine and optionally remove its tmux session."""
+        return await self._stop(
+            root, overrides, kill_session=kill_session, operator_factory=self._operator_factory
+        )
+
+    async def _stop(
+        self,
+        root: Path,
+        overrides: Sequence[str],
+        *,
+        kill_session: bool,
+        operator_factory: OperatorFactory,
+    ) -> Ack:
         settings = load_settings(root, overrides)
         target = exact_target(session_name(settings.project.name))
         if not self._engine_up(root):
@@ -169,7 +190,7 @@ class ProjectLifecycle:
                 result={"stopped": False},
                 message="engine already stopped",
             )
-        services = self._operator_factory(root, settings)
+        services = operator_factory(root, settings)
         try:
             ack = await services.commands.stop_engine()
         finally:
@@ -195,8 +216,11 @@ class ProjectLifecycle:
     ) -> RestartResult:
         """Stop the engine, refusing while tasks run unless forced, then start it again.
 
-        With `kill_session`, the tmux session is closed once the stop is confirmed (or at once
-        when no engine runs) and a fresh one is created. A failed stop leaves the session alone.
+        The check for running tasks and the stop use the schema the running engine has, so a
+        refused restart leaves the state database unmigrated. The database is migrated once the
+        old engine has released its lock, just before the new engine starts. With `kill_session`,
+        the tmux session is closed once the stop is confirmed (or at once when no engine runs) and
+        a fresh one is created. A failed stop leaves the session alone.
         """
         settings = load_settings(root, overrides)
         restarted = self._engine_up(root)
@@ -204,14 +228,20 @@ class ProjectLifecycle:
             running = self._running_task_ids(root, settings)
             if running:
                 raise RestartRefusedError(running)
-        ack = await self.stop(root, overrides, kill_session=kill_session)
+        ack = await self._stop(
+            root,
+            overrides,
+            kill_session=kill_session,
+            operator_factory=self._restart_operator_factory,
+        )
         if ack.status is not AckStatus.DONE:
             raise ShikiruError(ack.message or STOP_NOT_CONFIRMED_MESSAGE)
+        self._state_migrator(root)
         started = await self.start(root, overrides, attach=False)
         return RestartResult(restarted=restarted, engine=started.engine, session=started.session)
 
     def _running_task_ids(self, root: Path, settings: Settings) -> list[str]:
-        services = self._operator_factory(root, settings)
+        services = self._restart_operator_factory(root, settings)
         try:
             tasks = services.queries.list_tasks(statuses=RESTART_BLOCKING_STATUSES)
         finally:

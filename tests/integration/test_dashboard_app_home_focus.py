@@ -177,7 +177,7 @@ async def test_focus_keeps_selected_task_and_reading_position_after_reorder(
             anchor_before = visible_anchor()
             moved = tasks[5]
             await wait_until(clock.has_pending_sleep, timeout=UI_WAIT_SECONDS)
-            writer = database.connect()
+            writer = database.connect_and_migrate()
             try:
                 TaskStore(writer, clock).set_priority(moved.id, 9)
             finally:

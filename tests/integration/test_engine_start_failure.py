@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from shikiru.bootstrap import build_operator
+from shikiru.bootstrap import build_operator, migrate_state_database
 from shikiru.engine.daemon import engine_is_running
 from shikiru.operator.lifecycle import EngineExitedError, ProjectLifecycle
 from shikiru.paths import engine_lock_path, engine_output_path, state_db_path
@@ -78,8 +78,10 @@ async def test_start_fails_with_the_engine_exit_when_the_engine_dies_at_start(
         session=SessionView(tmux),
         clock=clock,
         operator_factory=build_services,
+        restart_operator_factory=build_services,
         plugin_validator=accept_plugins,
         engine_up=lambda root: engine_is_running(engine_lock_path(root)),
+        state_migrator=migrate_state_database,
     )
 
     starting = asyncio.create_task(lifecycle.start(prepared.root, (), attach=False))
