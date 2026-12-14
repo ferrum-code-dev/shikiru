@@ -71,11 +71,11 @@ def fetch_quotas_for_agent(connection: sqlite3.Connection, agent: str) -> list[Q
     The windows come from the agent-wide scope and every model-group scope of the agent, so
     a status report lists them under the agent's name.
     """
-    prefix = f"{agent}{QUOTA_SCOPE_SEPARATOR}%"
+    prefix = f"{agent}{QUOTA_SCOPE_SEPARATOR}"
     rows = connection.execute(
         "SELECT agent, window, used_pct, resets_at, observed_at "
-        "FROM quotas WHERE agent = ? OR agent LIKE ? ORDER BY agent, window",
-        (agent, prefix),
+        "FROM quotas WHERE agent = ? OR substr(agent, 1, ?) = ? ORDER BY agent, window",
+        (agent, len(prefix), prefix),
     ).fetchall()
     return [_row_to_quota_window(row) for row in rows]
 
