@@ -1073,15 +1073,20 @@ async def test_cli_ls_keeps_healthy_json_rows_and_reports_unavailable_projects(
             "escalated": 0,
         }
     ]
-    assert unavailable_session in structured.stderr
-    assert str(unavailable) in structured.stderr
-    assert "tmux kill-session" in structured.stderr
-    assert "shikiru --project" in structured.stderr
     diagnostic_id = await Tmux(
         tmux_server.runner, socket=tmux_server.socket_name, env=tmux_server.env
     ).session_id(unavailable_session)
-    assert f"Tmux ID: {diagnostic_id}" in structured.stderr
-    assert f"tmux kill-session -t '{diagnostic_id}'" in structured.stderr
+    [failure] = json.loads(structured.stderr)
+    assert failure["error"] == "session_unavailable"
+    assert failure["session"] == unavailable_session
+    assert failure["tmux_id"] == diagnostic_id
+    assert failure["project_dir"] == str(unavailable)
+    assert failure["reason"]
+    assert failure["note"]
+    assert failure["hints"] == [
+        shlex.join(("tmux", "kill-session", "-t", diagnostic_id)),
+        shlex.join(("shikiru", "--project", str(unavailable), "init")),
+    ]
     assert human.exit_code == EXIT_GENERIC_ERROR
     assert healthy_session in human.stdout
     assert str(healthy) in human.stdout
@@ -1097,8 +1102,10 @@ async def test_cli_ls_keeps_healthy_json_rows_and_reports_unavailable_projects(
 
     assert all_unavailable.exit_code == EXIT_GENERIC_ERROR
     assert json.loads(all_unavailable.stdout) == []
-    assert healthy_session in all_unavailable.stderr
-    assert unavailable_session in all_unavailable.stderr
+    failures = json.loads(all_unavailable.stderr)
+    assert sorted(failure["session"] for failure in failures) == sorted(
+        [healthy_session, unavailable_session]
+    )
 
 
 @pytest.mark.asyncio

@@ -10,8 +10,8 @@ import typer
 
 from shikiru.bootstrap import build_clock, build_operator
 from shikiru.cli.actions import Modifier, chosen_action
-from shikiru.cli.context import project_root, state_from
-from shikiru.cli.execution import emit_ack, emit_value, fail, run_async
+from shikiru.cli.context import project_root, state_from, state_with_json
+from shikiru.cli.execution import JSON_OPTION, emit_ack, emit_value, fail, run_async
 from shikiru.cli.render import task_renderable
 from shikiru.cli.task_render import task_list_renderable
 from shikiru.cli.wait import wait_for
@@ -154,10 +154,11 @@ def task_command(
             ),
         ),
     ] = None,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """List tasks, show one, or control it: --pause, --resume, --retry, --cancel, --wait."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         action = chosen_action(
             subject=task_id,
             actions={
@@ -191,4 +192,4 @@ def task_command(
         finally:
             services.close()
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)

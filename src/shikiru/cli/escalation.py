@@ -11,9 +11,9 @@ import typer
 from shikiru.agents.contracts import parse_rung
 from shikiru.bootstrap import build_clock, build_operator
 from shikiru.cli.actions import Modifier, chosen_action
-from shikiru.cli.context import project_root, state_from
+from shikiru.cli.context import project_root, state_from, state_with_json
 from shikiru.cli.escalation_render import escalation_list_renderable, escalation_renderable
-from shikiru.cli.execution import emit_ack, emit_value, fail, run_async
+from shikiru.cli.execution import JSON_OPTION, emit_ack, emit_value, fail, run_async
 from shikiru.cli.wait import wait_for
 from shikiru.config.loader import load_settings
 from shikiru.domain.commands import (
@@ -180,10 +180,11 @@ def escalation_command(
             ),
         ),
     ] = None,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """List open escalations, show one, or resolve it: --answer, --retry, --accept, --cancel."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         action = chosen_action(
             subject=escalation_id,
             actions={
@@ -224,4 +225,4 @@ def escalation_command(
         finally:
             services.close()
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)

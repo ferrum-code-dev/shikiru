@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -96,6 +96,11 @@ def state_from(context: typer.Context) -> CliState:
         message = "CLI context is not initialized"
         raise TypeError(message)
     return state
+
+
+def state_with_json(state: CliState, json_output: bool) -> CliState:
+    """Return `state` with JSON output on when the command's own `--json` flag was given."""
+    return replace(state, json_output=state.json_output or json_output)
 
 
 def project_root(state: CliState, *, require_config: bool = True) -> Path:

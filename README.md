@@ -134,6 +134,10 @@ shikiru --project /path/to/project --set orchestration.max_parallel=1 start
 
 Details: [operator views](docs/design.md#operator-intervention-and-views) and [CLI examples](docs/design/references/cli-output-examples.html).
 
+### JSON output
+
+`--json` works before or after the command name of every command with JSON output. Results go to stdout as JSON. A failure goes to stderr as JSON with the kind (`error`), `message`, `exit_code` and `hints`, the repair commands the text output shows. The exit code is unchanged. See the [JSON error contract](docs/design.md#json-error-contract).
+
 ### Remote hosts
 
 `--host HOST` is a global option like `--project`.

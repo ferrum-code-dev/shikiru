@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, NoReturn
 import typer
 from pydantic import BaseModel
 
+from shikiru.cli.json_error import emit_json_error, error_payload
 from shikiru.cli.render import ack_renderable, error_renderable
 from shikiru.errors import EXIT_COMMAND_REJECTED
 from shikiru.operator.commands import Ack, AckStatus
@@ -22,10 +23,17 @@ if TYPE_CHECKING:
     from shikiru.cli.context import CliState
     from shikiru.errors import ShikiruError
 
+JSON_OPTION = typer.Option(
+    "--json", help="Print machine-readable JSON. [bold]Default:[/] human-readable output."
+)
 
-def fail(error: ShikiruError) -> NoReturn:
-    """Print `error` to stderr and exit with its code."""
-    human_console(stderr=True).print(error_renderable(error))
+
+def fail(error: ShikiruError, *, json_output: bool) -> NoReturn:
+    """Report `error` on stderr, as JSON under `--json`, and exit with its code."""
+    if json_output:
+        emit_json_error(error_payload(error))
+    else:
+        human_console(stderr=True).print(error_renderable(error))
     raise typer.Exit(code=error.exit_code)
 
 
