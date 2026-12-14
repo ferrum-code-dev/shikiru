@@ -41,6 +41,9 @@ _OUTCOME_FIELD = "outcome"
 _DETAIL_FIELD = "detail"
 _EXIT_CODE_FIELD = "exit_code"
 _EXIT_LABEL = "exit"
+_TURN_ENDED = "turn ended"
+_TURN_ENDED_STOPPED = "turn ended (stopped)"
+_STOPPED_FIELD = "stopped"
 
 
 class UnknownViewSignalError(ValueError):
@@ -171,8 +174,9 @@ def _evidence_fault(row: ViewRow) -> Text:
     return Text(f"{GLYPH_ESCALATED} {row['message']}", style=ALERT_COLOR)
 
 
-def _turn_ended(_row: ViewRow) -> Text:
-    return Text(f"{GLYPH_DONE} turn ended", style=STYLE_DIM)
+def _turn_ended(row: ViewRow) -> Text:
+    label = _TURN_ENDED_STOPPED if row.get(_STOPPED_FIELD) else _TURN_ENDED
+    return Text(f"{GLYPH_DONE} {label}", style=STYLE_DIM)
 
 
 def _turn_failed(row: ViewRow) -> Text:

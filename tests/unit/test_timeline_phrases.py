@@ -7,6 +7,7 @@ from shikiru.domain.timeline_phrases import (
     GLYPH_ALARM,
     GLYPH_ATTENTION,
     GLYPH_FAIL,
+    GLYPH_OK,
     Phrase,
     Tone,
     event_phrase,
@@ -117,6 +118,18 @@ SIGNAL_ROWS: list[tuple[str, str, dict[str, object], Phrase | None]] = [
         "TurnFailed",
         {"kind": "quota", "message": "limit reached"},
         Phrase("quota: limit reached", GLYPH_FAIL, Tone.FAILURE),
+    ),
+    (
+        "self-ended-turn-is-plain",
+        "TurnEnded",
+        {"last_message": "done", "stopped": False},
+        Phrase("turn ended · done", GLYPH_OK, Tone.SUCCESS),
+    ),
+    (
+        "report-stopped-turn-is-marked",
+        "TurnEnded",
+        {"last_message": "done", "stopped": True},
+        Phrase("turn ended (stopped) · done", GLYPH_OK, Tone.SUCCESS),
     ),
     ("unknown-signal-is-visible", "FutureSignal", {}, Phrase("FutureSignal")),
     (

@@ -60,6 +60,8 @@ _LIST_SEPARATOR = ", "
 _EXIT_LABEL = "exit"
 _SUCCESS_EXIT_CODE = 0
 _TURN_ENDED_LABEL = "turn ended"
+_TURN_ENDED_STOPPED_LABEL = "turn ended (stopped)"
+_STOPPED_FIELD = "stopped"
 _TASK_ID_SEPARATOR = " "
 _DETAIL_FIELDS = ("command", "file_path", "path", "pattern", "url", "query")
 _TOOL_KIND_VERBS: dict[str, str] = {
@@ -273,9 +275,8 @@ def signal_phrase(signal: str, data: Mapping[str, object]) -> Phrase | None:
     if signal == SIGNAL_TOOL_FINISHED:
         return _tool_finished(data)
     if signal == SIGNAL_TURN_ENDED:
-        return Phrase(
-            _joined(_TURN_ENDED_LABEL, _message_text(data, "last_message")), GLYPH_OK, Tone.SUCCESS
-        )
+        label = _TURN_ENDED_STOPPED_LABEL if data.get(_STOPPED_FIELD) else _TURN_ENDED_LABEL
+        return Phrase(_joined(label, _message_text(data, "last_message")), GLYPH_OK, Tone.SUCCESS)
     if signal == SIGNAL_TURN_FAILED:
         return Phrase(
             f"{data.get('kind')}: {_message_text(data, 'message')}", GLYPH_FAIL, Tone.FAILURE

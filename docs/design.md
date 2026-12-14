@@ -102,7 +102,10 @@ does not end within `shutdown_seconds` of the stop, shutdown is unconfirmed: the
 stalled and the report is not consumed, so the existing recovery path continues the work. An
 invalid, partial or stale report never triggers the stop: the turn continues, stalls, nudges or
 fails as before. An error from stopping propagates as the turn's error. The session stays
-resumable.
+resumable. When shutdown is confirmed and the agent sent no terminal signal, the engine records
+the synthetic end in the role view log as a stopped turn, rendered as `turn ended (stopped)` to
+tell it apart from a turn the agent ended itself as `turn ended`; a turn whose shutdown is not
+confirmed stays stalled and is not marked ended.
 
 Stopping is graceful for 10 seconds and then forcible. It ends the agent's process group, but a
 detached subprocess that left the group is not guaranteed to be cleaned up, and a detached
