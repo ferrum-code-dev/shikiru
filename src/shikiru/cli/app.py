@@ -35,16 +35,26 @@ from shikiru.cli.context import (
     project_root,
     selected_project_dir,
     state_from,
+    state_with_json,
 )
 from shikiru.cli.escalation import escalation_command
-from shikiru.cli.execution import emit_ack, emit_value, fail, run_async
+from shikiru.cli.execution import JSON_OPTION, emit_ack, emit_value, fail, run_async
+from shikiru.cli.json_error import (
+    emit_json_error,
+    has_json,
+    parse_remote_diagnostics,
+    remote_error_payloads,
+    session_payload,
+    setup_failed_payload,
+)
+from shikiru.cli.json_group import JsonTyperGroup
 from shikiru.cli.remote import dispatch_to_host
 from shikiru.cli.render import (
     doctor_renderable,
-    error_renderable,
     init_renderable,
     init_wizard_result_renderable,
     missing_submit_request_renderable,
+    remote_diagnostics_renderable,
     restart_renderable,
     session_diagnostics_renderable,
     session_rows_renderable,
@@ -61,7 +71,6 @@ from shikiru.domain.tasks import Mode
 from shikiru.errors import (
     EXIT_GENERIC_ERROR,
     EXIT_USAGE_ERROR,
-    ProcessReplacementError,
     ShikiruError,
     UsageError,
 )
@@ -111,9 +120,6 @@ PROJECT_OPTION = typer.Option(
 HOST_OPTION = typer.Option(
     "--host",
     help="Run the command on this SSH host instead. [bold]Default:[/] this host.",
-)
-JSON_OPTION = typer.Option(
-    "--json", help="Print machine-readable JSON. [bold]Default:[/] human-readable output."
 )
 OVERRIDES_OPTION = typer.Option(
     "--set",
@@ -189,19 +195,20 @@ _configure_typer_help_palette()
 
 class SubmitCommand(TyperCommand):
     def parse_args(self, ctx: ClickContext, args: list[str]) -> list[str]:
+        json_requested = has_json(args)
         try:
             return super().parse_args(ctx, args)
         except MissingParameter as error:
             if error.param is None or error.param.name != SUBMIT_REQUEST_ARGUMENT_NAME:
                 raise
             state = ctx.find_root().obj
-            if not isinstance(state, CliState) or state.json_output:
+            if not isinstance(state, CliState) or state.json_output or json_requested:
                 raise
             human_console(stderr=True).print(missing_submit_request_renderable())
             raise typer.Exit(code=EXIT_USAGE_ERROR) from None
 
 
-app = typer.Typer(name=PACKAGE_NAME, no_args_is_help=True)
+app = typer.Typer(name=PACKAGE_NAME, no_args_is_help=True, cls=JsonTyperGroup)
 app.command(name="report", hidden=True)(report_command)
 app.command(name="task")(task_command)
 app.command(name="escalation")(escalation_command)
@@ -237,12 +244,8 @@ def main(
     if host is not None:
         try:
             dispatch_to_host(host, sys.argv)
-        except UsageError as error:
-            human_console(stderr=True).print(error_renderable(error))
-            raise typer.Exit(code=EXIT_USAGE_ERROR) from error
-        except ProcessReplacementError as error:
-            human_console(stderr=True).print(error_renderable(error))
-            raise typer.Exit(code=EXIT_GENERIC_ERROR) from error
+        except ShikiruError as error:
+            fail(error, json_output=json_output or has_json(sys.argv))
     overrides_tuple = tuple(overrides or ())
     context.obj = CliState(project, json_output, overrides_tuple, host=host)
 
@@ -261,9 +264,10 @@ def init(
             ),
         ),
     ] = False,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """Initialize a project from detected repositories, plugins and trackers."""
-    state = state_from(context)
+    state = state_with_json(state_from(context), json_output)
     wizard_result = None
     try:
         selected = selected_project_dir(state)
@@ -276,7 +280,7 @@ def init(
                 return
             config_path = wizard_result.config_path
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
     value = {"config": str(config_path)}
     wizard_failed = wizard_result is not None and (
         wizard_result.doctor_error is not None
@@ -295,7 +299,9 @@ def init(
             else init_wizard_result_renderable(wizard_result, console=console)
         )
         console.print(renderable)
-    if wizard_failed:
+    if wizard_result is not None and wizard_failed:
+        if state.json_output:
+            emit_json_error(setup_failed_payload(wizard_result))
         raise typer.Exit(code=EXIT_GENERIC_ERROR)
     if state.json_output:
         emit_value(
@@ -310,10 +316,11 @@ def start(
     context: typer.Context,
     *,
     attach: Annotated[bool, ATTACH_OPTION] = False,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """Validate config, start the detached engine and ensure its tmux session."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         root = project_root(state)
         result = run_async(
             build_lifecycle().start(
@@ -325,7 +332,7 @@ def start(
             )
         )
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
     emit_value(state, result, start_renderable(result))
 
 
@@ -334,14 +341,15 @@ def stop(
     context: typer.Context,
     *,
     kill_session: Annotated[bool, KILL_SESSION_OPTION] = False,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """Queue an orderly engine stop, optionally closing its tmux session."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         root = project_root(state)
         result = run_async(build_lifecycle().stop(root, state.overrides, kill_session=kill_session))
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
     emit_ack(state, result, stopping=True)
 
 
@@ -351,16 +359,17 @@ def restart(
     *,
     force: Annotated[bool, FORCE_OPTION] = False,
     kill_session: Annotated[bool, KILL_SESSION_OPTION] = False,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """Stop the engine if one runs, then start it again. `--kill-session` also replaces tmux."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         root = project_root(state)
         result = run_async(
             build_lifecycle().restart(root, state.overrides, force=force, kill_session=kill_session)
         )
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
     emit_value(state, result, restart_renderable(result))
 
 
@@ -371,13 +380,13 @@ def list_sessions(
     json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """List Shikiru project sessions visible on this host."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         lister, _ = build_session_tools(state.overrides)
         listing = run_async(lister.list_sessions())
     except ShikiruError as error:
-        fail(error)
-    if state.json_output or json_output:
+        fail(error, json_output=state.json_output)
+    if state.json_output:
         typer.echo(json.dumps([row.model_dump(mode="json") for row in listing.rows]))
     else:
         console = human_console()
@@ -389,7 +398,7 @@ def list_sessions(
                 unavailable=bool(listing.diagnostics),
             )
         )
-    _print_session_diagnostics(listing, None)
+    _print_session_diagnostics(listing, None, json_output=state.json_output)
     if listing.diagnostics:
         raise typer.Exit(code=EXIT_GENERIC_ERROR)
 
@@ -399,13 +408,13 @@ def attach(
     context: typer.Context,
 ) -> None:
     """Attach to the selected project's session or choose one from a numbered terminal list."""
+    state = state_from(context)
     try:
-        state = state_from(context)
         lister, attacher = build_session_tools(state.overrides)
         root = _attach_project_root(state)
-        run_async(_attach_from_cli(lister, attacher, root))
+        run_async(_attach_from_cli(lister, attacher, root, state.json_output))
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
 
 
 def _attach_project_root(state: CliState) -> Path | None:
@@ -425,9 +434,10 @@ async def _attach_from_cli(
     lister: SessionLister,
     attacher: SessionAttacher,
     root: Path | None,
+    json_output: bool,
 ) -> None:
     listing = await lister.list_sessions(project_dir=root)
-    _print_session_diagnostics(listing, None)
+    _print_session_diagnostics(listing, None, json_output=json_output)
     if not listing.rows:
         if listing.diagnostics:
             raise typer.Exit(code=EXIT_USAGE_ERROR)
@@ -445,13 +455,22 @@ async def _attach_from_cli(
     )
 
 
-def _print_session_diagnostics(listing: SessionListing, host: str | None) -> None:
+def _print_session_diagnostics(
+    listing: SessionListing, host: str | None, *, json_output: bool
+) -> None:
+    origin = os.environ.get(REMOTE_ORIGIN_HOST_ENV_VAR)
+    if json_output:
+        payloads = [
+            session_payload(diagnostic, remote_host=origin) for diagnostic in listing.diagnostics
+        ]
+        if listing.remote_diagnostics:
+            payloads.extend(remote_error_payloads(listing.remote_diagnostics, host))
+        if payloads:
+            emit_json_error(payloads)
+        return
     if listing.diagnostics:
         human_console(stderr=True).print(
-            session_diagnostics_renderable(
-                listing.diagnostics,
-                remote_host=os.environ.get(REMOTE_ORIGIN_HOST_ENV_VAR),
-            )
+            session_diagnostics_renderable(listing.diagnostics, remote_host=origin)
         )
     if listing.remote_diagnostics:
         typer.echo(
@@ -459,9 +478,13 @@ def _print_session_diagnostics(listing: SessionListing, host: str | None) -> Non
             "run any listed repair commands on that host:",
             err=True,
         )
-        typer.echo(listing.remote_diagnostics, err=True, nl=False)
-        if not listing.remote_diagnostics.endswith("\n"):
-            typer.echo(err=True)
+        entries = parse_remote_diagnostics(listing.remote_diagnostics)
+        if entries is None:
+            typer.echo(listing.remote_diagnostics, err=True, nl=False)
+            if not listing.remote_diagnostics.endswith("\n"):
+                typer.echo(err=True)
+        else:
+            human_console(stderr=True).print(remote_diagnostics_renderable(entries))
 
 
 @app.command(cls=SubmitCommand, epilog=REQUIRED_LEGEND)
@@ -515,10 +538,11 @@ def submit(
             help="Pin a rung using agent:model\\[:effort]. [bold]Default:[/] the project ladder.",
         ),
     ] = None,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """Queue one task and print its allocated `T-n` id."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         root = project_root(state)
         settings = load_settings(root, state.overrides)
         services = build_operator(root, settings)
@@ -537,7 +561,7 @@ def submit(
         finally:
             services.close()
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
     task_id = ack.result.get("task_id") if ack.result else None
     if not state.json_output:
         emit_ack(state, ack)
@@ -552,10 +576,11 @@ def status(
     context: typer.Context,
     *,
     watch: Annotated[bool, WATCH_OPTION] = False,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """Show engine, queue, task, escalation, usage and quota status."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         root = project_root(state)
         settings = load_settings(root, state.overrides)
         clock = build_clock()
@@ -574,7 +599,7 @@ def status(
         finally:
             services.close()
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
 
 
 @app.command()
@@ -582,14 +607,15 @@ def doctor(
     context: typer.Context,
     *,
     probe: Annotated[bool, PROBE_OPTION] = False,
+    json_output: Annotated[bool, JSON_OPTION] = False,
 ) -> None:
     """Check the environment, project configuration and configured agent plugins."""
+    state = state_with_json(state_from(context), json_output)
     try:
-        state = state_from(context)
         root = project_root(state)
         report = run_async(build_doctor(root).run(state.overrides, probe=probe))
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
     if state.json_output:
         typer.echo(report.model_dump_json())
     else:
@@ -602,13 +628,13 @@ def doctor(
 @app.command(name=CLI_ENGINE_COMMAND, hidden=True)
 def engine(context: typer.Context) -> None:
     """Run the engine daemon in the current process."""
+    state = state_from(context)
     try:
-        state = state_from(context)
         root = project_root(state)
         process = build_engine_process(root, load_settings(root, state.overrides))
         run_async(process.run())
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
 
 
 @app.command(name=CLI_DASH_COMMAND, hidden=True)
@@ -619,15 +645,15 @@ def dash(
     task: Annotated[str | None, typer.Option("--task")] = None,
 ) -> None:
     """Run the Textual dashboard process in a tmux pane."""
+    state = state_from(context)
     try:
-        state = state_from(context)
         root = project_root(state)
         if home == (task is not None):
             message = "dash requires exactly one of --home or --task"
             raise UsageError(message)
         run_async(run_dashboard(root, state.overrides, None if home else task))
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
 
 
 @app.command(hidden=True)
@@ -640,22 +666,22 @@ def palette(
     ] = None,
 ) -> None:
     """Run the operator palette for the invoking Shikiru tmux session."""
+    state = state_from(context)
     try:
-        state = state_from(context)
         project = state.project
         if project is None:
             project = os.environ.get(PROJECT_DIR_ENV_VAR)
         root = project_root(CliState(project, state.json_output, state.overrides))
         run_async(run_palette(root, state.overrides, origin_pane))
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
 
 
 @app.command(name="mcp")
 def mcp(context: typer.Context) -> None:
     """Run the FastMCP stdio server for this project."""
+    state = state_from(context)
     try:
-        state = state_from(context)
         root = project_root(state)
         server, services = build_mcp_server(root, state.overrides)
         try:
@@ -663,7 +689,7 @@ def mcp(context: typer.Context) -> None:
         finally:
             services.close()
     except ShikiruError as error:
-        fail(error)
+        fail(error, json_output=state.json_output)
 
 
 async def status_loop(

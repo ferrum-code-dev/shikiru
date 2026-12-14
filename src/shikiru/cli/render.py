@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from rich.cells import cell_len
 from rich.console import Console, Group
@@ -12,6 +12,7 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
+from shikiru.cli.json_error import HINTS_FIELD, MESSAGE_FIELD
 from shikiru.domain.caches import CacheEntryEffect
 from shikiru.domain.check_repair import CHECK_STAGE_LABELS, CheckRepairStage
 from shikiru.domain.escalation import escalation_reason_label
@@ -821,6 +822,43 @@ def session_diagnostics_renderable(
             Text(
                 f"Run the repair commands above on SSH host {remote_host}.",
                 style=SECONDARY_TEXT_COLOR,
+            )
+        )
+    return Group(*rows)
+
+
+REMOTE_DIAGNOSTIC_DETAILS = (
+    ("Session", "session"),
+    ("Tmux ID", "tmux_id"),
+    ("Project", "project_dir"),
+    ("Cause", "reason"),
+    ("Note", "note"),
+)
+
+
+def remote_diagnostics_renderable(entries: list[dict[str, object]]) -> RenderableType:
+    """Render failures a remote `ls` reported as JSON, with the same details as local ones."""
+    rows: list[RenderableType] = []
+    for entry in entries:
+        details = tuple(
+            (label, str(entry[key]))
+            for label, key in REMOTE_DIAGNOSTIC_DETAILS
+            if entry.get(key) is not None
+        )
+        repairs = tuple(
+            ("Command", "Run on the remote host.", str(command))
+            for command in cast("list[object]", entry.get(HINTS_FIELD, []))
+        )
+        rows.extend(
+            (
+                Text(""),
+                _outcome_renderable(
+                    str(entry[MESSAGE_FIELD]),
+                    GLYPH_STOPPED,
+                    ALERT_COLOR,
+                    details=details,
+                    repair=repairs,
+                ),
             )
         )
     return Group(*rows)

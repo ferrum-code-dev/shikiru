@@ -547,6 +547,12 @@ remote discovery and attachment, not a separate distributed scheduler. Discovery
 healthy sessions stay usable, and offers explicit repair actions without mutating project state.
 Shikiru admits one attached client per project session; direct raw tmux use is outside that policy.
 
+### JSON error contract
+
+Under `--json`, a command writes its result to stdout and each failure to stderr. A failure is one JSON object with `error` (the kind), `message` (the sentence the text output shows), `exit_code` (the process exit code) and `hints` (the repair commands the text output shows), plus kind-specific fields. The kind is the snake_case name of the error's exception class, so `UsageError` is `usage_error` and `NotInitialisedError` is `not_initialised_error`. Argument parsing failures (unknown options, missing arguments, invalid values) are `usage_error`; an exception no command handled is `unexpected_error`; an `init` whose Doctor checks fail is `setup_failed`, with `config` and `failed_checks`. `--host` validation fails with `usage_error` before ssh starts.
+
+`ls` writes one JSON array to stderr with an object per unavailable project, kind `session_unavailable`, carrying `session`, `tmux_id`, `project_dir`, `reason` and `note`. A remote listing adds `remote_host`. A host that predates these objects sent text, which becomes one `session_unavailable` object whose `message` is that text. Commands that already print their result on stdout, such as a rejected acknowledgement or a failing Doctor report, keep that output and print no stderr object. Every command with JSON output accepts `--json` before or after its name; successful stdout shapes, exit codes and human output are unchanged.
+
 ## Configuration, observability and extensions
 
 Configuration merges packaged defaults, project `.shikiru/config.toml` and invocation `--set`
