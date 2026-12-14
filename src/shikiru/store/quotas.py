@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from shikiru.agents.contracts import QuotaWindow
+from shikiru.agents.contracts import QUOTA_SCOPE_SEPARATOR, QuotaWindow
 from shikiru.store.database import (
     format_timestamp,
     parse_required_timestamp,
@@ -61,6 +61,21 @@ def fetch_quotas(connection: sqlite3.Connection, scope: str) -> list[QuotaWindow
     rows = connection.execute(
         "SELECT agent, window, used_pct, resets_at, observed_at FROM quotas WHERE agent = ?",
         (scope,),
+    ).fetchall()
+    return [_row_to_quota_window(row) for row in rows]
+
+
+def fetch_quotas_for_agent(connection: sqlite3.Connection, agent: str) -> list[QuotaWindow]:
+    """Read every quota window recorded for any scope of `agent`.
+
+    The windows come from the agent-wide scope and every model-group scope of the agent, so
+    a status report lists them under the agent's name.
+    """
+    prefix = f"{agent}{QUOTA_SCOPE_SEPARATOR}"
+    rows = connection.execute(
+        "SELECT agent, window, used_pct, resets_at, observed_at "
+        "FROM quotas WHERE agent = ? OR substr(agent, 1, ?) = ? ORDER BY agent, window",
+        (agent, len(prefix), prefix),
     ).fetchall()
     return [_row_to_quota_window(row) for row in rows]
 

@@ -29,7 +29,7 @@ from shikiru.store.quotas import (
     fetch_active_agent_blocks,
     fetch_agent_block,
     fetch_quota_scopes,
-    fetch_quotas,
+    fetch_quotas_for_agent,
 )
 from shikiru.store.runs import fetch_all_runs, fetch_runs_for_task, fetch_taken_over_roles_for_task
 from shikiru.store.tasks import (
@@ -238,8 +238,8 @@ class StateReader:
         return fetch_open_escalations(self._connection)
 
     def list_quotas(self, agents: Sequence[str]) -> dict[str, list[QuotaWindow]]:
-        """Read quota windows for each requested agent."""
-        return {agent: fetch_quotas(self._connection, agent) for agent in agents}
+        """Read quota windows for each requested agent, across all of its scopes."""
+        return {agent: fetch_quotas_for_agent(self._connection, agent) for agent in agents}
 
     def list_quota_agents(self) -> list[str]:
         """Read every agent with persisted quota windows, on any of its scopes."""

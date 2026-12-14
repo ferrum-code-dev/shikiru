@@ -205,7 +205,7 @@ class TurnMonitor:
                         tool_running=tool_running,
                     )
                     if terminal is not None:
-                        return terminal
+                        return await self._handle_terminal(agent.name, terminal)
                 if grace.expired(report_submitted):
                     return await self._stop_for_report(
                         turn,
@@ -287,7 +287,8 @@ class TurnMonitor:
         )
         if drained.timed_out:
             return await self._stalled(task, role)
-        return drained.terminal if drained.terminal is not None else TurnEnded(last_message)
+        result = drained.terminal if drained.terminal is not None else TurnEnded(last_message)
+        return await self._handle_terminal(agent.name, result)
 
     async def _drain_stopped_turn(
         self,
@@ -416,6 +417,16 @@ class TurnMonitor:
                     message=f"{scope} recovered",
                     data={SCOPE_KEY: scope},
                 )
+
+    async def _refresh_quota_after_turn(self, agent_name: str) -> None:
+        await self._quotas.probe_after_turn(agent_name)
+
+    async def _handle_terminal(
+        self, agent_name: str, terminal: TurnEnded | TurnFailed
+    ) -> TurnEnded | TurnFailed:
+        if isinstance(terminal, TurnEnded):
+            await self._refresh_quota_after_turn(agent_name)
+        return terminal
 
     async def _wait_for_signal(
         self, signal_task: asyncio.Task[AgentSignal], timeout: float
