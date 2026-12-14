@@ -223,7 +223,7 @@ class TurnRunner:
                 env=turn_environment(task, role, task_run_dir, self._settings.project.name),
                 session_id=selection.session_id,
                 usage=selection.run.usage,
-                on_process=self._monitor.process_recorder(task_run_dir, role),
+                on_process=self._process_recorder(task.id, task_run_dir, role),
                 billing_mode=selection.run.billing_mode,
                 context_window=self._windows.window(selection.rung.agent, selection.rung.model),
             )
@@ -288,6 +288,18 @@ class TurnRunner:
         if report is None:
             return None
         return Completed(report=report), turn_dir
+
+    def _process_recorder(
+        self, task_id: str, task_run_dir: Path, role: Role
+    ) -> Callable[[int], None]:
+        record_process = self._monitor.process_recorder(task_run_dir, role)
+
+        def on_process(pid: int) -> None:
+            if self._tasks.require(task_id).held:
+                raise TurnHeld
+            record_process(pid)
+
+        return on_process
 
     def _add_dirs(self) -> tuple[Path, ...]:
         """Return the extra writable directories for every turn, only when no trackers are set."""

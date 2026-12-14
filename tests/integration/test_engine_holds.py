@@ -13,7 +13,9 @@ from shikiru.domain.events import EventKind
 from shikiru.domain.reports import ReportKind
 from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import Hold, Mode, Role, Status, Step
+from shikiru.engine.turn_processes import turn_pid_path
 from shikiru.engine.turns import TurnHeld, TurnRequest
+from shikiru.paths import run_dir
 from shikiru.process import SubprocessRunner
 from shikiru.prompts.renderer import PromptName
 from shikiru.store.escalations import fetch_open_escalations
@@ -29,6 +31,7 @@ from tests.support.flow import (
     init_project_repo,
 )
 from tests.support.git_repo import GIT_COMMAND_TIMEOUT, commit_all
+from tests.support.handshake import fifo_writer, release_fifo
 from tests.support.waiting import MEDIUM_WAIT_SECONDS, finish_within, wait_until
 
 if TYPE_CHECKING:
@@ -158,13 +161,9 @@ async def test_a_pause_during_verify_stops_the_task_before_it_integrates(
     main_sha = await _main_sha(engine_env)
     flow_task = asyncio.create_task(flow_env.flow.run(task.id))
 
-    def verifying() -> bool:
-        started = flow_env.events.since(0, kinds=[EventKind.TURN_STARTED], task_id=task.id)
-        return any(event.data["step"] == Step.VERIFY.value for event in started)
-
-    await wait_until(verifying, timeout=_WAIT_SECONDS)
+    writer = await fifo_writer(release, _WAIT_SECONDS)
     engine_env.tasks.set_holds(task.id, frozenset({Hold.PAUSED}))
-    await asyncio.to_thread(release.write_text, "go")
+    release_fifo(writer, release)
     await finish_within(flow_task, timeout=_FLOW_TIMEOUT_SECONDS)
 
     held = engine_env.tasks.get(task.id)
@@ -193,10 +192,9 @@ async def test_a_pause_during_a_turn_without_a_valid_report_starts_no_nudge(
     )
     flow_env = build_flow(engine_env, flow_settings())
     flow_task = asyncio.create_task(flow_env.flow.run(task.id))
-    await wait_until(lambda: bool(_turn_started(flow_env, task, Step.IMPLEMENT)), _WAIT_SECONDS)
-
+    writer = await fifo_writer(release, _WAIT_SECONDS)
     engine_env.tasks.set_holds(task.id, frozenset({Hold.PAUSED}))
-    await asyncio.to_thread(release.write_text, "go")
+    release_fifo(writer, release)
     await finish_within(flow_task, timeout=_FLOW_TIMEOUT_SECONDS)
 
     assert flow_env.events.since(0, kinds=[EventKind.NUDGE], task_id=task.id) == []
@@ -239,6 +237,45 @@ async def test_a_hold_set_just_before_the_agent_process_spawns_starts_no_process
     assert run.session_id is None
 
 
+async def test_a_hold_set_while_the_agent_process_spawns_starts_no_process(
+    engine_env: EngineEnv, tmux_server: TmuxServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del tmux_server
+    await init_project_repo(engine_env.project_root)
+    task = await build_flow_task(engine_env, mode=Mode.IMPLEMENT)
+    turns = engine_env.turn_system.turns
+    selection = engine_env.turn_system.sessions.session_for(task, Role.IMPLEMENTER)
+    request = TurnRequest(
+        step=Step.IMPLEMENT,
+        iteration=1,
+        kind=ReportKind.IMPLEMENTATION,
+        template=PromptName.IMPLEMENT,
+        context={
+            "request": task.request,
+            "task_id": task.id,
+            "workspace": str(_worktree(engine_env, task)),
+            "trackers": [],
+            "reports": [],
+        },
+        facts="",
+    )
+    real_spawn = SubprocessRunner.spawn
+
+    async def pause_during_spawn(self: SubprocessRunner, *args: object, **kwargs: object) -> object:
+        engine_env.tasks.set_holds(task.id, frozenset({Hold.PAUSED}))
+        return await real_spawn(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SubprocessRunner, "spawn", pause_during_spawn)
+        with pytest.raises(TurnHeld):
+            await turns.run(task, Role.IMPLEMENTER, selection, request, on_nudge=lambda: None)
+
+    assert not turn_pid_path(run_dir(engine_env.project_root, task.id), Role.IMPLEMENTER).exists()
+    run = engine_env.runs.get_live(task.id, Role.IMPLEMENTER)
+    assert run is not None
+    assert run.session_id is None
+
+
 async def test_a_pause_during_a_conflict_turn_leaves_the_rebase_unfinished(
     engine_env: EngineEnv, tmux_server: TmuxServer, tmp_path: Path
 ) -> None:
@@ -257,10 +294,9 @@ async def test_a_pause_during_a_conflict_turn_leaves_the_rebase_unfinished(
     flow_env = build_flow(engine_env, flow_settings(), local_integration=True)
     main_sha = await _main_sha(engine_env)
     flow_task = asyncio.create_task(flow_env.flow.run(task.id))
-    await wait_until(lambda: bool(_turn_started(flow_env, task, Step.INTEGRATE)), _WAIT_SECONDS)
-
+    writer = await fifo_writer(release, _WAIT_SECONDS)
     engine_env.tasks.set_holds(task.id, frozenset({Hold.PAUSED}))
-    await asyncio.to_thread(release.write_text, "go")
+    release_fifo(writer, release)
     await finish_within(flow_task, timeout=_FLOW_TIMEOUT_SECONDS)
 
     assert await _GIT.is_rebase_in_progress(_worktree(engine_env, task))
