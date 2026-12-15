@@ -304,6 +304,40 @@ async def test_a_turn_ending_on_its_own_after_submitting_keeps_its_usage_and_mes
     assert signals[-2:] == ["UsageReported", "TurnEnded"]
 
 
+async def test_a_report_stopped_turn_is_marked_ended_in_the_view(
+    engine_env: EngineEnv, tmux_server: TmuxServer
+) -> None:
+    await init_project_repo(engine_env.project_root)
+    task = await build_flow_task(engine_env, mode=Mode.IMPLEMENT)
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept", **_LINGER}])
+    flow_env = build_flow(engine_env, _settings())
+
+    await finish_within(flow_env.flow.run(task.id), timeout=_FLOW_TIMEOUT_SECONDS)
+
+    view = view_log_path(run_dir(engine_env.project_root, task.id), Role.IMPLEMENTER.value)
+    rows = [json.loads(line) for line in view.read_text().splitlines()]
+    ended = [row for row in rows if row["signal"] == "TurnEnded"]
+    assert len(ended) == 1
+    assert ended[0].get("stopped") is True
+
+
+async def test_a_self_ended_turn_is_not_marked_stopped_in_the_view(
+    engine_env: EngineEnv, tmux_server: TmuxServer
+) -> None:
+    await init_project_repo(engine_env.project_root)
+    task = await build_flow_task(engine_env, mode=Mode.IMPLEMENT)
+    await set_role_script(tmux_server, Role.IMPLEMENTER, [{"kind": "accept"}])
+    flow_env = build_flow(engine_env, _settings(grace=_GRACE_SECONDS))
+
+    await finish_within(flow_env.flow.run(task.id), timeout=_FLOW_TIMEOUT_SECONDS)
+
+    view = view_log_path(run_dir(engine_env.project_root, task.id), Role.IMPLEMENTER.value)
+    rows = [json.loads(line) for line in view.read_text().splitlines()]
+    ended = [row for row in rows if row["signal"] == "TurnEnded"]
+    assert len(ended) == 1
+    assert not ended[0].get("stopped", False)
+
+
 async def test_a_stream_that_stays_open_after_the_stop_does_not_advance_on_the_report(
     engine_env: EngineEnv, tmux_server: TmuxServer, tmp_path: Path
 ) -> None:
@@ -325,3 +359,11 @@ async def test_a_stream_that_stays_open_after_the_stop_does_not_advance_on_the_r
         os.kill(int(holder_pid_file.read_text()), signal.SIGKILL)
 
     assert _turns_started(flow_env, task, Step.IMPLEMENT) == 2
+
+    view = view_log_path(run_dir(engine_env.project_root, task.id), Role.IMPLEMENTER.value)
+    rows = [json.loads(line) for line in view.read_text().splitlines()]
+    first_turn = [row for row in rows if row.get("turn", "").startswith("01-")]
+    assert not any(
+        row["signal"] == "TurnEnded" and row.get("stopped") is True for row in first_turn
+    )
+    assert not any(row["signal"] == "TurnEnded" for row in first_turn)

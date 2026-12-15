@@ -378,9 +378,14 @@ class EvidenceRecovered:
 
 @dataclass(frozen=True)
 class TurnEnded:
-    """A turn finished; `last_message` is the agent's final message for it."""
+    """A turn finished; `last_message` is the agent's final message for it.
+
+    `stopped` is true when the engine stopped the turn after its report instead of the
+    agent ending it itself.
+    """
 
     last_message: str
+    stopped: bool = False
 
 
 @dataclass(frozen=True)

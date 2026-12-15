@@ -287,8 +287,11 @@ class TurnMonitor:
         )
         if drained.timed_out:
             return await self._stalled(task, role)
-        result = drained.terminal if drained.terminal is not None else TurnEnded(last_message)
-        return await self._handle_terminal(agent.name, result)
+        if drained.terminal is None:
+            synthetic = TurnEnded(last_message, stopped=True)
+            self._append_view(run_dir, turn_dir, role, rung, synthetic)
+            return await self._handle_terminal(agent.name, synthetic)
+        return await self._handle_terminal(agent.name, drained.terminal)
 
     async def _drain_stopped_turn(
         self,
