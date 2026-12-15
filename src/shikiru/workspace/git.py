@@ -85,12 +85,6 @@ class LineChangeStats:
     untracked_paths: int
 
 
-@dataclass(frozen=True, slots=True)
-class _BranchOwnerReflog:
-    generation: tuple[str, str] | None
-    recreated: bool
-
-
 class Git:
     """A small, intention-revealing wrapper over the git CLI, always through `SubprocessRunner`."""
 
@@ -205,8 +199,7 @@ class Git:
                 message = f"branch ownership marker {marker} has no matching ref; inspect it first"
                 raise TaskBranchCollisionError(message)
             return None
-        reflog = await self._branch_owner_from_reflog(repo_dir, branch)
-        proof = reflog.generation
+        proof = await self._branch_owner_from_reflog(repo_dir, branch)
         try:
             data = _BRANCH_OWNER_ADAPTER.validate_json(marker.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -224,10 +217,12 @@ class Git:
             or not owner
             or not isinstance(generation, str)
             or not generation
-            or reflog.recreated
-            or (proof is not None and proof != (owner, generation))
+            or proof != (owner, generation)
         ):
-            message = f"branch ownership marker {marker} is invalid; inspect it before retrying"
+            message = (
+                f"branch ownership marker {marker} does not match the current ref generation; "
+                "inspect it before retrying"
+            )
             raise TaskBranchCollisionError(message)
         return owner
 
@@ -278,11 +273,8 @@ class Git:
         if owner is not None and owner != task_id:
             message = f"branch {branch} has an ownership marker for another task"
             raise TaskBranchCollisionError(message)
-        reflog = await self._branch_owner_from_reflog(repo_dir, branch)
-        proof = reflog.generation
+        proof = await self._branch_owner_from_reflog(repo_dir, branch)
         if proof is None:
-            if owner == task_id:
-                return
             proof = await self._bind_existing_branch_owner(
                 repo_dir, branch, task_id, worktree_path=worktree_path
             )
@@ -901,13 +893,15 @@ class Git:
         if await self.local_branch_sha(repo_dir, branch) != revision:
             message = f"branch {branch} changed while its ownership was being recorded"
             raise TaskBranchCollisionError(message)
-        reflog = await self._branch_owner_from_reflog(repo_dir, branch)
-        if reflog.generation != (task_id, generation) or reflog.recreated:
+        proof = await self._branch_owner_from_reflog(repo_dir, branch)
+        if proof != (task_id, generation):
             message = f"branch {branch} could not be bound to task {task_id} safely"
             raise TaskBranchCollisionError(message)
         return task_id, generation
 
-    async def _branch_owner_from_reflog(self, repo_dir: Path, branch: str) -> _BranchOwnerReflog:
+    async def _branch_owner_from_reflog(
+        self, repo_dir: Path, branch: str
+    ) -> tuple[str, str] | None:
         result = await self._run(
             repo_dir,
             "reflog",
@@ -924,11 +918,11 @@ class Git:
                 value = subject.removeprefix(_BRANCH_OWNER_REFLOG_PREFIX)
                 owner, separator, generation = value.partition(_BRANCH_OWNER_REFLOG_SEPARATOR)
                 if separator and owner and generation:
-                    return _BranchOwnerReflog((owner, generation), False)
-                return _BranchOwnerReflog(None, True)
+                    return owner, generation
+                return None
             if subject.startswith(_BRANCH_REFLOG_CREATED_PREFIX):
-                return _BranchOwnerReflog(None, True)
-        return _BranchOwnerReflog(None, False)
+                return None
+        return None
 
 
 def _namespace_conflicts(branch: str, names: tuple[str, ...]) -> tuple[str, ...]:
