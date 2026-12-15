@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,7 +48,11 @@ _BRANCH_OWNER_DIRECTORY = "shikiru-branch-owners"
 _BRANCH_OWNER_SUFFIX = ".json"
 _BRANCH_OWNER_TASK_KEY = "task_id"
 _BRANCH_OWNER_NAME_KEY = "branch"
+_BRANCH_OWNER_GENERATION_KEY = "ref_generation"
 _BRANCH_OWNER_REFLOG_PREFIX = "shikiru-task-branch-owner:"
+_BRANCH_OWNER_REFLOG_SEPARATOR = ":"
+_BRANCH_REFLOG_CREATED_PREFIX = "branch: Created from "
+_REFLOG_SUBJECT_FORMAT = "%gs"
 _BRANCH_OWNER_ADAPTER: TypeAdapter[dict[str, object]] = TypeAdapter(dict[str, object])
 
 _MERGE_BASE_IS_ANCESTOR = 0
@@ -189,21 +194,31 @@ class Git:
     async def branch_owner(self, repo_dir: Path, branch: str) -> str | None:
         """Read the durable task id that created `branch`, if ownership evidence exists."""
         marker = await self._branch_owner_path(repo_dir, branch)
+        if await self.local_branch_sha(repo_dir, branch) is None:
+            if marker.exists():
+                message = f"branch ownership marker {marker} has no matching ref; inspect it first"
+                raise TaskBranchCollisionError(message)
+            return None
+        proof = await self._branch_owner_from_reflog(repo_dir, branch)
         try:
             data = _BRANCH_OWNER_ADAPTER.validate_json(marker.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return await self._branch_owner_from_reflog(repo_dir, branch)
+            return proof[0] if proof is not None else None
         except (OSError, ValidationError) as error:
-            owner = await self._branch_owner_from_reflog(repo_dir, branch)
-            if owner is not None:
-                return owner
+            if proof is not None:
+                return proof[0]
             message = f"branch ownership marker {marker} is unreadable; inspect it before retrying"
             raise TaskBranchCollisionError(message) from error
         owner = data.get(_BRANCH_OWNER_TASK_KEY)
-        if data.get(_BRANCH_OWNER_NAME_KEY) != branch or not isinstance(owner, str) or not owner:
-            reflog_owner = await self._branch_owner_from_reflog(repo_dir, branch)
-            if reflog_owner is not None:
-                return reflog_owner
+        generation = data.get(_BRANCH_OWNER_GENERATION_KEY)
+        if (
+            data.get(_BRANCH_OWNER_NAME_KEY) != branch
+            or not isinstance(owner, str)
+            or not owner
+            or not isinstance(generation, str)
+            or not generation
+            or proof != (owner, generation)
+        ):
             message = f"branch ownership marker {marker} is invalid; inspect it before retrying"
             raise TaskBranchCollisionError(message)
         return owner
@@ -213,13 +228,14 @@ class Git:
     ) -> None:
         """Create a branch with owner evidence in the same ref transaction."""
         zero_oid = "0" * len(revision)
+        generation = uuid.uuid4().hex
         try:
             await self._run(
                 repo_dir,
                 "update-ref",
                 "--create-reflog",
                 "-m",
-                f"{_BRANCH_OWNER_REFLOG_PREFIX}{task_id}",
+                _branch_owner_reflog_message(task_id, generation),
                 f"refs/heads/{branch}",
                 revision,
                 zero_oid,
@@ -240,15 +256,40 @@ class Git:
                 raise TaskBranchCollisionError(message) from error
             raise
 
-    async def record_branch_owner(self, repo_dir: Path, branch: str, task_id: str) -> None:
-        """Record ownership after Git created the task branch, without replacing a marker."""
+    async def record_branch_owner(
+        self,
+        repo_dir: Path,
+        branch: str,
+        task_id: str,
+        *,
+        worktree_path: Path | None = None,
+    ) -> None:
+        """Persist current ref-generation proof, binding legacy refs only from their worktree."""
         marker = await self._branch_owner_path(repo_dir, branch)
-        marker.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
-        temporary = marker.with_name(f"{marker.name}.tmp")
         owner = await self.branch_owner(repo_dir, branch)
         if owner is not None and owner != task_id:
             message = f"branch {branch} has an ownership marker for another task"
             raise TaskBranchCollisionError(message)
+        proof = await self._branch_owner_from_reflog(repo_dir, branch)
+        if proof is None:
+            proof = await self._bind_existing_branch_owner(
+                repo_dir, branch, task_id, worktree_path=worktree_path
+            )
+        if proof[0] != task_id:
+            message = f"branch {branch} has ownership evidence for another task"
+            raise TaskBranchCollisionError(message)
+        await self._publish_branch_owner_marker(repo_dir, marker, branch, task_id, proof[1])
+
+    async def _publish_branch_owner_marker(
+        self,
+        repo_dir: Path,
+        marker: Path,
+        branch: str,
+        task_id: str,
+        generation: str,
+    ) -> None:
+        marker.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        temporary = marker.with_name(f"{marker.name}.tmp")
         try:
             data = _BRANCH_OWNER_ADAPTER.validate_json(marker.read_text(encoding="utf-8"))
         except FileNotFoundError, OSError, ValidationError:
@@ -257,11 +298,16 @@ class Git:
             if (
                 data.get(_BRANCH_OWNER_NAME_KEY) == branch
                 and data.get(_BRANCH_OWNER_TASK_KEY) == task_id
+                and data.get(_BRANCH_OWNER_GENERATION_KEY) == generation
             ):
                 temporary.unlink(missing_ok=True)
                 return
         content = json.dumps(
-            {_BRANCH_OWNER_TASK_KEY: task_id, _BRANCH_OWNER_NAME_KEY: branch},
+            {
+                _BRANCH_OWNER_TASK_KEY: task_id,
+                _BRANCH_OWNER_NAME_KEY: branch,
+                _BRANCH_OWNER_GENERATION_KEY: generation,
+            },
             sort_keys=True,
         )
         try:
@@ -288,6 +334,22 @@ class Git:
     async def remove_branch_owner(self, repo_dir: Path, branch: str, task_id: str) -> None:
         """Remove a task's branch marker after its owned ref has been deleted."""
         marker = await self._branch_owner_path(repo_dir, branch)
+        if await self.local_branch_sha(repo_dir, branch) is None:
+            try:
+                data = _BRANCH_OWNER_ADAPTER.validate_json(marker.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return
+            except (OSError, ValidationError) as error:
+                message = f"branch ownership marker {marker} is unreadable; inspect it first"
+                raise TaskBranchCollisionError(message) from error
+            if (
+                data.get(_BRANCH_OWNER_NAME_KEY) != branch
+                or data.get(_BRANCH_OWNER_TASK_KEY) != task_id
+            ):
+                message = f"task {task_id} cannot remove the ownership marker for {branch}"
+                raise TaskBranchCollisionError(message)
+            marker.unlink(missing_ok=True)
+            return
         owner = await self.branch_owner(repo_dir, branch)
         if owner is None:
             return
@@ -793,21 +855,69 @@ class Git:
             / f"{digest}{_BRANCH_OWNER_SUFFIX}"
         )
 
-    async def _branch_owner_from_reflog(self, repo_dir: Path, branch: str) -> str | None:
+    async def _bind_existing_branch_owner(
+        self,
+        repo_dir: Path,
+        branch: str,
+        task_id: str,
+        *,
+        worktree_path: Path | None,
+    ) -> tuple[str, str]:
+        if worktree_path is None:
+            message = f"branch {branch} has no ownership proof for task {task_id}"
+            raise TaskBranchCollisionError(message)
+        if (
+            not await self.worktree_exists(repo_dir, worktree_path)
+            or await self.head_branch(worktree_path) != branch
+        ):
+            message = f"branch {branch} is not checked out at {worktree_path}; inspect it first"
+            raise TaskBranchCollisionError(message)
+        revision = await self.local_branch_sha(repo_dir, branch)
+        if revision is None:
+            message = f"branch {branch} disappeared while its ownership was being recorded"
+            raise TaskBranchCollisionError(message)
+        generation = uuid.uuid4().hex
+        await self._run(
+            repo_dir,
+            "reflog",
+            "write",
+            f"{_HEADS_REF_PREFIX}{branch}",
+            revision,
+            revision,
+            _branch_owner_reflog_message(task_id, generation),
+            mutating=True,
+        )
+        if await self.local_branch_sha(repo_dir, branch) != revision:
+            message = f"branch {branch} changed while its ownership was being recorded"
+            raise TaskBranchCollisionError(message)
+        proof = await self._branch_owner_from_reflog(repo_dir, branch)
+        if proof != (task_id, generation):
+            message = f"branch {branch} could not be bound to task {task_id} safely"
+            raise TaskBranchCollisionError(message)
+        return task_id, generation
+
+    async def _branch_owner_from_reflog(
+        self, repo_dir: Path, branch: str
+    ) -> tuple[str, str] | None:
         result = await self._run(
             repo_dir,
             "reflog",
             "show",
-            "--format=%gs",
-            "-1",
+            f"--format={_REFLOG_SUBJECT_FORMAT}",
             f"refs/heads/{branch}",
             check=False,
         )
-        subject = result.stdout.strip()
-        if result.returncode != 0 or not subject.startswith(_BRANCH_OWNER_REFLOG_PREFIX):
+        if result.returncode != 0:
             return None
-        owner = subject.removeprefix(_BRANCH_OWNER_REFLOG_PREFIX)
-        return owner or None
+        for subject in result.stdout.splitlines():
+            if subject.startswith(_BRANCH_OWNER_REFLOG_PREFIX):
+                value = subject.removeprefix(_BRANCH_OWNER_REFLOG_PREFIX)
+                owner, separator, generation = value.partition(_BRANCH_OWNER_REFLOG_SEPARATOR)
+                if separator and owner and generation:
+                    return owner, generation
+            elif subject.startswith(_BRANCH_REFLOG_CREATED_PREFIX):
+                return None
+        return None
 
 
 def _namespace_conflicts(branch: str, names: tuple[str, ...]) -> tuple[str, ...]:
@@ -816,6 +926,10 @@ def _namespace_conflicts(branch: str, names: tuple[str, ...]) -> tuple[str, ...]
         for name in names
         if name == branch or name.startswith(f"{branch}/") or branch.startswith(f"{name}/")
     )
+
+
+def _branch_owner_reflog_message(task_id: str, generation: str) -> str:
+    return f"{_BRANCH_OWNER_REFLOG_PREFIX}{task_id}{_BRANCH_OWNER_REFLOG_SEPARATOR}{generation}"
 
 
 def _parse_numstat(output: str) -> tuple[set[str], int, int, int]:

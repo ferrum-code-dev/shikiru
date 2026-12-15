@@ -82,6 +82,7 @@ from shikiru.tmux.session import SessionView
 from shikiru.ui.stream import StreamLine
 from shikiru.ui.tokens import HOLD_COLOR, OPERATOR_COLOR
 from shikiru.view_log import CLI_VIEW_COMMAND, view_log_path
+from shikiru.workspace.git import Git
 from shikiru.workspace.github import GitHub, PullRequestState
 from shikiru.workspace.reports import load_turn_report
 from shikiru.workspace.roots import run_dir, task_root
@@ -100,6 +101,7 @@ from tests.support.engine import (
 )
 from tests.support.factories import CPU_UNCAPPED_PCT, TASK_CREATED_AT
 from tests.support.flow import init_project_repo
+from tests.support.git_repo import GIT_COMMAND_TIMEOUT
 from tests.support.github import MergeStyle, add_bare_remote, merge_on_remote
 from tests.support.permissions import requires_enforced_permissions
 from tests.support.spawn_hook import processes_in_flight
@@ -461,12 +463,9 @@ async def test_an_engine_error_in_a_task_escalates_it_and_the_daemon_keeps_runni
         RepoState(base="missing", base_ref="missing", base_sha="0" * 40, branch=_BROKEN_BRANCH),
     )
     runner = SubprocessRunner()
-    await runner.run(
-        ["git", "branch", _BROKEN_BRANCH, "HEAD"],
-        timeout=MEDIUM_WAIT_SECONDS,
-        cwd=tmp_path,
-        check=True,
-    )
+    git = Git(runner, command_timeout=GIT_COMMAND_TIMEOUT)
+    revision = await git.rev_parse(tmp_path, "HEAD")
+    await git.create_owned_branch(tmp_path, _BROKEN_BRANCH, revision, task.id)
     await task_root_builder(runner, tmp_path, RepoConfig()).build(
         task.id,
         task.title,

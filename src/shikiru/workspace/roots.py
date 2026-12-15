@@ -138,7 +138,7 @@ class TaskRootBuilder:
             await self._verify_existing_worktree(
                 task_id, root, branch, owner=owner, branch_owned=branch_owned
             )
-            await self._git.record_branch_owner(project, branch, task_id)
+            await self._git.record_branch_owner(project, branch, task_id, worktree_path=root)
             if seed_branch is not None:
                 await self._seed_trackers(root, branch, base_ref, seed_branch)
             return
@@ -151,7 +151,6 @@ class TaskRootBuilder:
                 root,
                 branch,
                 owner=owner,
-                branch_owned=branch_owned,
                 base_ref=base_ref,
                 seed_branch=seed_branch,
             )
@@ -192,17 +191,13 @@ class TaskRootBuilder:
         branch: str,
         *,
         owner: str | None,
-        branch_owned: bool,
         base_ref: str,
         seed_branch: str | None,
     ) -> None:
-        if owner is not None and owner != task_id:
-            message = f"branch {branch} is owned by task {owner}; inspect it before retrying"
-            raise TaskBranchCollisionError(message)
-        if owner is None and not branch_owned:
+        if owner != task_id:
             message = (
                 f"branch {branch} already exists without ownership evidence for {task_id}; "
-                "inspect the branch and worktree before retrying"
+                "inspect it before retrying"
             )
             raise TaskBranchCollisionError(message)
         if self._check_remote_branches:
@@ -213,7 +208,7 @@ class TaskRootBuilder:
             message = f"branch {branch} is checked out in another worktree; inspect it first"
             raise TaskBranchCollisionError(message)
         await self._git.worktree_add_existing_branch(self._project_root, root, branch)
-        await self._git.record_branch_owner(self._project_root, branch, task_id)
+        await self._git.record_branch_owner(self._project_root, branch, task_id, worktree_path=root)
         if seed_branch is not None:
             await self._seed_trackers(root, branch, base_ref, seed_branch)
 
@@ -237,7 +232,7 @@ class TaskRootBuilder:
         revision = await self._git.rev_parse(self._project_root, base_ref)
         await self._git.create_owned_branch(self._project_root, branch, revision, task_id)
         await self._git.worktree_add_existing_branch(self._project_root, root, branch)
-        await self._git.record_branch_owner(self._project_root, branch, task_id)
+        await self._git.record_branch_owner(self._project_root, branch, task_id, worktree_path=root)
         if seed_branch is not None:
             await self._seed_trackers(root, branch, base_ref, seed_branch)
 
@@ -276,6 +271,9 @@ class TaskRootBuilder:
             task.repo.branch,
             owner=owner,
             branch_owned=task.branch_owned,
+        )
+        await self._git.record_branch_owner(
+            self._project_root, task.repo.branch, task.id, worktree_path=root
         )
 
     async def _seed_trackers(
@@ -323,14 +321,15 @@ class TaskRootBuilder:
 
     async def _cleanup_branch(self, task_id: str, repo: RepoState, integrated: bool) -> None:
         project = self._project_root
-        owner = await self._git.branch_owner(project, repo.branch)
-        if owner is not None and owner != task_id:
-            message = f"task {task_id} cannot clean branch {repo.branch}, owned by {owner}"
-            raise TaskBranchCollisionError(message)
         if not await self._git.branch_exists(project, repo.branch):
-            if owner == task_id:
-                await self._git.remove_branch_owner(project, repo.branch, task_id)
+            await self._git.remove_branch_owner(project, repo.branch, task_id)
             return
+        owner = await self._git.branch_owner(project, repo.branch)
+        if owner != task_id:
+            message = (
+                f"task {task_id} cannot clean branch {repo.branch}; current ownership is ambiguous"
+            )
+            raise TaskBranchCollisionError(message)
         if not integrated and not await self._git.merge_base_is_ancestor(
             project, repo.branch, repo.base
         ):
@@ -345,6 +344,7 @@ class TaskRootBuilder:
         *,
         integrated: bool = False,
         keep_work: bool = False,
+        branch_owned: bool = False,
     ) -> Path | None:
         """Remove the task's worktree, its merged branch, and last its task root.
 
@@ -369,6 +369,19 @@ class TaskRootBuilder:
             if await self._git.worktree_exists(project, root):
                 if keep_work or await self._holds_unintegrated_work(root, repo):
                     return root
+                owner = await self._git.branch_owner(project, repo.branch)
+                removal_pending = await self._git.worktree_removal_pending(project, root)
+                if not (removal_pending and owner == task_id):
+                    await self._verify_existing_worktree(
+                        task_id,
+                        root,
+                        repo.branch,
+                        owner=owner,
+                        branch_owned=branch_owned,
+                    )
+                await self._git.record_branch_owner(
+                    project, repo.branch, task_id, worktree_path=root
+                )
                 await self._git.worktree_remove(project, root)
             await self._cleanup_branch(task_id, repo, integrated)
         if root.exists():

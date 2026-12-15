@@ -115,6 +115,39 @@ async def test_main_ticket_wins_over_context_tickets_and_is_persisted_with_reser
     assert saved.reserved_branch == reservation.branch
 
 
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Context ticket ABC-12 tracks a dependency.",
+        "Context tickets are ABC-12 and DEF-3 background work.",
+    ],
+)
+async def test_context_only_tickets_escalate_before_branch_reservation(
+    connection: Connection, tmp_path: Path, request_text: str
+) -> None:
+    project = tmp_path / "project"
+    await _git_project(project)
+    clock = FakeClock(START)
+    tasks = TaskStore(connection, clock)
+    task = seed_task(connection, clock, title="Update parser", request=request_text)
+    planner = TaskBranchReservation(
+        tasks=tasks,
+        git=Git(SubprocessRunner(), command_timeout=GIT_COMMAND_TIMEOUT),
+        project_root=project,
+        settings=_settings("feature/{jira_id}-{slug}"),
+        escalations=build_raiser(connection, clock, project),
+    )
+
+    reservation = await planner.reserve(task)
+
+    assert reservation is None
+    assert tasks.require(task.id).jira_id is None
+    assert tasks.require(task.id).reserved_branch is None
+    escalations = EscalationStore(connection, clock).list_open()
+    assert len(escalations) == 1
+    assert escalations[0].reason is EscalationReason.JIRA_IDENTIFICATION
+
+
 async def test_explicit_no_jira_ignores_context_ticket_in_initiating_request(
     connection: Connection, tmp_path: Path
 ) -> None:

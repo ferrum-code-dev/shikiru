@@ -96,6 +96,46 @@ async def test_build_recovers_its_owned_ref_created_before_worktree_registration
     assert await git.worktree_exists(project_root, task_root(project_root, _TASK_ID))
 
 
+async def test_external_branch_recreation_does_not_inherit_the_old_owner_marker(
+    tmp_path: Path,
+) -> None:
+    project_root = tmp_path / "project"
+    await _init_repo_with_commit(project_root)
+    runner = SubprocessRunner()
+    git = Git(runner, command_timeout=GIT_COMMAND_TIMEOUT)
+    builder = _builder(project_root)
+    state = await builder.build(_TASK_ID, _TASK_TITLE)
+    root = task_root(project_root, _TASK_ID)
+    await git.worktree_remove(project_root, root)
+    await runner.run(
+        ["git", "branch", "-D", state.branch],
+        timeout=MEDIUM_WAIT_SECONDS,
+        cwd=project_root,
+        check=True,
+    )
+    await runner.run(
+        ["git", "branch", state.branch, "main"],
+        timeout=MEDIUM_WAIT_SECONDS,
+        cwd=project_root,
+        check=True,
+    )
+    replacement_sha = await git.local_branch_sha(project_root, state.branch)
+
+    with pytest.raises(TaskBranchCollisionError, match="ownership marker"):
+        await git.branch_owner(project_root, state.branch)
+    with pytest.raises(TaskBranchCollisionError, match="ownership marker"):
+        await builder.build(
+            _TASK_ID,
+            _TASK_TITLE,
+            branch=state.branch,
+            branch_owned=True,
+        )
+    with pytest.raises(TaskBranchCollisionError, match="ownership marker"):
+        await builder.cleanup(_TASK_ID, state, integrated=True, branch_owned=True)
+
+    assert await git.local_branch_sha(project_root, state.branch) == replacement_sha
+
+
 async def test_build_recovers_its_worktree_before_repository_state_is_saved(
     tmp_path: Path,
 ) -> None:
@@ -496,8 +536,10 @@ async def test_build_finishes_tracker_seed_commit_after_an_interrupted_preparati
     root.parent.mkdir(parents=True)
     branch = branch_name(_TASK_ID, _TASK_TITLE)
     git = Git(runner, command_timeout=GIT_COMMAND_TIMEOUT)
-    await git.worktree_add(project_root, root, new_branch=branch, base="main")
-    await git.record_branch_owner(project_root, branch, _TASK_ID)
+    revision = await git.rev_parse(project_root, "main")
+    await git.create_owned_branch(project_root, branch, revision, _TASK_ID)
+    await git.worktree_add_existing_branch(project_root, root, branch)
+    await git.record_branch_owner(project_root, branch, _TASK_ID, worktree_path=root)
     patch = await git.diff_patch(project_root, "main...old-task", ("tasks.md",))
     await git.apply_patch(root, patch)
 

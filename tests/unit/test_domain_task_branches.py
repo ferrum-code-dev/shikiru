@@ -48,11 +48,25 @@ def test_jira_identification_uses_only_the_designated_initiating_ticket() -> Non
     assert identify_jira(request) == "ABC-12"
 
 
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Context ticket ABC-12 tracks a dependency.",
+        "Contextual issue DEF-3 is background.",
+        "Context tickets are ABC-12 and DEF-3.",
+        "For context: ABC-12 and DEF-3 track related work.",
+    ],
+)
+def test_contextual_tickets_never_decide_the_initiating_jira(request_text: str) -> None:
+    assert identify_jira(request_text) is None
+
+
 def test_jira_identification_accepts_a_sole_ticket_and_explicit_no_jira() -> None:
     assert identify_jira("Please implement ABC-12.") == "ABC-12"
     assert identify_jira("This request has an explicit NO-JIRA decision.") == NO_JIRA
     assert identify_jira("The task has no Jira ticket.") == NO_JIRA
     assert identify_jira("NO-JIRA applies; context ticket ABC-12 is not initiating.") == NO_JIRA
+    assert identify_jira("NO-JIRA applies; context tickets are ABC-12 and DEF-3.") == NO_JIRA
 
 
 def test_jira_identification_rejects_contradictory_no_jira_and_ticket_evidence() -> None:

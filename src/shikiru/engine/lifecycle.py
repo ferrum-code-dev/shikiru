@@ -54,7 +54,11 @@ class TaskFinisher:
         integrated = task.status is Status.DONE
         keep_work = integrated and await self._audit.holds_unpublished_work(task)
         kept = await self._roots.cleanup(
-            task.id, task.repo, integrated=integrated and not keep_work, keep_work=keep_work
+            task.id,
+            task.repo,
+            integrated=integrated and not keep_work,
+            keep_work=keep_work,
+            branch_owned=task.branch_owned,
         )
         self._finished_tasks.add(task.id)
         return kept
