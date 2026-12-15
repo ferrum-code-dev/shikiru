@@ -534,13 +534,13 @@ existing branch without ownership evidence, a namespace conflict, a branch check
 or an unavailable remote check is surfaced for inspection; Shikiru does not adopt, overwrite,
 delete or suffix it. Git records task ownership and a unique creation token in the branch reflog
 when it creates the ref, then Shikiru writes a durable marker with that token after worktree
-registration. The marker is accepted only while its token remains in the current ref's reflog, so
-deleting and recreating a same-named branch makes the old marker ambiguous. A restart can therefore
-recover an owned ref or worktree created before `RepoState` was saved, while an unowned or replaced
-ref stays ambiguous. Schema migration copies recorded task branches into the reservation fields and
-leaves historical Jira decisions unresolved. As with other schema changes, the engine migrates on
-`start` or `restart`, after backing up the prior database; other entry points require the engine
-restart first.
+registration. While the reflog contains ownership evidence, a newer branch-creation entry makes a
+same-named replacement ambiguous. If Git expires the reflog entries, the durable marker continues
+to identify the existing ref. A restart can therefore recover an owned ref or worktree created
+before `RepoState` was saved, while an unowned or visibly replaced ref stays ambiguous. Schema
+migration copies recorded task branches into the reservation fields and leaves historical Jira
+decisions unresolved. As with other schema changes, the engine migrates on `start` or `restart`,
+after backing up the prior database; other entry points require the engine restart first.
 
 ## Operator intervention and views
 
