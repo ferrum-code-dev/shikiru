@@ -532,16 +532,19 @@ changes. Existing task branches are never renamed because of a new template.
 Before creating a branch, Shikiru checks local refs and, in pull-request mode, remote refs. An
 existing branch without ownership evidence, a namespace conflict, a branch checked out elsewhere,
 or an unavailable remote check is surfaced for inspection; Shikiru does not adopt, overwrite,
-delete or suffix it. Git records task ownership and a unique creation token in the branch reflog
-when it creates the ref, then Shikiru writes a durable marker with that token after worktree
-registration. The marker is accepted only while its creation token remains in the current ref's
-reflog. A newer branch-creation entry or an expired/missing token makes the ref generation
-ambiguous, so Shikiru refuses to adopt or delete it and preserves the branch and worktree for
-inspection. A restart can recover an owned ref or worktree created before `RepoState` was saved
-while its generation evidence remains available. Schema migration copies recorded task branches
-into the reservation fields and leaves historical Jira decisions unresolved. As with other schema
-changes, the engine migrates on `start` or `restart`, after backing up the prior database; other
-entry points require the engine restart first.
+delete or suffix it. Before creating a task branch, Shikiru sets that ref's
+`gc.<ref>.reflogExpire` and `gc.<ref>.reflogExpireUnreachable` settings to `never` in the local Git
+configuration. This keeps its creation evidence through ordinary maintenance, even when the
+repository has shorter default retention. Git records task ownership and a unique creation token
+in the branch reflog when it creates the ref, then Shikiru writes a durable marker with that token
+after worktree registration. A newer branch-creation entry makes the ref generation ambiguous,
+so Shikiru refuses to adopt or delete it and preserves the branch and worktree for inspection. An
+explicit forced expiration can still erase the evidence; with no generation token available,
+Shikiru likewise refuses to adopt or delete the ref. A restart can recover an owned ref or worktree
+created before `RepoState` was saved while its generation evidence remains available. Schema
+migration copies recorded task branches into the reservation fields and leaves historical Jira
+decisions unresolved. As with other schema changes, the engine migrates on `start` or `restart`,
+after backing up the prior database; other entry points require the engine restart first.
 
 ## Operator intervention and views
 

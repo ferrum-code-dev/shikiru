@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 _TASK_ID = "T-1"
 _TASK_TITLE = "Add Retry to Parser!!"
 _REFLOG_SUBJECT_FORMAT = "%gs"
+_BRANCH_CREATED_REFLOG_PREFIX = "branch: Created from "
 
 
 def _builder(project_root: Path, repo: RepoConfig | None = None) -> TaskRootBuilder:
@@ -48,6 +49,24 @@ async def _init_repo_with_commit(project_root: Path) -> None:
 async def _expire_reflogs(runner: SubprocessRunner, project_root: Path) -> None:
     await runner.run(
         ["git", "reflog", "expire", "--expire=now", "--all"],
+        timeout=MEDIUM_WAIT_SECONDS,
+        cwd=project_root,
+        check=True,
+    )
+
+
+async def _expire_reflogs_with_configured_retention(
+    runner: SubprocessRunner, project_root: Path
+) -> None:
+    for key in ("gc.reflogExpire", "gc.reflogExpireUnreachable"):
+        await runner.run(
+            ["git", "config", "--local", key, "now"],
+            timeout=MEDIUM_WAIT_SECONDS,
+            cwd=project_root,
+            check=True,
+        )
+    await runner.run(
+        ["git", "reflog", "expire", "--all"],
         timeout=MEDIUM_WAIT_SECONDS,
         cwd=project_root,
         check=True,
@@ -116,6 +135,7 @@ async def test_build_recovers_its_owned_ref_created_before_worktree_registration
     branch = "feature/ABC-123-update-parser"
     revision = await git.rev_parse(project_root, "main")
     await git.create_owned_branch(project_root, branch, revision, _TASK_ID)
+    await _expire_reflogs_with_configured_retention(SubprocessRunner(), project_root)
 
     state = await _builder(project_root).build(_TASK_ID, _TASK_TITLE, branch=branch)
 
@@ -124,8 +144,13 @@ async def test_build_recovers_its_owned_ref_created_before_worktree_registration
     assert await git.worktree_exists(project_root, task_root(project_root, _TASK_ID))
 
 
+@pytest.mark.parametrize(
+    "force_expiration",
+    [False, True],
+    ids=["configured-retention", "forced-expiration"],
+)
 async def test_external_branch_recreation_does_not_inherit_the_old_owner_marker(
-    tmp_path: Path,
+    tmp_path: Path, *, force_expiration: bool
 ) -> None:
     project_root = tmp_path / "project"
     await _init_repo_with_commit(project_root)
@@ -147,8 +172,13 @@ async def test_external_branch_recreation_does_not_inherit_the_old_owner_marker(
         cwd=project_root,
         check=True,
     )
-    await _expire_reflogs(runner, project_root)
-    assert not await _branch_reflog_subjects(runner, project_root, state.branch)
+    if force_expiration:
+        await _expire_reflogs(runner, project_root)
+        assert not await _branch_reflog_subjects(runner, project_root, state.branch)
+    else:
+        await _expire_reflogs_with_configured_retention(runner, project_root)
+        subjects = await _branch_reflog_subjects(runner, project_root, state.branch)
+        assert subjects[0].startswith(_BRANCH_CREATED_REFLOG_PREFIX)
     replacement_sha = await git.local_branch_sha(project_root, state.branch)
 
     with pytest.raises(TaskBranchCollisionError, match="ownership marker"):
@@ -166,7 +196,37 @@ async def test_external_branch_recreation_does_not_inherit_the_old_owner_marker(
     assert await git.local_branch_sha(project_root, state.branch) == replacement_sha
 
 
-async def test_expired_owner_reflog_preserves_ambiguous_branch_and_worktree(
+async def test_normal_reflog_expiration_preserves_owned_task_recovery_and_cleanup(
+    tmp_path: Path,
+) -> None:
+    project_root = tmp_path / "project"
+    await _init_repo_with_commit(project_root)
+    runner = SubprocessRunner()
+    git = Git(runner, command_timeout=GIT_COMMAND_TIMEOUT)
+    builder = _builder(project_root)
+    state = await builder.build(_TASK_ID, _TASK_TITLE)
+    await _expire_reflogs_with_configured_retention(runner, project_root)
+    reflog = await _branch_reflog_subjects(runner, project_root, state.branch)
+    task = make_task(
+        id=_TASK_ID,
+        title=_TASK_TITLE,
+        repo=state,
+        reserved_branch=state.branch,
+        branch_owned=True,
+    )
+
+    assert reflog
+    await builder.verify_existing_task(task)
+    recovered = await builder.build(_TASK_ID, _TASK_TITLE, branch=state.branch, branch_owned=True)
+
+    assert recovered.branch == state.branch
+    assert await git.branch_owner(project_root, state.branch) == _TASK_ID
+    assert await builder.cleanup(_TASK_ID, state, integrated=True, branch_owned=True) is None
+    assert not await git.worktree_exists(project_root, task_root(project_root, _TASK_ID))
+    assert not await git.branch_exists(project_root, state.branch)
+
+
+async def test_forced_reflog_expiration_preserves_ambiguous_branch_and_worktree(
     tmp_path: Path,
 ) -> None:
     project_root = tmp_path / "project"

@@ -53,6 +53,9 @@ _BRANCH_OWNER_REFLOG_PREFIX = "shikiru-task-branch-owner:"
 _BRANCH_OWNER_REFLOG_SEPARATOR = ":"
 _BRANCH_REFLOG_CREATED_PREFIX = "branch: Created from "
 _REFLOG_SUBJECT_FORMAT = "%gs"
+_REFLOG_EXPIRATION_CONFIG_PREFIX = "gc."
+_REFLOG_EXPIRATION_CONFIG_SUFFIXES = (".reflogExpire", ".reflogExpireUnreachable")
+_REFLOG_EXPIRATION_NEVER = "never"
 _BRANCH_OWNER_ADAPTER: TypeAdapter[dict[str, object]] = TypeAdapter(dict[str, object])
 
 _MERGE_BASE_IS_ANCESTOR = 0
@@ -232,6 +235,7 @@ class Git:
         """Create a branch with owner evidence in the same ref transaction."""
         zero_oid = "0" * len(revision)
         generation = uuid.uuid4().hex
+        await self._preserve_branch_owner_reflog(repo_dir, branch)
         try:
             await self._run(
                 repo_dir,
@@ -273,6 +277,7 @@ class Git:
         if owner is not None and owner != task_id:
             message = f"branch {branch} has an ownership marker for another task"
             raise TaskBranchCollisionError(message)
+        await self._preserve_branch_owner_reflog(repo_dir, branch)
         proof = await self._branch_owner_from_reflog(repo_dir, branch)
         if proof is None:
             proof = await self._bind_existing_branch_owner(
@@ -857,6 +862,20 @@ class Git:
             / _BRANCH_OWNER_DIRECTORY
             / f"{digest}{_BRANCH_OWNER_SUFFIX}"
         )
+
+    async def _preserve_branch_owner_reflog(self, repo_dir: Path, branch: str) -> None:
+        ref = f"{_HEADS_REF_PREFIX}{branch}"
+        for suffix in _REFLOG_EXPIRATION_CONFIG_SUFFIXES:
+            key = f"{_REFLOG_EXPIRATION_CONFIG_PREFIX}{ref}{suffix}"
+            await self._run(
+                repo_dir,
+                "config",
+                "--local",
+                "--replace-all",
+                key,
+                _REFLOG_EXPIRATION_NEVER,
+                mutating=True,
+            )
 
     async def _bind_existing_branch_owner(
         self,
