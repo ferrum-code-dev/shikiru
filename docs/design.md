@@ -136,14 +136,10 @@ by any group block, so it is never a fallback while a group of that agent is blo
 reading's windows are stored under their group's scope. A block on a group is released only by a
 reading observed after it that covers that group's windows with none exhausted; a block on `agy` is
 released only when every group reports fresh, healthy windows. One probe reads an agent's blocked
-scopes together, so several blocks cost one `agy usage --json` read. A turn that fails for quota on
-an agent that splits its quota reads usage once, bounded by the probe timeout, before its block is
-set, so the exhausted windows and their reset time are stored; a failed read is recorded as a fault
-and the block is still set. After each successful turn on a split-quota agent the engine also reads
-usage once, bounded by the same timeout, and stores each group's windows under its group scope
-without clearing any block; a failed or timed-out read is recorded as a fault and never fails the
-turn. The status report shows all scopes of an agent under its name, so a normal turn leaves the
-Gemini and Claude/GPT windows visible and an exhausted turn leaves its used-up window and reset
+scopes together, so several blocks cost one `agy usage --json` read. The Antigravity CLI plugin
+reports its usage windows after each successful or quota-failed turn, as other agents do. A failed
+or timed-out usage read is recorded as an evidence fault and never fails the turn. The status
+report shows all scopes of an agent under its name, so a normal turn leaves the Gemini and Claude/GPT windows visible and an exhausted turn leaves its used-up window and reset
 time; per-scope reads for block logic stay scoped. A persisted quota block is a
 prediction, not a lock. While a task waits on a block, in a turn's
 quota wait or queued, including after an engine restart, the engine revalidates it every
@@ -639,9 +635,10 @@ Antigravity CLI's model-group windows come from `agy usage --json`, read by a pl
 They show as Limits rows: the agent's name on its own line, then each group as an indented header
 with its `5h` row followed by its `7d` row, and `usage unavailable` when a read fails. The
 popup reads them for display only and stores nothing; the quota probe above reads the same report
-while a block is in effect and after each successful turn, and stores each group's windows under
-its group scope. The saved windows are shown by the status report aggregated under the agent's
-name, while block reconciliation keeps reading them per scope.
+while a block is in effect. The plugin also reports those windows after successful or
+quota-failed turns, and the engine stores each group under its scope. The status report shows the
+saved windows aggregated under the agent's name, while block reconciliation keeps reading them
+per scope.
 An active quota block shows as a banner in the home usage section
 and in the expanded usage view, counting the tasks waiting on it; a queued task whose recorded wait
 reason is quota, or a running task in a mid-turn quota wait, carries an amber `quota` marker in the

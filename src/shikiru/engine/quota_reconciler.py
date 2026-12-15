@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from shikiru.agents.contracts import quota_probe_for, quota_scoping_for
@@ -28,7 +28,6 @@ if TYPE_CHECKING:
 
 QUOTA_REFRESH_SCOPE = "quota refresh"
 QUOTA_RELEASE_REASON = "newer quota reading shows available quota"
-EARLIEST_READING = datetime.min.replace(tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,51 +181,6 @@ class QuotaReconciler:
         task = self.request_refresh(scope, demanded_at=demanded_at)
         if task is not None:
             await asyncio.wait({task})
-
-    async def probe_exhausted(self, scope: str) -> None:
-        """Read the usage of the agent of `scope` once after a turn on `scope` ran out of quota.
-
-        Only an agent that splits its quota by scope is read, so the exhausted windows of each
-        group are stored before the block they justify; the other agents keep their behaviour.
-        A probe already running for the agent is awaited first. The read is bounded and isolated
-        like every probe, so a failure is recorded as a fault and changes no block.
-        """
-        agent = agent_of(scope)
-        plugin = self._agents.get(agent)
-        probe = quota_probe_for(plugin)
-        if probe is None or quota_scoping_for(plugin) is None:
-            return
-        async with self._faults.isolate(f"{QUOTA_REFRESH_SCOPE} {agent}"):
-            running = self._probes.get(agent)
-            if running is not None and not running.task.done():
-                await asyncio.wait({running.task})
-            reading = await self._read(agent, probe, EARLIEST_READING)
-            if reading is not None:
-                self.observe(agent, reading.windows)
-
-    async def probe_after_turn(self, scope: str) -> None:
-        """Read the usage of the agent of `scope` once after a successful turn.
-
-        Only an agent that splits its quota by scope is read. The returned windows are stored
-        under their group scopes for the status report without clearing any quota block or
-        changing rung choice. A probe already running for the agent is awaited first. The read
-        is bounded and isolated like every probe, so a failure never fails the turn.
-        """
-        agent = agent_of(scope)
-        plugin = self._agents.get(agent)
-        probe = quota_probe_for(plugin)
-        if probe is None or quota_scoping_for(plugin) is None:
-            return
-        async with self._faults.isolate(f"{QUOTA_REFRESH_SCOPE} {agent}"):
-            running = self._probes.get(agent)
-            if running is not None and not running.task.done():
-                await asyncio.wait({running.task})
-            reading = await self._read(agent, probe, EARLIEST_READING)
-            if reading is not None:
-                partitions = _partition(agent, reading.windows)
-                for scope_name, windows in partitions.items():
-                    for window in windows:
-                        self._quotas.record(scope_name, window)
 
     @property
     def probing(self) -> bool:
