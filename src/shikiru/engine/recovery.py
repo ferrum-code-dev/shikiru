@@ -96,8 +96,6 @@ class TurnRecovery:
         counters: TurnCounters,
     ) -> RecoveryStep:
         """Apply the recovery `domain.recovery.decide` chooses for `execution`'s failed result."""
-        if isinstance(execution.result, Failed) and execution.result.kind is FailureKind.QUOTA:
-            await self._reconciler.probe_exhausted(self._scopes.of(execution.rung))
         execution = self._with_known_reset(execution)
         result = execution.result
         if isinstance(result, Failed) and result.kind is FailureKind.AUTH:

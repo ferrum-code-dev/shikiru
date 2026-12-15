@@ -46,6 +46,7 @@ from shikiru.plugins.agents.agy.options import (
     auto_compact_override,
 )
 from shikiru.plugins.agents.agy.quota import GROUP_SCOPES, model_scope
+from shikiru.plugins.agents.agy.quota_turn import QuotaReportingTurn
 from shikiru.plugins.agents.agy.sandbox import sandboxed_args, takeover_roots
 from shikiru.plugins.agents.agy.turn import AgyTurnSequence
 from shikiru.plugins.agents.agy.usage import parse_usage_windows
@@ -121,7 +122,7 @@ class AgyAgent:
         return self._cached_model_catalog
 
     async def usage_limits(self) -> tuple[QuotaWindow, ...]:
-        """Return the model-group windows `agy usage --json` reports, for display only."""
+        """Return the model-group windows `agy usage --json` reports."""
         try:
             result = await self._runner.run(
                 USAGE_ARGV,
@@ -147,24 +148,11 @@ class AgyAgent:
         The engine calls it on a thread of its own, so the process is awaited there. A report
         that is not usable raises `ShikiruError`, so it never releases a block.
         """
-        try:
-            result = asyncio.run(
-                self._runner.run(
-                    USAGE_ARGV,
-                    timeout=USAGE_TIMEOUT_SECONDS,
-                    env=self._subprocess_environment(),
-                    check=True,
-                )
-            )
-        except FileNotFoundError as error:
-            raise ShikiruError(str(error)) from error
+        windows = asyncio.run(self.usage_limits())
         observed_at = self._clock.now()
         if observed_at <= since:
             return None
-        return QuotaReading(
-            windows=parse_usage_windows(result.stdout, observed_at),
-            observed_at=observed_at,
-        )
+        return QuotaReading(windows=windows, observed_at=observed_at)
 
     async def start_turn(self, spec: TurnSpec) -> Turn:
         """Start one fresh Antigravity CLI process-per-turn exchange."""
@@ -177,7 +165,9 @@ class AgyAgent:
         model_map = variant_to_base_map(catalog)
         window = await turn_window(spec, self._window_lookup)
         sequence = self.process_sequence(spec, prices=prices, model_map=model_map, window=window)
-        return await StreamingTurn.start(spec, self._runner, sequence)
+        return QuotaReportingTurn(
+            await StreamingTurn.start(spec, self._runner, sequence), self.usage_limits
+        )
 
     def process_sequence(
         self,

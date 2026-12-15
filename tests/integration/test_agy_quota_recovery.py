@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -15,12 +13,13 @@ from shikiru.agents.contracts import (
     QUOTA_WINDOW_SEVEN_DAY,
     RUNTIME_DEFAULT_MODEL,
     FailureKind,
+    QuotaReported,
     Rung,
+    TurnFailed,
     Usage,
 )
 from shikiru.agents.registry import AgentRegistry
 from shikiru.config.loader import load_settings
-from shikiru.domain.events import EventKind
 from shikiru.domain.ladder import pick_rung
 from shikiru.domain.recovery import QUOTA_MARGIN, Failed, TurnCounters
 from shikiru.domain.reports import ReportKind
@@ -34,11 +33,11 @@ from shikiru.store.events import EventLog
 from shikiru.store.quotas import QuotaStore
 from shikiru.store.tasks import TaskStore
 from tests.integration.fake_agy import install_fake_agy, install_fake_usage, record_invocations
+from tests.integration.test_agy_status_quotas import collect_turn
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.engine import build_reconciler, build_writer
 from tests.support.store import seed_task
-from tests.support.waiting import wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -160,6 +159,11 @@ async def _exhaust(
     install_fake_agy(tmp_path, monkeypatch)
     install_fake_usage(monkeypatch, stdout=usage)
     recovery, settings, reconciler = _recovery(connection, clock, tmp_path, ladder)
+    signals = await collect_turn(tmp_path, clock, monkeypatch, "quota exhausted")
+    assert isinstance(signals[-1], TurnFailed)
+    assert signals[-1].kind is FailureKind.QUOTA
+    assert isinstance(signals[-3], QuotaReported)
+    reconciler.observe("agy", signals[-3].windows)
     task = seed_task(connection, clock, title="quota recovery")
     turn_dir = tmp_path / "turn"
     turn_dir.mkdir(exist_ok=True)
@@ -226,43 +230,6 @@ async def test_exhausting_the_unknown_group_blocks_every_agy_rung(
     assert quotas.block_for(_AGENT_SCOPE) is not None
     assert step.escalation is EscalationReason.QUOTA_EXHAUSTED
     assert quotas.block_for(_CLAUDE_SCOPE) is None
-
-
-async def test_a_failed_post_exhaustion_read_is_a_fault_and_still_blocks_the_group(
-    connection: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = FakeClock(_START)
-    install_fake_agy(tmp_path, monkeypatch)
-    install_fake_usage(monkeypatch, stdout="", exit_code=1)
-    recovery, _, _ = _recovery(connection, clock, tmp_path, [_GEMINI, _CLAUDE])
-    task = seed_task(connection, clock, title="failed read")
-    turn_dir = tmp_path / "turn"
-    turn_dir.mkdir(exist_ok=True)
-    quotas = QuotaStore(connection)
-    events = EventLog(connection, clock)
-    recovering = asyncio.create_task(
-        recovery.recover(
-            task,
-            Step.IMPLEMENT,
-            Role.IMPLEMENTER,
-            _quota_failure(task.id, _GEMINI, turn_dir),
-            TurnCounters(),
-        )
-    )
-
-    await wait_until(
-        lambda: (
-            quotas.block_for(_GEMINI_SCOPE) is not None
-            and bool(events.since(0, kinds=[EventKind.ENGINE_FAULT]))
-        ),
-        timeout=_WAIT_SECONDS,
-    )
-    recovering.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await recovering
-
-    assert quotas.windows_for(_GEMINI_SCOPE) == []
-    assert len(events.since(0, kinds=[EventKind.ENGINE_FAULT])) == 1
 
 
 @pytest.mark.parametrize(

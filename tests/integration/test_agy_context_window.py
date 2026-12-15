@@ -195,7 +195,10 @@ async def test_the_first_turn_on_a_model_reports_its_window_and_its_last_calls_s
     assert _model_ids_set(log) == [_MODEL_ID]
     assert _usage_of(signals).context_used_pct == pytest.approx(_TURN_SHARE_PCT)
     assert _usage_of(signals).context_used_pct != pytest.approx(_CUMULATIVE_SHARE_PCT)
-    assert not any(isinstance(signal, EvidenceFault) for signal in signals)
+    assert not any(
+        isinstance(signal, EvidenceFault) and signal.scope == CONTEXT_WINDOW_SCOPE
+        for signal in signals
+    )
 
 
 @pytest.mark.asyncio
@@ -273,7 +276,11 @@ async def test_a_refused_model_switch_leaves_the_window_unknown_and_the_turn_com
     )
 
     assert not any(isinstance(signal, ContextWindowReported) for signal in signals)
-    faults = [signal for signal in signals if isinstance(signal, EvidenceFault)]
+    faults = [
+        signal
+        for signal in signals
+        if isinstance(signal, EvidenceFault) and signal.scope == CONTEXT_WINDOW_SCOPE
+    ]
     assert len(faults) == 1
     assert faults[0].message.startswith(_LOOKUP_PREFIX)
     assert faults[0].scope == CONTEXT_WINDOW_SCOPE
@@ -290,7 +297,11 @@ async def test_a_lookup_that_never_answers_is_stopped_and_its_session_removed(
     monkeypatch.setattr(window_module, "CONTEXT_WINDOW_TIMEOUT_SECONDS", _SHORT_TIMEOUT_SECONDS)
     signals, log, home = await _run(tmp_path, monkeypatch, _spec(tmp_path), acp_mode="hang")
 
-    faults = [signal for signal in signals if isinstance(signal, EvidenceFault)]
+    faults = [
+        signal
+        for signal in signals
+        if isinstance(signal, EvidenceFault) and signal.scope == CONTEXT_WINDOW_SCOPE
+    ]
     assert len(faults) == 1
     assert faults[0].message.startswith(_LOOKUP_PREFIX)
     assert faults[0].scope == CONTEXT_WINDOW_SCOPE

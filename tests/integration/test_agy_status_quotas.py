@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import json
-import pathlib
-import tempfile
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
+
+import pytest
 
 from shikiru.agents.contracts import (
     QUOTA_WINDOW_FIVE_HOUR,
     QUOTA_WINDOW_SEVEN_DAY,
-    Message,
+    AgentContext,
+    AgentSignal,
+    EvidenceFault,
+    EvidenceRecovered,
+    FailureKind,
+    QuotaReported,
     QuotaWindow,
     Rung,
     TurnEnded,
+    TurnFailed,
+    TurnSpec,
 )
 from shikiru.agents.registry import AgentRegistry
 from shikiru.config.loader import load_settings
 from shikiru.domain.events import EventKind
-from shikiru.domain.ladder import pick_rung
 from shikiru.domain.tasks import Role
 from shikiru.engine.agents import AgentPool
 from shikiru.engine.monitor import TurnMonitor
@@ -27,25 +33,24 @@ from shikiru.engine.quota_scopes import QuotaScopes
 from shikiru.engine.sessions import SessionManager
 from shikiru.engine.turn_processes import TurnProcesses
 from shikiru.operator.queries import OperatorQueries
+from shikiru.plugins.agents.agy.agent import create
 from shikiru.process import SubprocessRunner
 from shikiru.store.context_windows import ContextWindowStore
 from shikiru.store.events import EventLog
 from shikiru.store.quotas import QuotaStore, fetch_quotas, fetch_quotas_for_agent
 from shikiru.store.runs import RunStore
-from tests.integration.fake_agy import install_fake_agy, install_fake_usage, record_invocations
+from tests.integration.fake_agy import (
+    install_fake_agy,
+    install_fake_stream,
+    install_fake_usage,
+    record_invocations,
+)
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
-from tests.support.engine import (
-    NoopPaneDecorator,
-    build_reconciler,
-    create_running_task,
-)
-from tests.support.store import seed_task
+from tests.support.engine import NoopPaneDecorator, build_reconciler, create_running_task
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
     from shikiru.engine.quota_reconciler import QuotaReconciler
     from shikiru.store.reader import StateReader
@@ -101,7 +106,7 @@ def _reconciler(
 
 
 def test_status_lists_all_scopes_under_agent_name(
-    connection: Connection, reader: StateReader
+    connection: Connection, reader: StateReader, tmp_path: Path
 ) -> None:
     clock = FakeClock(_START)
     store = QuotaStore(connection)
@@ -139,7 +144,7 @@ def test_status_lists_all_scopes_under_agent_name(
         f"{_GEMINI_GROUP} 7d",
     ]
 
-    queries = _queries_for(reader, clock)
+    queries = _queries_for(reader, clock, tmp_path)
     _, status_quotas = queries.usage_and_quotas()
     assert sorted(w.name for w in status_quotas["agy"]) == names
     assert sorted(w.name for w in queries.status().quotas["agy"]) == names
@@ -149,8 +154,7 @@ def _window(name: str, used: float, observed: datetime) -> QuotaWindow:
     return QuotaWindow(name=name, used_pct=used, resets_at=None, observed_at=observed)
 
 
-def _queries_for(reader: StateReader, clock: FakeClock) -> OperatorQueries:
-    tmp = pathlib.Path(tempfile.mkdtemp())
+def _queries_for(reader: StateReader, clock: FakeClock, tmp: Path) -> OperatorQueries:
     return OperatorQueries(
         reader,
         project="demo",
@@ -162,6 +166,48 @@ def _queries_for(reader: StateReader, clock: FakeClock) -> OperatorQueries:
     )
 
 
+def run_turn(error: str | None = None) -> str:
+    session = "00000000-0000-7000-9000-0000000000c1"
+    result = {
+        "conversation_id": session,
+        "status": "ERROR" if error else "SUCCESS",
+        "response": "done",
+    }
+    if error:
+        result["error"] = error
+    return "".join(
+        json.dumps(item) + "\n"
+        for item in (
+            {"event": "init", "conversation_id": session, "init": {"model": "gemini-4-hydrogen"}},
+            {"event": "result", "result": result},
+        )
+    )
+
+
+async def collect_turn(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch, error: str | None = None
+) -> list[AgentSignal]:
+    install_fake_stream(monkeypatch, stream=run_turn(error))
+    turn_dir = tmp_path / "run" / "turn"
+    turn_dir.mkdir(parents=True, exist_ok=True)
+    spec = TurnSpec(
+        rung=Rung(agent="agy", model="gemini-4-hydrogen", effort="low"),
+        role="implementer",
+        prompt="test",
+        cwd=tmp_path,
+        run_dir=turn_dir.parent,
+        turn_dir=turn_dir,
+        add_dirs=(),
+        env={},
+        session_id=None,
+        usage=None,
+        context_window=1000000,
+    )
+    agent = create(AgentContext(options={}, runner=SubprocessRunner(), clock=clock))
+    turn = await agent.start_turn(spec)
+    return [signal async for signal in turn.signals()]
+
+
 async def test_after_normal_turn_status_lists_both_groups(
     connection: Connection, reader: StateReader, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -171,180 +217,122 @@ async def test_after_normal_turn_status_lists_both_groups(
     record_invocations(monkeypatch, log)
     clock = FakeClock(_START)
     reconciler, _, _ = _reconciler(connection, clock, tmp_path)
-
-    await reconciler.probe_after_turn(_GEMINI)
-
-    quotas = QuotaStore(connection)
-    assert sorted(w.name for w in quotas.windows_for(_GEMINI)) == [
-        f"{_GEMINI_GROUP} 5h",
-        f"{_GEMINI_GROUP} 7d",
-    ]
-    assert sorted(w.name for w in quotas.windows_for(_CLAUDE)) == [
-        f"{_CLAUDE_GROUP} 5h",
-        f"{_CLAUDE_GROUP} 7d",
-    ]
-    reads = [line for line in log.read_text(encoding="utf-8").splitlines() if "usage" in line]
-    assert len(reads) == 1
-
-    clock2 = clock
-    queries = _queries_for(reader, clock2)
-    status = queries.status()
-    assert sorted(w.name for w in status.quotas["agy"]) == sorted(
-        [
-            f"{_GEMINI_GROUP} 5h",
-            f"{_GEMINI_GROUP} 7d",
-            f"{_CLAUDE_GROUP} 5h",
-            f"{_CLAUDE_GROUP} 7d",
-        ]
-    )
-    install_fake_usage(monkeypatch, stdout=_both(gemini=0.0, claude=0.9))
-    await reconciler.probe_after_turn(_GEMINI)
-    status2 = queries.status()
-    exhausted = [w for w in status2.quotas["agy"] if w.used_pct >= 100]
-    assert {w.name for w in exhausted} == {f"{_GEMINI_GROUP} 5h", f"{_GEMINI_GROUP} 7d"}
-    assert all(w.resets_at is not None for w in exhausted)
+    signals = await collect_turn(tmp_path, clock, monkeypatch)
+    assert isinstance(signals[-1], TurnEnded)
+    assert isinstance(signals[-2], EvidenceRecovered)
+    assert isinstance(signals[-3], QuotaReported)
+    reconciler.observe("agy", signals[-3].windows)
+    assert len(QuotaStore(connection).windows_for(_GEMINI)) == 2
+    assert len(QuotaStore(connection).windows_for(_CLAUDE)) == 2
+    assert len(_queries_for(reader, clock, tmp_path).status().quotas["agy"]) == 4
+    assert sum('"usage"' in line for line in log.read_text().splitlines()) == 1
 
 
-async def test_failed_post_turn_read_does_not_fail_and_records_fault(
-    connection: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("usage", "exit_code"), [("", 1), ("not json", 0)])
+async def test_usage_fault_and_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usage: str, exit_code: int
 ) -> None:
     install_fake_agy(tmp_path, monkeypatch)
-    install_fake_usage(monkeypatch, stdout="", exit_code=1)
     clock = FakeClock(_START)
-    reconciler, _, _ = _reconciler(connection, clock, tmp_path)
-    events = EventLog(connection, clock)
-
-    await reconciler.probe_after_turn(_GEMINI)
-
-    assert QuotaStore(connection).windows_for(_GEMINI) == []
-    faults = events.since(0, kinds=[EventKind.ENGINE_FAULT])
-    assert len(faults) == 1
-
-
-async def test_post_turn_read_does_not_clear_blocks_or_change_rung(
-    connection: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    install_fake_agy(tmp_path, monkeypatch)
-    install_fake_usage(monkeypatch, stdout=_both(gemini=1.0, claude=1.0))
-    clock = FakeClock(_START)
-    settings = load_settings(write_minimal_project(tmp_path, "\n[agents.agy]\n"))
-    ladder = [
-        Rung(agent="agy", model="gemini-4-hydrogen", effort="low"),
-        Rung(agent="agy", model="claude-sonnet-5-5", effort="low"),
-    ]
-    implementer = settings.roles.implementer.model_copy(update={"ladder": ladder})
-    settings = settings.model_copy(
-        update={"roles": settings.roles.model_copy(update={"implementer": implementer})}
-    )
-    pool = AgentPool(AgentRegistry().create, SubprocessRunner(), settings, clock)
-    events = EventLog(connection, clock)
-    quotas = QuotaStore(connection)
-    quotas.block(_GEMINI, clock.now() + timedelta(days=3), "quota", clock.now())
-    reconciler = build_reconciler(
-        quotas=quotas, agents=pool, events=events, clock=clock, settings=settings
-    )
-    scopes = QuotaScopes(pool)
-    task = seed_task(connection, clock)
-    before = pick_rung(task, Role.IMPLEMENTER, settings)
-
-    await reconciler.probe_after_turn(_GEMINI)
-
-    assert quotas.block_for(_GEMINI) is not None
-    after = pick_rung(task, Role.IMPLEMENTER, settings)
-    assert after == before
-    assert scopes.of(after) == _GEMINI
-
-
-class _StubTurn:
-    def __init__(self, last_message: str) -> None:
-        self._last = last_message
-
-    @property
-    def pid(self) -> int:
-        return 12345
-
-    def signals(self):  # type: ignore[no-untyped-def]
-        async def _gen():
-            yield Message("hello")
-            yield TurnEnded(self._last)
-
-        return _gen()
-
-    async def stop(self) -> None:
-        return None
-
-
-async def test_turn_monitor_reads_usage_once_after_turn_ended(
-    connection: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    install_fake_agy(tmp_path, monkeypatch)
+    install_fake_usage(monkeypatch, stdout=usage, exit_code=exit_code)
+    signals = await collect_turn(tmp_path, clock, monkeypatch)
+    assert isinstance(signals[-2], EvidenceFault)
+    assert isinstance(signals[-1], TurnEnded)
     install_fake_usage(monkeypatch, stdout=_both(gemini=0.8, claude=0.7))
+    signals = await collect_turn(tmp_path, clock, monkeypatch)
+    assert isinstance(signals[-2], EvidenceRecovered)
+    assert isinstance(signals[-1], TurnEnded)
+
+
+async def test_non_quota_failure_does_not_read_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_agy(tmp_path, monkeypatch)
     log = tmp_path / "argv.jsonl"
     record_invocations(monkeypatch, log)
+    signals = await collect_turn(tmp_path, FakeClock(_START), monkeypatch, "authentication failed")
+    assert isinstance(signals[-1], TurnFailed)
+    assert signals[-1].kind is not FailureKind.QUOTA
+    assert not any('"usage"' in line for line in log.read_text().splitlines())
+
+
+async def test_monitor_records_usage_fault_then_recovers_and_stores_windows(
+    connection: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_agy(tmp_path, monkeypatch)
+    install_fake_stream(monkeypatch, stream=run_turn())
+    install_fake_usage(monkeypatch, stdout="malformed")
     clock = FakeClock(_START)
     settings = load_settings(write_minimal_project(tmp_path, "\n[agents.agy]\n"))
-    pool = AgentPool(AgentRegistry().create, SubprocessRunner(), settings, clock)
+    runner = SubprocessRunner()
+    pool = AgentPool(AgentRegistry().create, runner, settings, clock)
     quotas = QuotaStore(connection)
     events = EventLog(connection, clock)
     reconciler = build_reconciler(
         quotas=quotas, agents=pool, events=events, clock=clock, settings=settings
     )
-    windows = ContextWindowStore(connection)
     runs = RunStore(connection, clock)
-    fake_pane = "%fake-pane-1"
     task = await create_running_task(
-        connection, clock, title="t", pane_id=fake_pane, role=Role.IMPLEMENTER
+        connection, clock, title="quota evidence", pane_id="%fake", role=Role.IMPLEMENTER
     )
-    run = runs.start(
-        task.id, Role.IMPLEMENTER, Rung(agent="agy", model="gemini-4-hydrogen", effort="low")
-    )
+    rung = Rung(agent="agy", model="gemini-4-hydrogen", effort="low")
+    run = runs.start(task.id, Role.IMPLEMENTER, rung)
     sessions = SessionManager(runs=runs, agents=pool, project_root=tmp_path, settings=settings)
-    decorator = NoopPaneDecorator()
+
+    async def refresh_titles(_task: object) -> None:
+        return None
 
     monitor = TurnMonitor(
         sessions=sessions,
         runs=runs,
-        windows=windows,
+        windows=ContextWindowStore(connection),
         quotas=reconciler,
         events=events,
         clock=clock,
         settings=settings,
-        decorator=decorator,
-        refresh_titles=lambda _task: __import__("asyncio").coroutine(lambda: None)(),  # type: ignore[arg-type]
-        processes=TurnProcesses(runner=SubprocessRunner(), clock=clock, project_root=tmp_path),
+        decorator=NoopPaneDecorator(),
+        refresh_titles=refresh_titles,
+        processes=TurnProcesses(runner=runner, clock=clock, project_root=tmp_path),
     )
-
-    async def _noop(_task: object) -> None:
-        return None
-
-    object.__setattr__(monitor, "_refresh_titles", _noop)
     turn_dir = tmp_path / "turn"
-    turn_dir.mkdir(exist_ok=True)
     run_dir = tmp_path / "run"
-    run_dir.mkdir(exist_ok=True)
+    turn_dir.mkdir()
+    run_dir.mkdir()
     agent = pool.get("agy")
-    rung = Rung(agent="agy", model="gemini-4-hydrogen", effort="low")
-
-    terminal = await monitor.run(
-        _StubTurn("done"),  # type: ignore[arg-type]
-        agent=agent,
-        task=task,
-        role=Role.IMPLEMENTER,
+    spec = TurnSpec(
         rung=rung,
-        run_id=run.id,
-        turn_dir=turn_dir,
+        role="implementer",
+        prompt="test",
+        cwd=tmp_path,
         run_dir=run_dir,
-        report_submitted=lambda: False,
+        turn_dir=turn_dir,
+        add_dirs=(),
+        env={},
+        session_id=None,
+        usage=None,
+        context_window=1000000,
     )
 
-    assert isinstance(terminal, TurnEnded)
-    assert sorted(w.name for w in quotas.windows_for(_GEMINI)) == [
-        f"{_GEMINI_GROUP} 5h",
-        f"{_GEMINI_GROUP} 7d",
-    ]
-    assert sorted(w.name for w in quotas.windows_for(_CLAUDE)) == [
-        f"{_CLAUDE_GROUP} 5h",
-        f"{_CLAUDE_GROUP} 7d",
-    ]
-    reads = [line for line in log.read_text(encoding="utf-8").splitlines() if "usage" in line]
-    assert len(reads) == 1
+    async def execute() -> object:
+        turn = await agent.start_turn(spec)
+        return await monitor.run(
+            turn,
+            agent=agent,
+            task=task,
+            role=Role.IMPLEMENTER,
+            rung=rung,
+            run_id=run.id,
+            turn_dir=turn_dir,
+            run_dir=run_dir,
+            report_submitted=lambda: False,
+        )
+
+    assert isinstance(await execute(), TurnEnded)
+    faults = events.since(0, kinds=[EventKind.ENGINE_FAULT])
+    assert len(faults) == 1
+    assert "quota usage" in str(faults[0].data)
+    install_fake_usage(monkeypatch, stdout=_both(gemini=0.8, claude=0.7))
+    assert isinstance(await execute(), TurnEnded)
+    assert len(events.since(0, kinds=[EventKind.ENGINE_RECOVERED])) == 1
+    assert len(quotas.windows_for(_GEMINI)) == 2
+    assert len(quotas.windows_for(_CLAUDE)) == 2
