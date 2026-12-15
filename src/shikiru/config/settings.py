@@ -5,9 +5,17 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from shikiru.agents.contracts import Rung, parse_rung
+from shikiru.branch_templates import validate_branch_template
 from shikiru.errors import ConfigError
 
 ComplexityName = Literal["low", "normal", "high"]
@@ -51,6 +59,14 @@ class RepoConfig(ConfigModel):
     base: str | None = None
     caches: list[str] = Field(default_factory=list)
     remote: str = GIT_DEFAULT_REMOTE
+    branch_template: str | None = None
+
+    @field_validator("branch_template")
+    @classmethod
+    def valid_branch_template(cls, template: str | None) -> str | None:
+        if template is None:
+            return None
+        return validate_branch_template(template)
 
 
 class SessionSettings(ConfigModel):

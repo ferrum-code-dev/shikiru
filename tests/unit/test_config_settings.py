@@ -12,6 +12,7 @@ from shikiru.config.settings import (
     ComplexityLadder,
     DashboardConfig,
     GaugesConfig,
+    RepoConfig,
     RetriesConfig,
     RoleConfig,
     RolesConfig,
@@ -25,6 +26,20 @@ if TYPE_CHECKING:
 
 
 _GHOST_RUNG = Rung(agent="ghost", model="m", effort=None)
+
+
+def test_repo_branch_template_accepts_only_the_supported_placeholder_syntax() -> None:
+    assert RepoConfig(branch_template="feature/{jira_id}-{slug}").branch_template == (
+        "feature/{jira_id}-{slug}"
+    )
+
+
+@pytest.mark.parametrize("template", ["", "feature/release", "feature/{ticket}", "x/{slug!r}"])
+def test_repo_branch_template_rejects_empty_unknown_and_formatted_templates(
+    template: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        RepoConfig(branch_template=template)
 
 
 @pytest.mark.parametrize(

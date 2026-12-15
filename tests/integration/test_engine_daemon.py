@@ -116,6 +116,7 @@ from tests.support.workspace import task_root_builder
 
 _TIMEOUT_20_SECONDS = 20
 _TIMEOUT_40_SECONDS = 40
+_BROKEN_BRANCH = "shikiru/broken"
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -457,9 +458,21 @@ async def test_an_engine_error_in_a_task_escalates_it_and_the_daemon_keeps_runni
     tasks.apply_transition(task.id, Transition.stay(task, step=Step.VERIFY, status=Status.QUEUED))
     tasks.set_repo(
         task.id,
-        RepoState(base="missing", base_ref="missing", base_sha="0" * 40, branch="shikiru/broken"),
+        RepoState(base="missing", base_ref="missing", base_sha="0" * 40, branch=_BROKEN_BRANCH),
     )
-    task_root(tmp_path, task.id).mkdir(parents=True)
+    runner = SubprocessRunner()
+    await runner.run(
+        ["git", "branch", _BROKEN_BRANCH, "HEAD"],
+        timeout=MEDIUM_WAIT_SECONDS,
+        cwd=tmp_path,
+        check=True,
+    )
+    await task_root_builder(runner, tmp_path, RepoConfig()).build(
+        task.id,
+        task.title,
+        branch=_BROKEN_BRANCH,
+        branch_owned=True,
+    )
     engine_task = asyncio.create_task(engine.run())
     try:
 

@@ -30,6 +30,7 @@ class Reconciler:
         tasks: TaskStore,
         layout: LayoutGuard,
         processes: TurnProcesses,
+        verify_task_branch: Callable[[Task], Awaitable[None]],
         resume_task: Callable[[str], Awaitable[None]],
         finish_task: Callable[[Task], Awaitable[Path | None]],
         restore_escalation: Callable[[Task], Awaitable[None]],
@@ -44,6 +45,7 @@ class Reconciler:
         self._tasks = tasks
         self._layout = layout
         self._processes = processes
+        self._verify_task_branch = verify_task_branch
         self._resume_task = resume_task
         self._finish_task = finish_task
         self._restore_escalation = restore_escalation
@@ -62,6 +64,12 @@ class Reconciler:
         ends a turn the engine started itself.
         """
         active = self._tasks.list_active()
+        verified_active: list[Task] = []
+        for task in active:
+            async with self._faults.isolate("reconcile task branch", task_id=task.id):
+                await self._verify_task_branch(task)
+                verified_active.append(task)
+        active = verified_active
         terminal = [
             task
             for task in self._tasks.list_all()

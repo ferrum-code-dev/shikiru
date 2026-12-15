@@ -492,6 +492,54 @@ tmux session; task pause/cancel controls have separate semantics. Start reloads 
 reconciles unfinished turns, integration and pending commands, and resumes eligible work. It also ensures the project tmux
 session; losing a view does not itself delete task state.
 
+## Task branches and Jira identification
+
+With no `[repo].branch_template`, a task keeps the existing `shikiru/{task_id}-{slug}` branch
+name. The slug is the existing lowercase, punctuation-collapsed title slug, capped at 40
+characters; an empty slug stays empty. This default never asks for Jira. Templates apply with
+merge, squash and pull-request integration:
+
+```toml
+[repo]
+branch_template = "feature/{jira_id}-{slug}"
+```
+
+Templates use only literal `{task_id}`, `{slug}` and `{jira_id}` fields. A field may repeat; the
+template must be nonempty and contain at least one field. Unmatched or escaped braces, unknown
+fields, conversions and format specs are rejected. The rendered name is checked by Git before a
+ref is created and is not normalized. Include `{task_id}` when names should remain unique across
+tasks.
+
+Jira is identified only when the template uses `{jira_id}`. A sole Jira key in the initiating
+request, a clearly designated main or initiating ticket, or an explicit no-ticket statement can
+select the value. Designations include `main ticket: ABC-123`, `initiating issue ABC-123` and
+`primary Jira ticket is ABC-123`. Ticket keys use the ASCII form
+`[A-Za-z][A-Za-z0-9]*-[0-9]+` and are stored uppercase. Contextual ticket references such as
+`context ticket DEF-3` stay in agent context but do not select the branch. Several undesignated
+keys, contradictory evidence or unclear wording raises a Jira identification escalation before
+root preparation. Its recommended answer is `NO-JIRA`; a custom answer must be exactly one Jira key
+or `NO-JIRA` (case-insensitive, surrounding whitespace is ignored). An answer resumes the queued
+task at its prior step without a Leader turn.
+
+The initiating request owns the family decision. Children and replacements inherit it; when a
+descendant first needs Jira, Shikiru checks and records the root request's decision for every task
+in the family. The selected ID and each rendered task branch are stored before root preparation.
+Retries, restarts and later configuration edits keep those values. While a task waits for Jira,
+Shikiru also saves the active template so editing configuration cannot change the branch it later
+reserves. A task with a saved `RepoState.branch` keeps that branch even when its configuration
+changes. Existing task branches are never renamed because of a new template.
+
+Before creating a branch, Shikiru checks local refs and, in pull-request mode, remote refs. An
+existing branch without ownership evidence, a namespace conflict, a branch checked out elsewhere,
+or an unavailable remote check is surfaced for inspection; Shikiru does not adopt, overwrite,
+delete or suffix it. Git records task ownership in the branch reflog as it creates the ref, then
+Shikiru writes a durable marker after worktree registration. A restart can therefore recover an
+owned ref or worktree created before `RepoState` was saved, while an unowned old ref stays
+ambiguous. Schema migration copies recorded task branches into the reservation fields and leaves
+historical Jira decisions unresolved. As with other schema changes, the engine migrates on `start`
+or `restart`, after backing up the prior database; other entry points require the engine restart
+first.
+
 ## Operator intervention and views
 
 Pause holds after a turn; Pause now interrupts it. Messages are delivered to a role at the next
@@ -725,7 +773,8 @@ under the same settings and then shows Antigravity CLI's own trust prompt for a 
 exercised through a handback. `doctor --probe` runs its live turns with the configured options, so
 the probe exercises the configured mode.
 
-Implementation boundaries keep decisions auditable: pure domain rules; SQL in `store`; subprocesses
+Implementation boundaries keep decisions auditable: pure domain rules; shared configuration syntax
+in a dependency-free module; SQL in `store`; subprocesses
 through `process.SubprocessRunner`; time through `clock.Clock`; constructor-injected dependencies;
 concrete wiring in `bootstrap.py`; provider details in `plugins/agents/*`. Tunables and validation
 live in [defaults](../src/shikiru/config/defaults.toml) and

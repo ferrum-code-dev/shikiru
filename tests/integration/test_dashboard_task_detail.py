@@ -132,6 +132,7 @@ from tests.support.entry_points import FakeDistribution
 from tests.support.factories import IMPLEMENTER_RUNGS, LEADER_RUNG
 from tests.support.git_repo import commit_all, init_repo
 from tests.support.render import plain_text, rendered_lines
+from tests.support.schema import drop_task_branch_reservation_columns
 from tests.support.store import seed_task
 from tests.support.waiting import UI_WAIT_SECONDS, WaitTimeoutError, leave_app, wait_until
 from tests.support.workspace import task_root_builder
@@ -822,6 +823,7 @@ async def test_legacy_usage_keeps_known_values_and_marks_default_zeros_unknown(
     connection.execute("ALTER TABLE runs DROP COLUMN usage_reported")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_mode")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_source")
+    drop_task_branch_reservation_columns(connection)
     connection.execute("PRAGMA user_version = 7")
     migrated_connection = database.connect_and_migrate()
     migrated_connection.close()

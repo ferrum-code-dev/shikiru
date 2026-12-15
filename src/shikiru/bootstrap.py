@@ -86,6 +86,7 @@ from shikiru.engine.signalled import SignalledEngine
 from shikiru.engine.step_runner import StepRunner
 from shikiru.engine.supervisor import TaskSupervisor
 from shikiru.engine.takeover import Takeover
+from shikiru.engine.task_branches import TaskBranchReservation
 from shikiru.engine.task_facts import TaskFacts
 from shikiru.engine.tick_guard import TickGuard
 from shikiru.engine.titles import TaskTitles
@@ -179,6 +180,59 @@ if TYPE_CHECKING:
 
 
 DASHBOARD_RESOURCES_WIDGET = "resources"
+
+
+def _build_branch_reservations(
+    tasks: TaskStore,
+    git: Git,
+    project_root: Path,
+    settings: Settings,
+    escalations: EscalationRaiser,
+) -> TaskBranchReservation:
+    return TaskBranchReservation(
+        tasks=tasks,
+        git=git,
+        project_root=project_root,
+        settings=settings,
+        escalations=escalations,
+    )
+
+
+def _build_root_preparation(
+    git: Git,
+    project_root: Path,
+    runner: SubprocessRunner,
+    settings: Settings,
+    clock: Clock,
+) -> tuple[RootPreparation, TaskRootBuilder, FetchedBaseRefs]:
+    base_refs = FetchedBaseRefs(
+        git,
+        project_root,
+        settings.repo.remote,
+        fetch_timeout=settings.orchestration.network.fetch_timeout_seconds,
+    )
+    roots = TaskRootBuilder(
+        git,
+        project_root,
+        settings.repo,
+        CacheCloner(
+            runner,
+            cow_args=default_cow_args(),
+            copy_timeout=settings.orchestration.timeouts.cache_copy,
+        ),
+        base_refs
+        if settings.orchestration.integration == PULL_REQUEST_INTEGRATION
+        else LocalBaseRefs(),
+        trackers=settings.project.trackers,
+        check_remote_branches=settings.orchestration.integration == PULL_REQUEST_INTEGRATION,
+    )
+    return (
+        RootPreparation(
+            roots, clock, budget_seconds=settings.orchestration.dispatch_budget_seconds
+        ),
+        roots,
+        base_refs,
+    )
 
 
 def _resolution_screen_factory(
@@ -918,25 +972,8 @@ def build_engine(
         resolved_runner,
         command_timeout=resolved_settings.orchestration.timeouts.git_command,
     )
-    fetched_bases = FetchedBaseRefs(
-        git,
-        project_root,
-        resolved_settings.repo.remote,
-        fetch_timeout=resolved_settings.orchestration.network.fetch_timeout_seconds,
-    )
-    roots = TaskRootBuilder(
-        git,
-        project_root,
-        resolved_settings.repo,
-        CacheCloner(
-            resolved_runner,
-            cow_args=default_cow_args(),
-            copy_timeout=resolved_settings.orchestration.timeouts.cache_copy,
-        ),
-        fetched_bases
-        if resolved_settings.orchestration.integration == PULL_REQUEST_INTEGRATION
-        else LocalBaseRefs(),
-        trackers=resolved_settings.project.trackers,
+    root_preparation, roots, fetched_bases = _build_root_preparation(
+        git, project_root, resolved_runner, resolved_settings, resolved_clock
     )
     history = ReportHistory(project_root)
     pull_request_closing, auto_merge, auto_merge_reconciler = _build_pull_request_closing(
@@ -1122,10 +1159,9 @@ def build_engine(
         resources=sampler,
         clock=resolved_clock,
         layout=layout,
-        roots=RootPreparation(
-            roots,
-            resolved_clock,
-            budget_seconds=resolved_settings.orchestration.dispatch_budget_seconds,
+        roots=root_preparation,
+        branch_reservations=_build_branch_reservations(
+            tasks, git, project_root, resolved_settings, escalation_raiser
         ),
         events=events,
         on_dependency_cancelled=DependencyEscalator(writer, escalation_raiser),
@@ -1169,6 +1205,7 @@ def build_engine(
             tasks=tasks,
             layout=layout,
             processes=turn_processes,
+            verify_task_branch=root_preparation.verify_existing_task,
             resume_task=task_supervisor.resume_task,
             finish_task=task_finisher.finish_task,
             restore_escalation=escalation_raiser.ensure_actionable,

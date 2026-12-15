@@ -29,7 +29,7 @@ from shikiru.domain.tasks import (
     Task,
     TaskOrigin,
 )
-from shikiru.errors import UsageError
+from shikiru.errors import InvariantError, UsageError
 from shikiru.process import SubprocessRunner
 from shikiru.store.commands import CommandQueue
 from shikiru.store.database import Database
@@ -437,6 +437,64 @@ def test_scope_change_resolves_forward_sibling_dependencies_atomically(
     assert reloaded_unrelated is not None
     assert set(reloaded_dependent.depends_on) == {children[0].id, children[1].id}
     assert reloaded_unrelated.depends_on == []
+
+
+def test_family_jira_decision_reaches_existing_children_and_later_replacements(
+    connection: Connection,
+) -> None:
+    clock = FakeClock(START)
+    store = TaskStore(connection, clock)
+    root = _submit(connection, clock, "root")
+    children = store.apply_scope_change(
+        root.id,
+        Transition(
+            base=root,
+            step=None,
+            status=Status.DONE,
+            iteration=0,
+            counters=Counters(),
+            rung_index={},
+            enqueue_new_tasks=True,
+        ),
+        [NewTask(title="first", request="context ABC-1"), NewTask(title="sibling", request="x")],
+        origin=TaskOrigin.LEADER,
+    )
+
+    store.set_family_jira_id(children[0].id, "NO-JIRA")
+    replacement_parent = store.require(children[0].id)
+    replacement = store.apply_scope_change(
+        replacement_parent.id,
+        Transition(
+            base=replacement_parent,
+            step=None,
+            status=Status.DONE,
+            iteration=replacement_parent.iteration,
+            counters=replacement_parent.counters,
+            rung_index=dict(replacement_parent.rung_index),
+            enqueue_new_tasks=True,
+        ),
+        [NewTask(title="replacement", request="another context DEF-2")],
+        origin=TaskOrigin.LEADER,
+    )[0]
+
+    assert store.require(root.id).jira_id == "NO-JIRA"
+    assert store.require(children[1].id).jira_id == "NO-JIRA"
+    assert replacement.jira_id == "NO-JIRA"
+    assert store.family_root(replacement.id).id == root.id
+
+
+def test_branch_reservation_is_stable_and_conflicts_are_rejected(connection: Connection) -> None:
+    clock = FakeClock(START)
+    store = TaskStore(connection, clock)
+    task = _submit(connection, clock, "task")
+
+    reserved = store.reserve_branch(task.id, "feature/NO-JIRA-task", jira_id="NO-JIRA")
+    repeated = store.reserve_branch(task.id, "feature/NO-JIRA-task", jira_id="NO-JIRA")
+
+    assert reserved.reserved_branch == repeated.reserved_branch == "feature/NO-JIRA-task"
+    assert repeated.jira_id == "NO-JIRA"
+    with pytest.raises(InvariantError, match="already reserved"):
+        store.reserve_branch(task.id, "feature/ABC-1-task", jira_id="ABC-1")
 
 
 def test_scope_change_that_closes_a_dependency_cycle_writes_nothing(

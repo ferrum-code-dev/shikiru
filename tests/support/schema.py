@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from importlib import resources
 from typing import TYPE_CHECKING
@@ -61,3 +62,63 @@ def set_user_version(path: Path, version: int) -> None:
         legacy.commit()
     finally:
         legacy.close()
+
+
+def insert_legacy_task_with_repo(path: Path, *, branch: str) -> None:
+    """Record one pre-reservation task whose saved repo branch must survive migration."""
+    legacy = sqlite3.connect(path)
+    try:
+        legacy.execute(
+            "INSERT INTO tasks (id, seq, origin, title, request, status, created_at, repo) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "T-1",
+                1,
+                "operator",
+                "legacy",
+                "legacy request",
+                "queued",
+                "2026-01-01T00:00:00.000000+00:00",
+                json.dumps(
+                    {
+                        "base": "main",
+                        "base_ref": "main",
+                        "base_sha": "abc",
+                        "branch": branch,
+                    }
+                ),
+            ),
+        )
+        legacy.commit()
+    finally:
+        legacy.close()
+
+
+def insert_legacy_task_without_repo(path: Path) -> None:
+    """Record one pre-reservation task whose unrecorded Git state needs inspection."""
+    legacy = sqlite3.connect(path)
+    try:
+        legacy.execute(
+            "INSERT INTO tasks (id, seq, origin, title, request, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "T-1",
+                1,
+                "operator",
+                "Update parser",
+                "legacy request",
+                "queued",
+                "2026-01-01T00:00:00.000000+00:00",
+            ),
+        )
+        legacy.commit()
+    finally:
+        legacy.close()
+
+
+def drop_task_branch_reservation_columns(connection: sqlite3.Connection) -> None:
+    """Make a latest-schema test database match the task table before migration 27."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(tasks)")}
+    for column in ("jira_id", "reserved_branch", "branch_template", "branch_owned"):
+        if column in columns:
+            connection.execute(f"ALTER TABLE tasks DROP COLUMN {column}")

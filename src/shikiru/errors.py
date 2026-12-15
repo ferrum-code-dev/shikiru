@@ -71,6 +71,10 @@ class StaleTaskBranchError(ShikiruError):
     """A task branch left by an earlier state already exists and is not at the task's base."""
 
 
+class TaskBranchCollisionError(ShikiruError):
+    """A task branch name or its ownership cannot be used safely."""
+
+
 class ConfigError(ShikiruError):
     """Project or default configuration is missing or invalid."""
 

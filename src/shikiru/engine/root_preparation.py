@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from shikiru.clock import Clock
-    from shikiru.domain.tasks import RepoState
+    from shikiru.domain.tasks import RepoState, Task
     from shikiru.workspace.roots import TaskRootBuilder
 
 
@@ -50,7 +50,15 @@ class RootPreparation:
             if not build.cancelled():
                 build.exception()
 
-    async def prepare(self, task_id: str, title: str, seed_branch: str | None) -> RepoState | None:
+    async def prepare(
+        self,
+        task_id: str,
+        title: str,
+        seed_branch: str | None,
+        *,
+        branch: str | None = None,
+        branch_owned: bool = False,
+    ) -> RepoState | None:
         """Return `task_id`'s built root, or `None` while it is not ready within this tick.
 
         Raises what the build raised.
@@ -60,7 +68,15 @@ class RootPreparation:
             remaining = (self._expires - self._clock.now()).total_seconds()
             if remaining <= 0 or any(not other.done() for other in self._builds.values()):
                 return None
-            build = asyncio.create_task(self._roots.build(task_id, title, seed_branch=seed_branch))
+            build = asyncio.create_task(
+                self._roots.build(
+                    task_id,
+                    title,
+                    seed_branch=seed_branch,
+                    branch=branch,
+                    branch_owned=branch_owned,
+                )
+            )
             self._builds[task_id] = build
             await self._wait(build, remaining)
         if not build.done():
@@ -75,6 +91,10 @@ class RootPreparation:
         for build in builds:
             build.cancel()
         await asyncio.gather(*builds, return_exceptions=True)
+
+    async def verify_existing_task(self, task: Task) -> None:
+        """Verify a saved task worktree before it resumes or enters another dispatch."""
+        await self._roots.verify_existing_task(task)
 
     async def _wait(self, build: asyncio.Task[RepoState], seconds: float) -> None:
         timer = asyncio.create_task(self._clock.sleep(seconds))

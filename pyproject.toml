@@ -224,7 +224,7 @@ layers = [
   "(shikiru.store)",
   "(shikiru.domain)",
   "(shikiru.config) : (shikiru.agents.contracts) : (shikiru.agents.sdk) : (shikiru.agents.settings)",
-  "shikiru.process | shikiru.clock",
+  "shikiru.process | shikiru.clock | shikiru.branch_templates",
   "shikiru.errors | shikiru.palette",
 ]
 
