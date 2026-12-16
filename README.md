@@ -217,10 +217,9 @@ Set `orchestration.integration` to **`merge`**, **`squash`** or **`pr`**; see [G
 - `squash` lands the task as one commit with its full tree.
 - `pr` pushes the branch, opens or adopts a GitHub PR and waits for merge.
 
-Optionally set `[repo].branch_template`, for example `"feature/{jira_id}-{slug}"`. Templates
-accept `{task_id}`, `{slug}` and `{jira_id}`. Without a template, branches keep the
-`shikiru/T-n-slug` format and Jira is never requested. See [the design guide](docs/design.md#task-branches-and-jira-identification)
-for Jira selection and branch safety.
+Choose a task branch when submitting with `shikiru submit "..." --branch "feature/my-change"`.
+Without `--branch`, Shikiru keeps the generated `shikiru/T-n-slug` name. See [the design guide](docs/design.md#task-branches)
+for validation, collision handling and recovery.
 
 Shikiru never bypasses repository review policy.
 Task commits follow the project's commit convention, or Conventional Commits, and carry a `Task: T-n` trailer.

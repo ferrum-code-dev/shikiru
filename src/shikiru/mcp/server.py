@@ -107,6 +107,7 @@ def _register_command_tools(server: FastMCP, services: OperatorServices) -> None
         *,
         request: str,
         title: str | None = None,
+        branch: str | None = None,
         mode: Mode | None = None,
         complexity: ComplexityName | None = None,
         priority: int = 0,
@@ -114,10 +115,11 @@ def _register_command_tools(server: FastMCP, services: OperatorServices) -> None
         leader: str | None = None,
         implementer: str | None = None,
     ) -> Ack:
-        """Queue a task with optional title, mode, complexity, priority, dependencies and rungs."""
+        """Queue a task with an optional branch, title, mode, priority, dependencies and rungs."""
         return await services.commands.submit_task(
             request,
             title=title,
+            branch=branch,
             mode=mode,
             complexity=complexity,
             priority=priority,

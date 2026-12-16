@@ -122,9 +122,7 @@ _TASK_COLUMNS = (
     "panes, wait_reason, requeued_at, summary, created_at, started_at, finished_at"
 )
 _OPTIONAL_TASK_COLUMNS = (
-    ("jira_id", "NULL"),
     ("reserved_branch", "NULL"),
-    ("branch_template", "NULL"),
     ("branch_owned", "0"),
 )
 
@@ -159,9 +157,7 @@ def _row_to_task(row: sqlite3.Row, depends_on: Sequence[str]) -> Task:
         rung_index=load_json(_RUNG_INDEX_ADAPTER, row["rung_index"]),
         overrides=load_json(_OVERRIDES_ADAPTER, row["overrides"]),
         repo=load_json(_REPO_ADAPTER, row["repo"]) if row["repo"] is not None else None,
-        jira_id=row["jira_id"],
         reserved_branch=row["reserved_branch"],
-        branch_template=row["branch_template"],
         branch_owned=bool(row["branch_owned"]),
         slot=row["slot"],
         window_id=row["window_id"],
@@ -646,7 +642,9 @@ class TaskStore:
             overrides[Role.LEADER] = submit.leader
         if submit.implementer is not None:
             overrides[Role.IMPLEMENTER] = submit.implementer
-        with transaction(self._connection):
+        with transaction(self._connection, immediate=True):
+            if submit.branch is not None:
+                self._require_branch_unreserved(submit.branch, task_id)
             self._insert_row(
                 task_id=task_id,
                 seq=seq,
@@ -659,7 +657,7 @@ class TaskStore:
                 priority=submit.priority,
                 depends_on=submit.depends_on,
                 overrides=overrides,
-                jira_id=None,
+                reserved_branch=submit.branch,
             )
         return self._fetch_or_raise(task_id)
 
@@ -703,7 +701,6 @@ class TaskStore:
                     priority=new_task.priority,
                     depends_on=(),
                     overrides={},
-                    jira_id=parent.jira_id,
                 )
                 child_dependencies.extend((child_id, dependency) for dependency in depends_on)
                 if await_parent and parent.id not in depends_on:
@@ -730,13 +727,13 @@ class TaskStore:
         priority: int,
         depends_on: Sequence[str],
         overrides: dict[Role, Rung],
-        jira_id: str | None,
+        reserved_branch: str | None = None,
     ) -> None:
         self._connection.execute(
             """
             INSERT INTO tasks (
               id, seq, parent_id, origin, title, request, mode, complexity,
-              complexity_explicit, priority, status, overrides, created_at, jira_id
+              complexity_explicit, priority, status, overrides, created_at, reserved_branch
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
@@ -753,7 +750,7 @@ class TaskStore:
                 Status.QUEUED.value,
                 dump_json(_OVERRIDES_ADAPTER, overrides),
                 format_timestamp(self._clock.now()),
-                jira_id,
+                reserved_branch,
             ),
         )
         self._connection.executemany(
@@ -949,50 +946,8 @@ class TaskStore:
             (dump_json(_REPO_ADAPTER, repo), repo.branch, task_id),
         )
 
-    def reserve_branch_template(self, task_id: str, template: str) -> Task:
-        """Keep the template in effect when `task_id` first needed Jira input."""
-        with transaction(self._connection, immediate=True):
-            task = self.require(task_id)
-            if task.repo is not None or task.reserved_branch is not None:
-                return task
-            if task.branch_template is None:
-                self._connection.execute(
-                    "UPDATE tasks SET branch_template = ? WHERE id = ?",
-                    (template, task_id),
-                )
-        return self.require(task_id)
-
-    def family_root(self, task_id: str) -> Task:
-        """Return the initiating task at the root of `task_id`'s family."""
-        root_id = _family_root_id(self._connection, task_id)
-        root = self.get(root_id)
-        if root is None:
-            message = f"task {task_id} has a missing family root {root_id}"
-            raise InvariantError(message)
-        return root
-
-    def set_family_jira_id(self, task_id: str, jira_id: str) -> None:
-        """Persist one selected Jira identifier on every current task in the family."""
-        with transaction(self._connection):
-            root_id = _family_root_id(self._connection, task_id)
-            root = fetch_task(self._connection, root_id)
-            if root is None:
-                message = f"task {task_id} has a missing family root {root_id}"
-                raise InvariantError(message)
-            if root.jira_id is not None and root.jira_id != jira_id:
-                message = f"task family {root_id} already selected {root.jira_id}"
-                raise InvariantError(message)
-            self._connection.execute(
-                "WITH RECURSIVE family(id) AS ("
-                "SELECT id FROM tasks WHERE id = ? UNION ALL "
-                "SELECT child.id FROM tasks child JOIN family parent "
-                "ON child.parent_id = parent.id) "
-                "UPDATE tasks SET jira_id = ? WHERE id IN (SELECT id FROM family)",
-                (root_id, jira_id),
-            )
-
-    def reserve_branch(self, task_id: str, branch: str, *, jira_id: str | None = None) -> Task:
-        """Persist a task's first branch reservation and optional family Jira decision."""
+    def reserve_branch(self, task_id: str, branch: str) -> Task:
+        """Persist a task's first branch reservation without changing it on retries."""
         with transaction(self._connection, immediate=True):
             task = self.require(task_id)
             if task.repo is not None:
@@ -1005,20 +960,21 @@ class TaskStore:
                     )
                     raise InvariantError(message)
                 return task
-            owner = self._connection.execute(
-                "SELECT id FROM tasks WHERE reserved_branch = ? AND id != ? LIMIT 1",
-                (branch, task_id),
-            ).fetchone()
-            if owner is not None:
-                message = f"branch {branch} is already reserved by task {owner['id']}"
-                raise TaskBranchCollisionError(message)
-            if jira_id is not None:
-                self.set_family_jira_id(task_id, jira_id)
+            self._require_branch_unreserved(branch, task_id)
             self._connection.execute(
                 "UPDATE tasks SET reserved_branch = ? WHERE id = ?",
                 (branch, task_id),
             )
         return self.require(task_id)
+
+    def _require_branch_unreserved(self, branch: str, task_id: str) -> None:
+        owner = self._connection.execute(
+            "SELECT id FROM tasks WHERE reserved_branch = ? AND id != ? LIMIT 1",
+            (branch, task_id),
+        ).fetchone()
+        if owner is not None:
+            message = f"branch {branch} is already reserved by task {owner['id']}"
+            raise TaskBranchCollisionError(message)
 
     def set_requeued(self, task_id: str) -> None:
         """Mark `task_id` requeued now, giving it dispatch precedence."""

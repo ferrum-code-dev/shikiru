@@ -119,6 +119,6 @@ def insert_legacy_task_without_repo(path: Path) -> None:
 def drop_task_branch_reservation_columns(connection: sqlite3.Connection) -> None:
     """Make a latest-schema test database match the task table before migration 27."""
     columns = {row[1] for row in connection.execute("PRAGMA table_info(tasks)")}
-    for column in ("jira_id", "reserved_branch", "branch_template", "branch_owned"):
+    for column in ("reserved_branch", "branch_owned"):
         if column in columns:
             connection.execute(f"ALTER TABLE tasks DROP COLUMN {column}")

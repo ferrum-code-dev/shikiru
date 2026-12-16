@@ -241,8 +241,6 @@ class Scheduler:
                 reservation = None
                 if self._branch_reservations is not None:
                     reservation = await self._branch_reservations.reserve(task)
-                    if reservation is None:
-                        return False
                 repo = await self._roots.prepare(
                     task.id,
                     task.title,

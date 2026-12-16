@@ -186,15 +186,11 @@ def _build_branch_reservations(
     tasks: TaskStore,
     git: Git,
     project_root: Path,
-    settings: Settings,
-    escalations: EscalationRaiser,
 ) -> TaskBranchReservation:
     return TaskBranchReservation(
         tasks=tasks,
         git=git,
         project_root=project_root,
-        settings=settings,
-        escalations=escalations,
     )
 
 
@@ -1160,9 +1156,7 @@ def build_engine(
         clock=resolved_clock,
         layout=layout,
         roots=root_preparation,
-        branch_reservations=_build_branch_reservations(
-            tasks, git, project_root, resolved_settings, escalation_raiser
-        ),
+        branch_reservations=_build_branch_reservations(tasks, git, project_root),
         events=events,
         on_dependency_cancelled=DependencyEscalator(writer, escalation_raiser),
         on_dispatch_failure=DispatchFailureEscalator(writer, escalation_raiser),

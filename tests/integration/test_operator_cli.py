@@ -167,11 +167,14 @@ async def test_human_submit_reports_the_engine_acknowledgement_and_allocated_ide
         lock.acquire()
     unsafe_value = f"[bold]$(touch {tmp_path / 'must-not-exist'})"
     try:
-        cli_task = asyncio.create_task(_cli(tmp_path, "submit", "human task"))
+        cli_task = asyncio.create_task(
+            _cli(tmp_path, "submit", "human task", "--branch", "users/alex")
+        )
         if outcome != "pending":
             await wait_until(lambda: bool(queue.pending()), timeout=PROCESS_WAIT_SECONDS)
             command = queue.pending()[0]
             assert isinstance(command.command, Submit)
+            assert command.command.branch == "users/alex"
             if outcome == "applied":
                 queue.mark_done(command.id, {"task_id": command.command.task_id})
             else:
@@ -180,6 +183,10 @@ async def test_human_submit_reports_the_engine_acknowledgement_and_allocated_ide
     finally:
         if outcome != "pending":
             lock.release()
+        else:
+            command = queue.pending()[0]
+            assert isinstance(command.command, Submit)
+            assert command.command.branch == "users/alex"
         connection.close()
 
     assert stderr == ""

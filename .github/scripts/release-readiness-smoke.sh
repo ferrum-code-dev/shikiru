@@ -504,7 +504,7 @@ record app "$WORK_PROJECT" \
     --set orchestration.resources.max_cpu_pct=100 \
     --set orchestration.resources.min_free_ram_gb=0 \
     --set dashboard.animations=false start
-SUBMIT_OUTPUT="$(app "$WORK_PROJECT" --json submit 'Implement task A1 from tasks/plan.md' 2>> "$LOG")"
+SUBMIT_OUTPUT="$(app "$WORK_PROJECT" --json submit 'Implement task A1 from tasks/plan.md' --branch quickstart/A1 2>> "$LOG")"
 printf '%s\n' "$SUBMIT_OUTPUT" | tee -a "$LOG"
 SUBMIT_TASK_ID="$("$PACKAGE_PYTHON" - "$SUBMIT_OUTPUT" <<'PY'
 import json

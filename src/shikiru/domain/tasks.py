@@ -94,7 +94,6 @@ class EscalationReason(StrEnum):
     QUOTA_EXHAUSTED = auto()
     DEPENDENCY_CANCELLED = auto()
     ENGINE_ERROR = auto()
-    JIRA_IDENTIFICATION = auto()
 
 
 class DomainModel(BaseModel):
@@ -150,9 +149,7 @@ class Task(DomainModel):
     rung_index: dict[Role, int] = Field(default_factory=dict)
     overrides: dict[Role, Rung] = Field(default_factory=dict)
     repo: RepoState | None = None
-    jira_id: str | None = None
     reserved_branch: str | None = None
-    branch_template: str | None = None
     branch_owned: bool = False
     slot: int | None = None
     window_id: str | None = None

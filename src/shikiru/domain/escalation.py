@@ -33,7 +33,6 @@ ESCALATION_REASON_LABELS: dict[EscalationReason, str] = {
     EscalationReason.QUOTA_EXHAUSTED: "Quota exhausted",
     EscalationReason.DEPENDENCY_CANCELLED: "Dependency cancelled",
     EscalationReason.ENGINE_ERROR: "Engine error",
-    EscalationReason.JIRA_IDENTIFICATION: "Jira identification",
 }
 
 
@@ -62,9 +61,6 @@ ESCALATION_CAUSES: dict[EscalationReason, str] = {
     EscalationReason.QUOTA_EXHAUSTED: "The agent's quota stayed exhausted past the wait budget.",
     EscalationReason.DEPENDENCY_CANCELLED: "A dependency of this task was cancelled.",
     EscalationReason.ENGINE_ERROR: "The engine hit an unexpected error while running this task.",
-    EscalationReason.JIRA_IDENTIFICATION: (
-        "Choose the initiating Jira ticket or NO-JIRA; NO-JIRA is recommended."
-    ),
 }
 
 RESOLUTION_CONSEQUENCES: dict[ResolutionKind, str] = {
@@ -103,7 +99,6 @@ _RETRY_OR_CANCEL = (
 
 _OPTIONS_BY_REASON: dict[EscalationReason, tuple[EscalationOption, ...]] = {
     EscalationReason.DECISION_REQUIRED: _ANSWER_OR_CANCEL,
-    EscalationReason.JIRA_IDENTIFICATION: _ANSWER_OR_CANCEL,
     EscalationReason.ITERATIONS_EXHAUSTED: (
         EscalationOption(ResolutionKind.ANSWER, recommended=True),
         EscalationOption(ResolutionKind.ACCEPT),

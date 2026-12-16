@@ -171,7 +171,7 @@ class Git:
         """Reject names Git cannot use as branch refs, including `--branch` special cases."""
         result = await self._run(repo_dir, "check-ref-format", "--branch", branch, check=False)
         if result.returncode != 0:
-            message = f"Git rejects task branch name {branch!r}; adjust repo.branch_template"
+            message = f"Git rejects task branch name {branch!r}; choose a valid branch name"
             raise TaskBranchCollisionError(message)
 
     async def local_branch_conflicts(self, repo_dir: Path, branch: str) -> tuple[str, ...]:

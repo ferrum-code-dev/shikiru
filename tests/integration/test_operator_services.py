@@ -19,6 +19,7 @@ from shikiru.domain.commands import (
     CommandStatus,
     Prioritize,
     ResolutionKind,
+    Submit,
 )
 from shikiru.domain.engine_uptime import ENGINE_PID_FIELD, ENGINE_PROCESS_STARTED_AT_FIELD
 from shikiru.domain.escalation import RESOLUTION_CONSEQUENCES
@@ -77,6 +78,19 @@ async def test_commands_report_queued_when_engine_is_down(connection: Connection
     assert ack.message
     assert ack.result == {"task_id": "T-1"}
     assert len(queue.pending()) == 1
+
+
+async def test_submit_command_keeps_an_operator_selected_branch(connection: Connection) -> None:
+    clock = FakeClock(START)
+    queue = CommandQueue(connection, clock)
+    commands = OperatorCommands(queue, clock, engine_up=lambda: False)
+
+    await commands.submit_task("queued request", branch="users/alex")
+
+    command = queue.pending()[0].command
+    assert isinstance(command, Submit)
+    assert command.task_id == "T-1"
+    assert command.branch == "users/alex"
 
 
 async def test_commands_distinguish_ack_timeout_from_engine_down(

@@ -492,42 +492,24 @@ tmux session; task pause/cancel controls have separate semantics. Start reloads 
 reconciles unfinished turns, integration and pending commands, and resumes eligible work. It also ensures the project tmux
 session; losing a view does not itself delete task state.
 
-## Task branches and Jira identification
+## Task branches
 
-With no `[repo].branch_template`, a task keeps the existing `shikiru/{task_id}-{slug}` branch
-name. The slug is the existing lowercase, punctuation-collapsed title slug, capped at 40
-characters; an empty slug stays empty. This default never asks for Jira. Templates apply with
-merge, squash and pull-request integration:
+An operator may choose a branch name when submitting a task:
 
-```toml
-[repo]
-branch_template = "feature/{jira_id}-{slug}"
+```sh
+shikiru submit "Update the release notes" --branch "release/notes"
 ```
 
-Templates use only literal `{task_id}`, `{slug}` and `{jira_id}` fields. A field may repeat; the
-template must be nonempty and contain at least one field. Unmatched or escaped braces, unknown
-fields, conversions and format specs are rejected. The rendered name is checked by Git before a
-ref is created and is not normalized. Include `{task_id}` when names should remain unique across
-tasks.
+The optional branch name is passed literally; the Shikiru task ID is allocated as usual. Git
+validates the name before root preparation, and Shikiru does not normalize or rewrite it. If the
+operator omits `--branch`, Shikiru keeps the existing `shikiru/{task_id}-{slug}` name. The slug is
+the existing lowercase, punctuation-collapsed title slug, capped at 40 characters; an empty slug
+stays empty. The CLI, dashboard submission service and MCP tool accept the optional branch.
 
-Jira is identified only when the template uses `{jira_id}`. A sole Jira key in the initiating
-request, a clearly designated main or initiating ticket, or an explicit no-ticket statement can
-select the value. Designations include `main ticket: ABC-123`, `initiating issue ABC-123` and
-`primary Jira ticket is ABC-123`. Ticket keys use the ASCII form
-`[A-Za-z][A-Za-z0-9]*-[0-9]+` and are stored uppercase. Contextual ticket references such as
-`context ticket DEF-3` or `context tickets DEF-3 and GHI-4` stay in agent context but do not select
-the branch. Several undesignated keys, contradictory evidence or unclear wording raises a Jira
-identification escalation before root preparation. Its recommended answer is `NO-JIRA`; a custom
-answer must be exactly one Jira key or `NO-JIRA` (case-insensitive, surrounding whitespace is
-ignored). An answer resumes the queued task at its prior step without a Leader turn.
-
-The initiating request owns the family decision. Children and replacements inherit it; when a
-descendant first needs Jira, Shikiru checks and records the root request's decision for every task
-in the family. The selected ID and each rendered task branch are stored before root preparation.
-Retries, restarts and later configuration edits keep those values. While a task waits for Jira,
-Shikiru also saves the active template so editing configuration cannot change the branch it later
-reserves. A task with a saved `RepoState.branch` keeps that branch even when its configuration
-changes. Existing task branches are never renamed because of a new template.
+The submitted branch is stored with the task before root preparation. Generated names are reserved
+at the same point. Retries and restarts keep that reservation, and saved `RepoState.branch` remains
+authoritative. The task ID is independent of the branch name. Without task IDs in a custom pattern,
+two tasks can choose the same name; Shikiru rejects an already reserved name.
 
 Before creating a branch, Shikiru checks local refs and, in pull-request mode, remote refs. An
 existing branch without ownership evidence, a namespace conflict, a branch checked out elsewhere,
@@ -542,9 +524,10 @@ so Shikiru refuses to adopt or delete it and preserves the branch and worktree f
 explicit forced expiration can still erase the evidence; with no generation token available,
 Shikiru likewise refuses to adopt or delete the ref. A restart can recover an owned ref or worktree
 created before `RepoState` was saved while its generation evidence remains available. Schema
-migration copies recorded task branches into the reservation fields and leaves historical Jira
-decisions unresolved. As with other schema changes, the engine migrates on `start` or `restart`,
-after backing up the prior database; other entry points require the engine restart first.
+migration copies recorded task branches into the reservation fields. A pre-upgrade task whose
+branch was not recorded remains ambiguous and is not adopted automatically. As with other schema
+changes, the engine migrates on `start` or `restart`, after backing up the prior database; other
+entry points require the engine restart first.
 
 ## Operator intervention and views
 

@@ -57,6 +57,7 @@ class Submit(DomainModel):
     task_id: str | None = None
     title: str
     request: str
+    branch: str | None = Field(default=None, min_length=1)
     mode: Mode | None = None
     complexity: ComplexityName | None = None
     priority: int = 0

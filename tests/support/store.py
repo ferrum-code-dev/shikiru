@@ -64,6 +64,7 @@ def seed_task(
     *,
     title: str = "t",
     request: str | None = None,
+    branch: str | None = None,
     depends_on: Sequence[str] = (),
     priority: int = 0,
     mode: Mode | None = None,
@@ -76,6 +77,7 @@ def seed_task(
         Submit(
             title=title,
             request=request if request is not None else title,
+            branch=branch,
             mode=mode,
             complexity=complexity,
             priority=priority,

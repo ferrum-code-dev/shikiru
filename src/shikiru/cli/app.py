@@ -492,6 +492,17 @@ def submit(
     context: typer.Context,
     *,
     request: Annotated[str, typer.Argument(help="Task for triage and implementation.")],
+    branch: Annotated[
+        str | None,
+        typer.Option(
+            "--branch",
+            metavar="BRANCH",
+            help=(
+                "Use this Git branch for the task. [bold]Default:[/] generated from task ID "
+                "and title."
+            ),
+        ),
+    ] = None,
     mode: Annotated[
         Mode | None,
         typer.Option(
@@ -550,6 +561,7 @@ def submit(
             ack = run_async(
                 services.commands.submit_task(
                     request,
+                    branch=branch,
                     mode=mode,
                     complexity=complexity,
                     priority=priority,

@@ -17,7 +17,6 @@ from shikiru.domain.commands import (
 from shikiru.domain.escalation import EscalationStatus, transition_for_resolution
 from shikiru.domain.events import EventKind
 from shikiru.domain.steps import ACTING_ROLE, Transition
-from shikiru.domain.task_branches import normalize_jira_answer
 from shikiru.domain.tasks import EscalationReason, Status
 from shikiru.engine.handlers.base import (
     HandlerContext,
@@ -29,7 +28,7 @@ from shikiru.engine.handlers.base import (
     require_command_id,
     require_task,
 )
-from shikiru.errors import CommandRejectedError, InvariantError
+from shikiru.errors import CommandRejectedError
 
 if TYPE_CHECKING:
     from shikiru.domain.escalation import Escalation
@@ -72,11 +71,6 @@ class ResolveHandler:
                 "not escalated"
             )
             raise CommandRejectedError(message)
-        if escalation.reason is EscalationReason.JIRA_IDENTIFICATION and isinstance(
-            command.resolution, AnswerResolution
-        ):
-            self._apply_jira_answer(task, escalation, command)
-            return
         transition = self._transition(task, escalation, command)
         if not isinstance(command.resolution, AnswerResolution):
             await interrupt_task(self._context, task, even_if_inactive=True)
@@ -94,38 +88,6 @@ class ResolveHandler:
                     COMMAND_ID_KEY: require_command_id(command),
                 },
             )
-
-    def _apply_jira_answer(self, task: Task, escalation: Escalation, command: Resolve) -> None:
-        resolution = command.resolution
-        if not isinstance(resolution, AnswerResolution):
-            message = "Jira identification requires a free-text answer"
-            raise CommandRejectedError(message)
-        try:
-            jira_id = normalize_jira_answer(resolution.text)
-        except ValueError as error:
-            raise CommandRejectedError(str(error)) from error
-        transition = Transition.stay(task, step=task.step, status=Status.QUEUED)
-        try:
-            with self._context.atomically():
-                self._context.tasks.set_family_jira_id(task.id, jira_id)
-                self._context.tasks.apply_transition(task.id, transition)
-                self._context.tasks.set_requeued(task.id)
-                self._context.escalations.resolve(
-                    escalation.id, f"{ResolutionKind.ANSWER.value} {resolution.text}"
-                )
-                self._context.events.append(
-                    EventKind.ESCALATION_RESOLVED,
-                    task_id=task.id,
-                    message=f"{escalation.id} resolved with {ResolutionKind.ANSWER.value}",
-                    data={
-                        "escalation_id": escalation.id,
-                        "resolution": ResolutionKind.ANSWER.value,
-                        EVENT_TEXT_KEY: resolution.text,
-                        COMMAND_ID_KEY: require_command_id(command),
-                    },
-                )
-        except InvariantError as error:
-            raise CommandRejectedError(str(error)) from error
 
     def _escalation(self, escalation_id: str) -> Escalation:
         escalation = self._context.escalations.get(escalation_id)
