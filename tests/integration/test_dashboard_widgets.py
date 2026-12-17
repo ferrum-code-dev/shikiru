@@ -395,6 +395,7 @@ async def test_publication_state_reflects_the_base_against_its_remote(
 @pytest.mark.parametrize(
     ("unpushed", "unpulled", "expected"),
     [
+        pytest.param(0, 1, "not in sync with origin", id="behind-only"),
         pytest.param(2, 1, "not in sync with origin", id="diverged-from-remote"),
         pytest.param(None, None, "origin unavailable", id="remote-ref-unknown"),
     ],
@@ -443,9 +444,9 @@ async def test_header_marks_previously_sampled_publication_counts(
         services=StubServices(repo_status_value=checkout),
     )
     widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test():
+    async with WidgetHostApp(widget).run_test(size=(120, 40)):
         await wait_until(
-            lambda: "3 behind origin (previously)" in _plain(widget.content),
+            lambda: "3 ahead of origin (previously)" in _plain(widget.content),
             timeout=SHORT_WAIT_SECONDS,
         )
 
@@ -464,12 +465,12 @@ async def test_header_colours_the_publication_count_bold_and_the_push_time_grey(
         services=StubServices(repo_status_value=checkout),
     )
     widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test():
+    async with WidgetHostApp(widget).run_test(size=(120, 40)):
         await wait_until(
-            lambda: "5 behind origin" in _plain(widget.content), timeout=SHORT_WAIT_SECONDS
+            lambda: "5 ahead of origin" in _plain(widget.content), timeout=SHORT_WAIT_SECONDS
         )
-        assert styles(widget, "5 behind")[0] == (True, PRIMARY_TEXT_COLOR)
-        assert set(foregrounds(widget, " behind origin")) == {PRIMARY_TEXT_COLOR}
+        assert styles(widget, "5 ahead")[0] == (True, PRIMARY_TEXT_COLOR)
+        assert set(foregrounds(widget, " ahead of origin")) == {PRIMARY_TEXT_COLOR}
         assert set(foregrounds(widget, " · push at")) == {SECONDARY_TEXT_COLOR}
 
 
@@ -504,9 +505,9 @@ async def test_header_shows_the_local_push_time_until_a_push_acknowledges_the_in
         services=StubServices(repo_status_value=checkout),
     )
     widget = cast("HeaderPanel", HeaderWidget().create(context))
-    async with WidgetHostApp(widget).run_test():
+    async with WidgetHostApp(widget).run_test(size=(120, 40)):
         await wait_until(
-            lambda: f"1 behind origin · push at {due}" in _plain(widget.content),
+            lambda: f"1 ahead of origin · push at {due}" in _plain(widget.content),
             timeout=UI_WAIT_SECONDS,
         )
 
