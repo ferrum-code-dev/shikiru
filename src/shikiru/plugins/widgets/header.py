@@ -248,7 +248,7 @@ def _publication_text(publication: PublicationView, *, stale: bool) -> Text:
         rendered.append(f" in sync with {publication.remote}", style=PRIMARY_TEXT_COLOR)
     elif publication.state is PublicationState.AWAITING_PUSH:
         rendered.append(str(publication.unpushed), style=f"{STYLE_BOLD} {PRIMARY_TEXT_COLOR}")
-        rendered.append(f" behind {publication.remote}", style=PRIMARY_TEXT_COLOR)
+        rendered.append(f" ahead of {publication.remote}", style=PRIMARY_TEXT_COLOR)
     elif publication.state is PublicationState.NOT_IN_SYNC:
         rendered.append(f"not in sync with {publication.remote}", style=AMBER)
     else:
