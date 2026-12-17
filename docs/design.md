@@ -630,15 +630,17 @@ Codex, Muse and Antigravity CLI may record API-equivalent estimates using OpenRo
 Usage preserves provenance and uncertainty: absent tokens/cost/context/billing are not invented,
 and quota readings can be stale. A window whose known reset has passed shows as unknown (`○ --%`,
 `resets unknown`) until a newer reading replaces it; stored readings still drive blocks and JSON.
-Antigravity CLI's model-group windows come from `agy usage --json`, read by a plugin's optional
-`usage_limits()` capability in the background and cached for `[dashboard] agent_limits_cache_seconds`.
-They show as Limits rows: the agent's name on its own line, then each group as an indented header
-with its `5h` row followed by its `7d` row, and `usage unavailable` when a read fails. The
-popup reads them for display only and stores nothing; the quota probe above reads the same report
-while a block is in effect. The plugin also reports those windows after successful or
-quota-failed turns, and the engine stores each group under its scope. The status report shows the
-saved windows aggregated under the agent's name, while block reconciliation keeps reading them
-per scope.
+Antigravity CLI's model-group windows come from `agy usage --json`, Muse's allowance windows come
+from `muse usage --json`, and Codex's windows come from the newest rollout's bounded tail, filtered
+to the Codex quota bucket. Each plugin's optional `usage_limits()` capability reads them in the
+background and the dashboard caches them for `[dashboard] agent_limits_cache_seconds`. The popup
+reads them for display only and stores nothing; a failed, missing or unusable reading shows
+`usage unavailable`. The Agy windows show the agent's name on its own line, then each group as an
+indented header with its `5h` row followed by its `7d` row. The quota probe above reads each
+provider's available evidence while a block is in effect. The plugins also report quota windows
+after successful or quota-failed turns, and the engine stores those readings. The status report
+shows saved windows aggregated under the agent's name, while block reconciliation keeps readings
+scoped for providers that split their quota.
 An active quota block shows as a banner in the home usage section
 and in the expanded usage view, counting the tasks waiting on it; a queued task whose recorded wait
 reason is quota, or a running task in a mid-turn quota wait, carries an amber `quota` marker in the

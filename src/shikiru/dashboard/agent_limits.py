@@ -91,6 +91,8 @@ class AgentLimitsService:
             windows = None
         finally:
             del self._reads[name]
+        if not windows:
+            windows = None
         self._cache[name] = _CachedLimits(checked_at=self._clock.now(), windows=windows)
         for listener in tuple(self._listeners):
             listener()

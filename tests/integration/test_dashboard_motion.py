@@ -37,6 +37,7 @@ from shikiru.domain.scheduling import WaitReason
 from shikiru.domain.steps import Step, Transition, first_step
 from shikiru.domain.tasks import EscalationReason, Hold, Mode, Role, Status
 from shikiru.paths import run_dir, turns_dir
+from shikiru.plugins.agents.codex.options import CODEX_HOME_ENV_VAR
 from shikiru.plugins.widgets.escalations import EscalationsPanel
 from shikiru.plugins.widgets.queue import QueuePanel
 from shikiru.plugins.widgets.usage import UsagePanel
@@ -955,7 +956,9 @@ async def test_focus_usage_details_refreshes_reported_cost_and_quota_on_motion(
     database: Database,
     connection: Connection,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(tmp_path / "codex-home"))
     project_dir = write_minimal_project(tmp_path)
     clock = FakeClock(_START)
     settings = _motion_settings(project_dir)
@@ -1805,6 +1808,7 @@ async def test_disabled_animations_keep_countdowns_live_without_animating_frames
 ) -> None:
     monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(tmp_path / "codex-home"))
     project_dir = write_minimal_project(tmp_path)
     clock = FakeClock(_START)
     base_settings = _motion_settings(project_dir)

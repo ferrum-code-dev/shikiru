@@ -64,11 +64,12 @@ class CodexQuotaProbe:
         self._reset_time = reset_time
 
     def get(self, rollout_path: Path | None = None) -> list[QuotaWindow]:
-        """Return the latest primary and secondary quota windows, or no windows."""
+        """Return the latest primary and secondary windows from a bounded rollout tail."""
         path = rollout_path or self._newest_rollout()
         if path is None or not path.is_file():
             return []
-        return self.parse(path.read_text(encoding="utf-8"), self._clock.now())
+        observed_at = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+        return self.parse(_rollout_tail(path), observed_at)
 
     def parse(self, text: str, observed_at: datetime) -> list[QuotaWindow]:
         """Parse quota windows from Codex rollout JSONL text."""

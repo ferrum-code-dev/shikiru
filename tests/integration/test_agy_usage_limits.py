@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from shikiru.config.loader import load_settings
+from shikiru.plugins.agents.agy.options import USAGE_TIMEOUT_SECONDS
+from shikiru.plugins.agents.codex.options import CODEX_HOME_ENV_VAR
 from shikiru.plugins.widgets.usage import UsagePanel
 from shikiru.ui.glyphs import GAUGE_GLYPHS
 from tests.integration.fake_agy import install_fake_agy, install_fake_usage, record_invocations
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 _START = datetime(2026, 12, 12, tzinfo=UTC)
 _WIDE = (100, 40)
 _WAIT_SECONDS = 5
+_USAGE_WAIT_SECONDS = USAGE_TIMEOUT_SECONDS
 _AGY_PROJECT = "\n[agents.agy]\n"
 _USAGE_ARGV = ["usage", "--json"]
 _USAGE_JSON = (
@@ -32,15 +35,16 @@ _USAGE_JSON = (
 ).read_text(encoding="utf-8")
 _LIMITS = [
     "agy",
-    "  Gemini Models",
-    f"    5h {GAUGE_GLYPHS[2]} 50% resets 1d 1h 12m",
-    f"    7d {GAUGE_GLYPHS[1]} 25% resets 6d 15h 24m",
-    "  Claude and GPT models",
-    f"    5h {GAUGE_GLYPHS[0]} 10% resets 1d 1h 47m",
-    f"    7d {GAUGE_GLYPHS[0]} 0% resets unknown",
+    "Gemini Models",
+    f"5h {GAUGE_GLYPHS[2]} 50% resets 1d 1h 12m",
+    f"7d {GAUGE_GLYPHS[1]} 25% resets 6d 15h 24m",
+    "Claude and GPT models",
+    f"5h {GAUGE_GLYPHS[0]} 10% resets 1d 1h 47m",
+    f"7d {GAUGE_GLYPHS[0]} 0% resets unknown",
+    "codex usage unavailable",
     "observed now",
 ]
-_UNAVAILABLE = ["agy usage unavailable"]
+_UNAVAILABLE = ["agy usage unavailable", "codex usage unavailable"]
 
 
 def _lines(panel: UsagePanel) -> list[str]:
@@ -49,7 +53,11 @@ def _lines(panel: UsagePanel) -> list[str]:
 
 def _limits(panel: UsagePanel) -> list[str]:
     lines = _lines(panel)
-    return lines[lines.index("Limits") + 1 :] if "Limits" in lines else []
+    return (
+        [" ".join(line.split()) for line in lines[lines.index("Limits") + 1 :]]
+        if "Limits" in lines
+        else []
+    )
 
 
 @pytest.mark.usefixtures("connection")
@@ -58,6 +66,7 @@ async def test_popup_lists_each_model_group_window_with_percent_and_reset_withou
 ) -> None:
     install_fake_agy(tmp_path, monkeypatch)
     install_fake_usage(monkeypatch, stdout=_USAGE_JSON)
+    monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(tmp_path / "codex-home"))
     app = dashboard_app(
         reader,
         write_minimal_project(tmp_path, _AGY_PROJECT),
@@ -68,7 +77,8 @@ async def test_popup_lists_each_model_group_window_with_percent_and_reset_withou
         await open_usage_details(pilot)
         await wait_until(lambda: bool(app.screen.query(UsagePanel)), timeout=_WAIT_SECONDS)
         panel = app.screen.query_one(UsagePanel)
-        await wait_until(lambda: _limits(panel) == _LIMITS, timeout=_WAIT_SECONDS)
+        await wait_until(lambda: _limits(panel) == _LIMITS, timeout=_USAGE_WAIT_SECONDS)
+        assert _limits(panel) == _LIMITS
     assert reader.list_quota_agents() == []
 
 
@@ -91,6 +101,7 @@ async def test_failed_or_unusable_usage_shows_unavailable_and_no_invented_figure
     exit_code: int,
 ) -> None:
     install_fake_agy(tmp_path, monkeypatch)
+    monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(tmp_path / "codex-home"))
     install_fake_usage(monkeypatch, stdout=stdout, exit_code=exit_code)
     app = dashboard_app(
         reader,
@@ -111,6 +122,7 @@ async def test_agy_usage_is_read_in_the_background_once_per_cache_interval(
 ) -> None:
     install_fake_agy(tmp_path, monkeypatch)
     install_fake_usage(monkeypatch, stdout=_USAGE_JSON)
+    monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(tmp_path / "codex-home"))
     log = tmp_path / "argv.jsonl"
     record_invocations(monkeypatch, log)
     clock = FakeClock(_START)

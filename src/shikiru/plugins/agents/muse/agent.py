@@ -45,7 +45,7 @@ from shikiru.plugins.agents.muse.options import (
     VERSION_ARGV,
     MuseOptions,
 )
-from shikiru.plugins.agents.muse.quota import parse_usage
+from shikiru.plugins.agents.muse.quota import parse_usage, parse_usage_windows
 from shikiru.plugins.agents.muse.turn import ContextWindow, MuseTurnSequence, compaction_thresholds
 from shikiru.plugins.agents.shared_settings import options_error
 
@@ -58,6 +58,7 @@ if TYPE_CHECKING:
         HeadlessAgent,
         ModelChoiceAssessment,
         QuotaReading,
+        QuotaWindow,
         Rung,
         Turn,
         TurnSpec,
@@ -71,6 +72,7 @@ _UNAVAILABLE_DETAIL = "binary unavailable"
 _AUTHENTICATED_DETAIL = "authenticated"
 _CREDENTIALS_UNVERIFIED_DETAIL = f"{API_KEY_ENV_VAR} set; credentials not verified by doctor"
 _NO_DIAGNOSTIC_DETAIL = "no diagnostic output"
+_USAGE_LIMITS_UNAVAILABLE = "Muse usage limits are unavailable"
 _UNTESTED_VERSION_DETAIL = "{version} (warning: verified with {tested})"
 _FLAG_VALUE_SEPARATOR = "="
 _MODEL_CHECK = "model"
@@ -201,6 +203,22 @@ class MuseAgent:
         except FileNotFoundError as error:
             raise ShikiruError(str(error)) from error
         return parse_usage(result.stdout, since)
+
+    async def usage_limits(self) -> tuple[QuotaWindow, ...]:
+        """Return Muse's allowance windows from a bounded `muse usage --json` read."""
+        try:
+            result = await self._runner.run(
+                USAGE_ARGV,
+                timeout=DOCTOR_TIMEOUT_SECONDS,
+                env=self._subprocess_environment(),
+                check=True,
+            )
+        except FileNotFoundError as error:
+            raise ShikiruError(str(error)) from error
+        windows = parse_usage_windows(result.stdout)
+        if not windows:
+            raise ShikiruError(_USAGE_LIMITS_UNAVAILABLE)
+        return windows
 
     def settings(self) -> tuple[AgentSetting, ...]:
         """Return the options worth writing to the project config."""
