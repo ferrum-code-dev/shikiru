@@ -60,6 +60,16 @@ def _usage_json(
     )
 
 
+def _overflowing_usage_json() -> str:
+    usage = _usage_json(_START, (50, _START + timedelta(hours=5)), None)
+    return usage.replace('"usedPercent": 50', f'"usedPercent": {"9" * 400}')
+
+
+def _usage_app(reader: StateReader, tmp_path: Path, project_extra: str = "") -> DashboardApp:
+    project = write_minimal_project(tmp_path, project_extra)
+    return dashboard_app(reader, project, FakeClock(_START), widget_names=["usage"])
+
+
 def _limits(panel: UsagePanel) -> list[str]:
     rows = ["".join(char for char, _ in cells).rstrip() for cells in rendered_lines(panel)]
     return [" ".join(row.split()) for row in rows[rows.index("Limits") + 1 :]]
@@ -86,9 +96,7 @@ async def test_popup_shows_saved_codex_limits_without_recorded_runs(
     quotas.record("codex", QuotaWindow("5h", 64.0, _START + timedelta(hours=5), _START))
     quotas.record("codex", QuotaWindow("7d", 31.0, _START + timedelta(days=7), _START))
     connection.commit()
-    app = dashboard_app(
-        reader, write_minimal_project(tmp_path), FakeClock(_START), widget_names=["usage"]
-    )
+    app = _usage_app(reader, tmp_path)
 
     async with app.run_test(size=_WIDE) as pilot:
         rows = await _visible_limits(pilot, app, lambda lines: _has(lines, "codex", "64%"))
@@ -101,9 +109,7 @@ async def test_popup_shows_saved_codex_limits_without_recorded_runs(
 async def test_popup_shows_codex_unavailable_without_saved_windows(
     reader: StateReader, tmp_path: Path
 ) -> None:
-    app = dashboard_app(
-        reader, write_minimal_project(tmp_path), FakeClock(_START), widget_names=["usage"]
-    )
+    app = _usage_app(reader, tmp_path)
 
     async with app.run_test(size=_WIDE) as pilot:
         rows = await _visible_limits(
@@ -126,6 +132,7 @@ async def test_popup_shows_codex_unavailable_without_saved_windows(
             id="live",
         ),
         pytest.param('{"allowance": null}', (("muse usage unavailable",),), id="unavailable"),
+        pytest.param(_overflowing_usage_json(), (("muse usage unavailable",),), id="overflow"),
     ],
 )
 async def test_popup_shows_muse_limits_without_saved_windows(
@@ -136,12 +143,7 @@ async def test_popup_shows_muse_limits_without_saved_windows(
     expected_rows: tuple[tuple[str, ...], ...],
 ) -> None:
     install_fake_muse(tmp_path, monkeypatch, usage_stdout=usage_stdout)
-    app = dashboard_app(
-        reader,
-        write_minimal_project(tmp_path, _MUSE_PROJECT),
-        FakeClock(_START),
-        widget_names=["usage"],
-    )
+    app = _usage_app(reader, tmp_path, _MUSE_PROJECT)
 
     async with app.run_test(size=_WIDE) as pilot:
         rows = await _visible_limits(pilot, app, lambda lines: _has(lines, *expected_rows[0]))
@@ -168,12 +170,7 @@ async def test_popup_keeps_newer_saved_muse_windows_when_live_read_is_stale_and_
             (41, _START + timedelta(days=6)),
         ),
     )
-    app = dashboard_app(
-        reader,
-        write_minimal_project(tmp_path, _MUSE_PROJECT),
-        FakeClock(_START),
-        widget_names=["usage"],
-    )
+    app = _usage_app(reader, tmp_path, _MUSE_PROJECT)
 
     async with app.run_test(size=_WIDE) as pilot:
         rows = await _visible_limits(pilot, app, lambda lines: _has(lines, "7d", "41%"))

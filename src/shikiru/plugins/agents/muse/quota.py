@@ -44,7 +44,10 @@ def parse_usage(text: str, since: datetime) -> QuotaReading | None:
 
 def parse_usage_limits(text: str) -> tuple[QuotaWindow, ...]:
     """Return allowance windows for display without the blocking probe's freshness cutoff."""
-    reading = _parse_usage(text)
+    try:
+        reading = _parse_usage(text)
+    except (OverflowError, ValueError) as error:
+        raise ShikiruError(_MALFORMED_USAGE_MESSAGE) from error
     return reading.windows if reading is not None else ()
 
 
