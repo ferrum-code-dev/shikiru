@@ -21,7 +21,12 @@ from shikiru.tmux.session import SessionView
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.factories import TASK_CREATED_AT
-from tests.support.schema import KNOWN_SCHEMA_VERSION, database_at_schema, user_version
+from tests.support.schema import (
+    KNOWN_SCHEMA_VERSION,
+    database_at_schema,
+    drop_task_branch_reservation_columns,
+    user_version,
+)
 from tests.support.store import seed_task
 from tests.support.waiting import MEDIUM_WAIT_SECONDS, wait_until, wait_until_advancing
 
@@ -68,14 +73,17 @@ class OlderEngine:
 
 def _older_project(root: Path, clock: FakeClock, *, with_running_task: bool) -> OlderEngine:
     write_minimal_project(root)
-    database_at_schema(state_db_path(root), OLDER_SCHEMA_VERSION)
     if with_running_task:
-        connection = Database(state_db_path(root), running_engine=True).connect()
+        connection = Database(state_db_path(root)).connect_and_migrate()
         try:
             task = seed_task(connection, clock)
             connection.execute(RUNNING_TASK_UPDATE, (Status.RUNNING, task.id))
+            drop_task_branch_reservation_columns(connection)
+            connection.execute(f"PRAGMA user_version = {OLDER_SCHEMA_VERSION}")
         finally:
             connection.close()
+    else:
+        database_at_schema(state_db_path(root), OLDER_SCHEMA_VERSION)
     return OlderEngine(root, clock)
 
 

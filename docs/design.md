@@ -492,6 +492,43 @@ tmux session; task pause/cancel controls have separate semantics. Start reloads 
 reconciles unfinished turns, integration and pending commands, and resumes eligible work. It also ensures the project tmux
 session; losing a view does not itself delete task state.
 
+## Task branches
+
+An operator may choose a branch name when submitting a task:
+
+```sh
+shikiru submit "Update the release notes" --branch "release/notes"
+```
+
+The optional branch name is passed literally; the Shikiru task ID is allocated as usual. Git
+validates the name before root preparation, and Shikiru does not normalize or rewrite it. If the
+operator omits `--branch`, Shikiru keeps the existing `shikiru/{task_id}-{slug}` name. The slug is
+the existing lowercase, punctuation-collapsed title slug, capped at 40 characters; an empty slug
+stays empty. The CLI, dashboard submission service and MCP tool accept the optional branch.
+
+The submitted branch is stored with the task before root preparation. Generated names are reserved
+at the same point. Retries and restarts keep that reservation, and saved `RepoState.branch` remains
+authoritative. The task ID is independent of the branch name. Without task IDs in a custom pattern,
+two tasks can choose the same name; Shikiru rejects an already reserved name.
+
+Before creating a branch, Shikiru checks local refs and, in pull-request mode, remote refs. An
+existing branch without ownership evidence, a namespace conflict, a branch checked out elsewhere,
+or an unavailable remote check is surfaced for inspection; Shikiru does not adopt, overwrite,
+delete or suffix it. Before creating a task branch, Shikiru sets that ref's
+`gc.<ref>.reflogExpire` and `gc.<ref>.reflogExpireUnreachable` settings to `never` in the local Git
+configuration. This keeps its creation evidence through ordinary maintenance, even when the
+repository has shorter default retention. Git records task ownership and a unique creation token
+in the branch reflog when it creates the ref, then Shikiru writes a durable marker with that token
+after worktree registration. A newer branch-creation entry makes the ref generation ambiguous,
+so Shikiru refuses to adopt or delete it and preserves the branch and worktree for inspection. An
+explicit forced expiration can still erase the evidence; with no generation token available,
+Shikiru likewise refuses to adopt or delete the ref. A restart can recover an owned ref or worktree
+created before `RepoState` was saved while its generation evidence remains available. Schema
+migration copies recorded task branches into the reservation fields. A pre-upgrade task whose
+branch was not recorded remains ambiguous and is not adopted automatically. As with other schema
+changes, the engine migrates on `start` or `restart`, after backing up the prior database; other
+entry points require the engine restart first.
+
 ## Operator intervention and views
 
 Pause holds after a turn; Pause now interrupts it. Messages are delivered to a role at the next
@@ -733,7 +770,8 @@ under the same settings and then shows Antigravity CLI's own trust prompt for a 
 exercised through a handback. `doctor --probe` runs its live turns with the configured options, so
 the probe exercises the configured mode.
 
-Implementation boundaries keep decisions auditable: pure domain rules; SQL in `store`; subprocesses
+Implementation boundaries keep decisions auditable: pure domain rules; shared configuration syntax
+in a dependency-free module; SQL in `store`; subprocesses
 through `process.SubprocessRunner`; time through `clock.Clock`; constructor-injected dependencies;
 concrete wiring in `bootstrap.py`; provider details in `plugins/agents/*`. Tunables and validation
 live in [defaults](../src/shikiru/config/defaults.toml) and

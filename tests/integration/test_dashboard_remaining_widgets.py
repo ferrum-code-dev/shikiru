@@ -113,8 +113,7 @@ START = datetime(2026, 1, 1, tzinfo=UTC)
 _PAST_INTERVAL_FACTOR = 5
 _SHIKIRU_FILE_BYTES = 2048
 BYTES_PER_GIB = 1024**3
-OBSERVABLE_PANE_MEMORY_BYTES = 64 * 1024**2
-MINIMUM_PANE_MEMORY_BYTES = 48 * 1024**2
+RESOURCE_MEMBERSHIP_TOLERANCE_BYTES = 4 * 1024**2
 CPU_WORK_ITERATIONS = 10_000_000
 EXECUTABLE_MODE = 0o755
 UNUSED_SESSION_TARGET = "=shikiru-task84-test"
@@ -132,8 +131,6 @@ RESOURCE_OPERATOR_SYSTEM_WINDOW = "operator-system"
 RESOURCE_SHELL_WINDOW = "project-shell"
 RESOURCE_SHELL_LAYOUT_PANE = "shell"
 RESOURCE_SYSTEM_SPLIT_SIZE_PCT = 40
-RESOURCE_ALLOCATION_BYTES = 200 * 1024**2
-RESOURCE_MEMBERSHIP_TOLERANCE_BYTES = RESOURCE_ALLOCATION_BYTES // 2
 _TMUX_VARIABLES = ("TMUX", "TMUX_PANE")
 RESOURCE_TEST_RUNG = Rung("fake", "resource-test", None)
 
@@ -1326,12 +1323,8 @@ async def test_docker_section_shows_what_the_fake_docker_reports(
         assert shown.index("api") < shown.index("db  ")
 
 
-def _allocating_command(allocation_bytes: int) -> tuple[str, ...]:
-    return (
-        sys.executable,
-        "-c",
-        f"import os; allocation=bytearray({allocation_bytes}); os.read(0, 1)",
-    )
+def _waiting_command() -> tuple[str, ...]:
+    return (sys.executable, "-c", "import os; os.read(0, 1)")
 
 
 async def _start_resource_test_panes(
@@ -1340,7 +1333,7 @@ async def _start_resource_test_panes(
     other_project_dir: Path,
     task_id: str,
 ) -> _ResourceTestPanes:
-    sample_command = _allocating_command(OBSERVABLE_PANE_MEMORY_BYTES)
+    sample_command = _waiting_command()
     home_pane = await tmux.new_session(
         RESOURCE_PROJECT_SESSION,
         cwd=project_dir,
@@ -1355,7 +1348,7 @@ async def _start_resource_test_panes(
     role_pane = await tmux.new_window(
         session_target,
         name=task_id,
-        command=_allocating_command(RESOURCE_ALLOCATION_BYTES),
+        command=sample_command,
     )
     task_window_id = await tmux.display(role_pane, "#{window_id}")
     system_pane = await tmux.split_window(
@@ -1387,7 +1380,7 @@ async def _start_resource_test_panes(
         env={},
         window_name="dashboard",
         size=(120, 40),
-        command=_allocating_command(RESOURCE_ALLOCATION_BYTES),
+        command=sample_command,
     )
     pane_ids = (role_pane, home_pane, system_pane, *excluded_panes, unrelated_pane)
     roots = tuple(
@@ -1408,16 +1401,14 @@ async def _start_resource_test_panes(
 
 
 def _resource_panes_ready(panes: _ResourceTestPanes) -> bool:
-    roots = (panes.home_root, *panes.excluded_roots)
-    return (
-        _resource_tree_rss(panes.role_root) >= RESOURCE_ALLOCATION_BYTES
-        and _resource_tree_rss(panes.unrelated_root) >= RESOURCE_ALLOCATION_BYTES
-        and all(
-            max(process.memory_info().rss for process in [root, *root.children(recursive=True)])
-            >= MINIMUM_PANE_MEMORY_BYTES
-            for root in roots
-        )
+    roots = (
+        panes.role_root,
+        panes.home_root,
+        panes.system_root,
+        *panes.excluded_roots,
+        panes.unrelated_root,
     )
+    return all(root.is_running() and _resource_tree_rss(root) > 0 for root in roots)
 
 
 async def _pane_is_live(tmux: Tmux, pane_id: str) -> bool:

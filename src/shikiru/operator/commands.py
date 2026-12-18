@@ -150,6 +150,7 @@ class OperatorCommands:
         request: str,
         *,
         title: str | None = None,
+        branch: str | None = None,
         mode: Mode | None = None,
         complexity: ComplexityName | None = None,
         priority: int = 0,
@@ -162,6 +163,7 @@ class OperatorCommands:
             self.prepare_submit_task(
                 request,
                 title=title,
+                branch=branch,
                 mode=mode,
                 complexity=complexity,
                 priority=priority,
@@ -176,6 +178,7 @@ class OperatorCommands:
         request: str,
         *,
         title: str | None = None,
+        branch: str | None = None,
         mode: Mode | None = None,
         complexity: ComplexityName | None = None,
         priority: int = 0,
@@ -188,6 +191,7 @@ class OperatorCommands:
         return Submit(
             title=task_title,
             request=request,
+            branch=branch,
             mode=mode,
             complexity=complexity,
             priority=priority,

@@ -29,7 +29,7 @@ from shikiru.domain.tasks import (
     Task,
     TaskOrigin,
 )
-from shikiru.errors import UsageError
+from shikiru.errors import InvariantError, UsageError
 from shikiru.process import SubprocessRunner
 from shikiru.store.commands import CommandQueue
 from shikiru.store.database import Database
@@ -437,6 +437,19 @@ def test_scope_change_resolves_forward_sibling_dependencies_atomically(
     assert reloaded_unrelated is not None
     assert set(reloaded_dependent.depends_on) == {children[0].id, children[1].id}
     assert reloaded_unrelated.depends_on == []
+
+
+def test_branch_reservation_is_stable_and_conflicts_are_rejected(connection: Connection) -> None:
+    clock = FakeClock(START)
+    store = TaskStore(connection, clock)
+    task = _submit(connection, clock, "task")
+
+    reserved = store.reserve_branch(task.id, "users/alex")
+    repeated = store.reserve_branch(task.id, "users/alex")
+
+    assert reserved.reserved_branch == repeated.reserved_branch == "users/alex"
+    with pytest.raises(InvariantError, match="already reserved"):
+        store.reserve_branch(task.id, "users/changed")
 
 
 def test_scope_change_that_closes_a_dependency_cycle_writes_nothing(

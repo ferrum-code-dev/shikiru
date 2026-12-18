@@ -6,11 +6,13 @@ import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from shikiru.bootstrap import build_operator
+from shikiru.clock import SystemClock
 from shikiru.config.loader import load_settings
-from shikiru.domain.commands import ResolutionKind
+from shikiru.domain.commands import ResolutionKind, Submit
 from shikiru.domain.tasks import EscalationReason
 from shikiru.mcp.server import build_server
 from shikiru.paths import state_db_path
+from shikiru.store.commands import CommandQueue
 from shikiru.store.database import Database
 from tests.support.clock import LONG_AGO, FakeClock
 from tests.support.config import write_minimal_project
@@ -34,11 +36,21 @@ async def test_mcp_in_memory_client_reads_and_mutates_operator_state(tmp_path: P
             assert status.structuredContent is not None
             assert status.structuredContent["engine_up"] is False
 
-            submitted = await client.call_tool("submit_task", {"request": "MCP request"})
+            submitted = await client.call_tool(
+                "submit_task", {"request": "MCP request", "branch": "users/alex"}
+            )
             assert submitted.isError is False
             assert submitted.structuredContent is not None
             assert submitted.structuredContent["status"] == "queued"
             assert submitted.structuredContent["result"]["task_id"] == "T-1"
+
+            connection = Database(state_db_path(project_root)).connect_and_migrate()
+            try:
+                queued = CommandQueue(connection, SystemClock()).pending()[0].command
+            finally:
+                connection.close()
+            assert isinstance(queued, Submit)
+            assert queued.branch == "users/alex"
 
             events = await client.call_tool(
                 "wait_for_events", {"since_id": 0, "task_id": "T-1", "timeout_s": 0}

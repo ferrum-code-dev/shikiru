@@ -15,6 +15,7 @@ from shikiru.domain.runs import RunStatus
 from shikiru.domain.tasks import Role
 from shikiru.store.runs import RunStore, fetch_runs_for_task
 from tests.support.clock import FakeClock
+from tests.support.schema import drop_task_branch_reservation_columns
 from tests.support.store import seed_task
 
 if TYPE_CHECKING:
@@ -118,6 +119,7 @@ def test_migrating_legacy_runs_preserves_unknown_usage_provenance(database: Data
     connection.execute("ALTER TABLE runs DROP COLUMN usage_reported")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_mode")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_source")
+    drop_task_branch_reservation_columns(connection)
     connection.execute("PRAGMA user_version = 7")
     connection.close()
 

@@ -217,6 +217,10 @@ Set `orchestration.integration` to **`merge`**, **`squash`** or **`pr`**; see [G
 - `squash` lands the task as one commit with its full tree.
 - `pr` pushes the branch, opens or adopts a GitHub PR and waits for merge.
 
+Choose a task branch when submitting with `shikiru submit "..." --branch "feature/my-change"`.
+Without `--branch`, Shikiru keeps the generated `shikiru/T-n-slug` name. See [the design guide](docs/design.md#task-branches)
+for validation, collision handling and recovery.
+
 Shikiru never bypasses repository review policy.
 Task commits follow the project's commit convention, or Conventional Commits, and carry a `Task: T-n` trailer.
 With `pr` it never dismisses reviews, resolves threads, approves or merges directly; closed PRs escalate and only an explicit retry opens a new PR.

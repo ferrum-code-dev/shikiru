@@ -9,10 +9,12 @@ import pytest
 
 from shikiru.agents.contracts import Rung
 from shikiru.config.settings import AgentConfig, ProjectConfig
-from shikiru.domain.tasks import Role
+from shikiru.domain.steps import Transition
+from shikiru.domain.tasks import RepoState, Role, Status, Step
 from shikiru.engine.layout_guard import LayoutGuard
 from shikiru.engine.reconcile import Reconciler
 from shikiru.engine.turn_processes import TurnProcesses
+from shikiru.errors import TaskBranchCollisionError
 from shikiru.paths import run_dir
 from shikiru.process import SubprocessRunner
 from shikiru.store.commands import CommandQueue
@@ -27,9 +29,11 @@ from shikiru.tmux.session import SessionView, session_name
 from tests.support.clock import FakeClock
 from tests.support.engine import build_fault_reporter, build_titles, build_tmux
 from tests.support.factories import TASK_CREATED_AT, make_settings
+from tests.support.store import seed_task
 from tests.support.waiting import wait_until
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from shikiru.clock import Clock
@@ -64,6 +68,15 @@ async def _noop(*_: object) -> None:
     return None
 
 
+async def _verify_task_branch(*_: object) -> None:
+    return None
+
+
+async def _reject_task_branch(_: Task) -> None:
+    message = "saved task branch does not match the worktree"
+    raise TaskBranchCollisionError(message)
+
+
 async def _reconciler(
     connection: Connection,
     clock: FakeClock,
@@ -71,6 +84,8 @@ async def _reconciler(
     project: Path,
     *,
     fail_on_read: int,
+    verify_task_branch: Callable[[Task], Awaitable[None]] = _verify_task_branch,
+    resume_task: Callable[[str], Awaitable[None]] = _noop,
 ) -> Reconciler:
     settings = make_settings(
         leader_ladder=[_FAKE_RUNG],
@@ -109,13 +124,55 @@ async def _reconciler(
         tasks=tasks,
         layout=layout,
         processes=TurnProcesses(runner=SubprocessRunner(), clock=clock, project_root=project),
-        resume_task=_noop,
+        verify_task_branch=verify_task_branch,
+        resume_task=resume_task,
         finish_task=_noop,
         restore_escalation=_noop,
         restore_pull_request_closes=lambda: None,
         faults=faults,
         project_root=project,
     )
+
+
+async def test_reconcile_does_not_resume_a_task_with_an_invalid_saved_branch(
+    connection: Connection,
+    tmux_server: TmuxServer,
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(TASK_CREATED_AT)
+    task = seed_task(connection, clock, title="Resume safe branch")
+    tasks = TaskStore(connection, clock)
+    tasks.set_repo(
+        task.id,
+        RepoState(base="main", base_ref="main", base_sha="a" * 40, branch="feature/task"),
+    )
+    tasks.apply_transition(
+        task.id, Transition.stay(task, step=Step.IMPLEMENT, status=Status.RUNNING)
+    )
+    verified: list[str] = []
+    resumed: list[str] = []
+
+    async def verify(_: Task) -> None:
+        verified.append(task.id)
+        await _reject_task_branch(task)
+
+    async def resume(task_id: str) -> None:
+        resumed.append(task_id)
+
+    reconciler = await _reconciler(
+        connection,
+        clock,
+        tmux_server,
+        tmp_path,
+        fail_on_read=100,
+        verify_task_branch=verify,
+        resume_task=resume,
+    )
+
+    await reconciler.reconcile()
+
+    assert verified == [task.id]
+    assert resumed == []
 
 
 async def _until_done(reconciling: asyncio.Task[None]) -> None:

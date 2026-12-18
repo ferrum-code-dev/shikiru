@@ -849,6 +849,7 @@ async def test_palette_submit_queues_a_typed_task_and_closes(
         hint = screen.query_one("#palette-submit", Button)
         await _wait_for_hint_key(hint, DISABLED_KEY)
         await _fill_submit(pilot, screen)
+        screen.query_one("#branch", Input).value = "users/alex"
         await _wait_for_hint_key(hint, CYAN_BOLD)
         await pilot.press("ctrl+s")
         await wait_until(lambda: app.screen is listing, timeout=UI_WAIT_SECONDS)
@@ -856,6 +857,8 @@ async def test_palette_submit_queues_a_typed_task_and_closes(
         queued = queue.pending()
         assert len(queued) == 1
         assert _is_typed_submit(queued[0].command)
+        assert isinstance(queued[0].command, Submit)
+        assert queued[0].command.branch == "users/alex"
         await wait_until(
             lambda: _CONFIRMED_GLYPH in row_line(listing, "Submit task"),
             timeout=UI_WAIT_SECONDS,

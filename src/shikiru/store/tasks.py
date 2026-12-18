@@ -26,7 +26,7 @@ from shikiru.domain.tasks import (
     Task,
     TaskOrigin,
 )
-from shikiru.errors import InvariantError, UsageError
+from shikiru.errors import InvariantError, TaskBranchCollisionError, UsageError
 from shikiru.store.database import (
     dump_json,
     format_timestamp,
@@ -121,6 +121,19 @@ _TASK_COLUMNS = (
     "status_reason, holds, iteration, counters, rung_index, overrides, repo, slot, window_id, "
     "panes, wait_reason, requeued_at, summary, created_at, started_at, finished_at"
 )
+_OPTIONAL_TASK_COLUMNS = (
+    ("reserved_branch", "NULL"),
+    ("branch_owned", "0"),
+)
+
+
+def _task_columns(connection: sqlite3.Connection) -> str:
+    existing = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
+    optional = [
+        column if column in existing else f"{fallback} AS {column}"
+        for column, fallback in _OPTIONAL_TASK_COLUMNS
+    ]
+    return f"{_TASK_COLUMNS}, {', '.join(optional)}"
 
 
 def _row_to_task(row: sqlite3.Row, depends_on: Sequence[str]) -> Task:
@@ -144,6 +157,8 @@ def _row_to_task(row: sqlite3.Row, depends_on: Sequence[str]) -> Task:
         rung_index=load_json(_RUNG_INDEX_ADAPTER, row["rung_index"]),
         overrides=load_json(_OVERRIDES_ADAPTER, row["overrides"]),
         repo=load_json(_REPO_ADAPTER, row["repo"]) if row["repo"] is not None else None,
+        reserved_branch=row["reserved_branch"],
+        branch_owned=bool(row["branch_owned"]),
         slot=row["slot"],
         window_id=row["window_id"],
         panes=load_json(_PANES_ADAPTER, row["panes"]),
@@ -179,9 +194,8 @@ def _rows_to_tasks(connection: sqlite3.Connection, rows: Sequence[sqlite3.Row]) 
 
 def fetch_task(connection: sqlite3.Connection, task_id: str) -> Task | None:
     """Read one task by id, or `None` if it doesn't exist."""
-    row = connection.execute(
-        f"SELECT {_TASK_COLUMNS} FROM tasks WHERE id = ?", (task_id,)
-    ).fetchone()
+    columns = _task_columns(connection)
+    row = connection.execute(f"SELECT {columns} FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if row is None:
         return None
     return _row_to_task(row, _fetch_depends_on(connection, [task_id])[task_id])
@@ -191,12 +205,13 @@ def fetch_tasks(
     connection: sqlite3.Connection, *, statuses: Sequence[Status] | None = None
 ) -> list[Task]:
     """Read every task, optionally restricted to `statuses`, ordered by `seq`."""
+    columns = _task_columns(connection)
     if statuses is None:
-        rows = connection.execute(f"SELECT {_TASK_COLUMNS} FROM tasks ORDER BY seq").fetchall()
+        rows = connection.execute(f"SELECT {columns} FROM tasks ORDER BY seq").fetchall()
     else:
         placeholders = ", ".join("?" for _ in statuses)
         rows = connection.execute(
-            f"SELECT {_TASK_COLUMNS} FROM tasks WHERE status IN ({placeholders}) ORDER BY seq",
+            f"SELECT {columns} FROM tasks WHERE status IN ({placeholders}) ORDER BY seq",
             tuple(status.value for status in statuses),
         ).fetchall()
     return _rows_to_tasks(connection, rows)
@@ -230,8 +245,9 @@ def fetch_task_browser_page(
         (*category_parameters, *category_parameters, *match_parameters),
     ).fetchone()
     order, order_parameters = _task_browser_order(category, diagnosed_stall_task_ids)
+    columns = _task_columns(connection)
     rows = connection.execute(
-        f"SELECT {_TASK_COLUMNS}, "
+        f"SELECT {columns}, "
         "EXISTS (SELECT 1 FROM escalations e WHERE e.task_id = t.id AND e.status = ?) "
         f"AS has_open_decision FROM tasks t WHERE {match_where} "
         f"ORDER BY {order} LIMIT ? OFFSET ?",
@@ -261,8 +277,9 @@ def _fetch_tasks_by_ids(
     if not page_ids:
         return ()
     placeholders = ", ".join("?" for _ in page_ids)
+    columns = _task_columns(connection)
     rows = connection.execute(
-        f"SELECT {_TASK_COLUMNS} FROM tasks WHERE id IN ({placeholders}) ORDER BY seq",
+        f"SELECT {columns} FROM tasks WHERE id IN ({placeholders}) ORDER BY seq",
         tuple(page_ids),
     ).fetchall()
     return tuple(_rows_to_tasks(connection, rows))
@@ -275,8 +292,9 @@ def _fetch_relationship_tasks(
     task_id: str,
     offset: int,
 ) -> tuple[tuple[Task, ...], int]:
+    columns = _task_columns(connection)
     rows = connection.execute(
-        f"SELECT {_TASK_COLUMNS} FROM tasks WHERE {column} = ? ORDER BY seq LIMIT ? OFFSET ?",
+        f"SELECT {columns} FROM tasks WHERE {column} = ? ORDER BY seq LIMIT ? OFFSET ?",
         (task_id, _RELATIONSHIP_LIMIT, offset),
     ).fetchall()
     count = connection.execute(
@@ -288,8 +306,9 @@ def _fetch_relationship_tasks(
 def _fetch_dependency_tasks(
     connection: sqlite3.Connection, task_id: str, *, offset: int
 ) -> tuple[tuple[Task, ...], int]:
+    columns = _task_columns(connection)
     rows = connection.execute(
-        f"SELECT {_TASK_COLUMNS} FROM tasks WHERE id IN "
+        f"SELECT {columns} FROM tasks WHERE id IN "
         "(SELECT depends_on FROM task_deps WHERE task_id = ?) ORDER BY seq LIMIT ? OFFSET ?",
         (task_id, _RELATIONSHIP_LIMIT, offset),
     ).fetchall()
@@ -302,8 +321,9 @@ def _fetch_dependency_tasks(
 def _fetch_blocking_dependency_tasks(
     connection: sqlite3.Connection, task_id: str, *, offset: int
 ) -> tuple[tuple[Task, ...], int]:
+    columns = _task_columns(connection)
     rows = connection.execute(
-        f"SELECT {_TASK_COLUMNS} FROM tasks WHERE status != ? AND id IN "
+        f"SELECT {columns} FROM tasks WHERE status != ? AND id IN "
         "(SELECT depends_on FROM task_deps WHERE task_id = ?) ORDER BY seq LIMIT ? OFFSET ?",
         (Status.DONE.value, task_id, _RELATIONSHIP_LIMIT, offset),
     ).fetchall()
@@ -318,8 +338,9 @@ def _fetch_blocking_dependency_tasks(
 def _fetch_dependent_tasks(
     connection: sqlite3.Connection, task_id: str, *, offset: int
 ) -> tuple[tuple[Task, ...], int]:
+    columns = _task_columns(connection)
     rows = connection.execute(
-        f"SELECT {_TASK_COLUMNS} FROM tasks WHERE id IN "
+        f"SELECT {columns} FROM tasks WHERE id IN "
         "(SELECT task_id FROM task_deps WHERE depends_on = ?) ORDER BY seq LIMIT ? OFFSET ?",
         (task_id, _RELATIONSHIP_LIMIT, offset),
     ).fetchall()
@@ -621,7 +642,9 @@ class TaskStore:
             overrides[Role.LEADER] = submit.leader
         if submit.implementer is not None:
             overrides[Role.IMPLEMENTER] = submit.implementer
-        with transaction(self._connection):
+        with transaction(self._connection, immediate=True):
+            if submit.branch is not None:
+                self._require_branch_unreserved(submit.branch, task_id)
             self._insert_row(
                 task_id=task_id,
                 seq=seq,
@@ -634,6 +657,7 @@ class TaskStore:
                 priority=submit.priority,
                 depends_on=submit.depends_on,
                 overrides=overrides,
+                reserved_branch=submit.branch,
             )
         return self._fetch_or_raise(task_id)
 
@@ -703,13 +727,14 @@ class TaskStore:
         priority: int,
         depends_on: Sequence[str],
         overrides: dict[Role, Rung],
+        reserved_branch: str | None = None,
     ) -> None:
         self._connection.execute(
             """
             INSERT INTO tasks (
               id, seq, parent_id, origin, title, request, mode, complexity,
-              complexity_explicit, priority, status, overrides, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              complexity_explicit, priority, status, overrides, created_at, reserved_branch
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -725,6 +750,7 @@ class TaskStore:
                 Status.QUEUED.value,
                 dump_json(_OVERRIDES_ADAPTER, overrides),
                 format_timestamp(self._clock.now()),
+                reserved_branch,
             ),
         )
         self._connection.executemany(
@@ -910,10 +936,45 @@ class TaskStore:
 
     def set_repo(self, task_id: str, repo: RepoState) -> None:
         """Record `task_id`'s checkout state."""
+        task = self.require(task_id)
+        if task.reserved_branch is not None and task.reserved_branch != repo.branch:
+            message = f"{task_id} was reserved for branch {task.reserved_branch}, not {repo.branch}"
+            raise InvariantError(message)
         self._connection.execute(
-            "UPDATE tasks SET repo = ? WHERE id = ?",
-            (dump_json(_REPO_ADAPTER, repo), task_id),
+            "UPDATE tasks SET repo = ?, reserved_branch = COALESCE(reserved_branch, ?), "
+            "branch_owned = 1 WHERE id = ?",
+            (dump_json(_REPO_ADAPTER, repo), repo.branch, task_id),
         )
+
+    def reserve_branch(self, task_id: str, branch: str) -> Task:
+        """Persist a task's first branch reservation without changing it on retries."""
+        with transaction(self._connection, immediate=True):
+            task = self.require(task_id)
+            if task.repo is not None:
+                return task
+            if task.reserved_branch is not None:
+                if task.reserved_branch != branch:
+                    message = (
+                        f"{task_id} already reserved branch {task.reserved_branch}; "
+                        f"it cannot move to {branch}"
+                    )
+                    raise InvariantError(message)
+                return task
+            self._require_branch_unreserved(branch, task_id)
+            self._connection.execute(
+                "UPDATE tasks SET reserved_branch = ? WHERE id = ?",
+                (branch, task_id),
+            )
+        return self.require(task_id)
+
+    def _require_branch_unreserved(self, branch: str, task_id: str) -> None:
+        owner = self._connection.execute(
+            "SELECT id FROM tasks WHERE reserved_branch = ? AND id != ? LIMIT 1",
+            (branch, task_id),
+        ).fetchone()
+        if owner is not None:
+            message = f"branch {branch} is already reserved by task {owner['id']}"
+            raise TaskBranchCollisionError(message)
 
     def set_requeued(self, task_id: str) -> None:
         """Mark `task_id` requeued now, giving it dispatch precedence."""

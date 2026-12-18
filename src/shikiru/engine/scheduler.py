@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from shikiru.engine.quota_reconciler import QuotaReconciler
     from shikiru.engine.quota_scopes import QuotaScopes
     from shikiru.engine.root_preparation import RootPreparation
+    from shikiru.engine.task_branches import TaskBranchReservation
     from shikiru.engine.titles import TaskTitles
     from shikiru.store.events import EventLog
     from shikiru.store.quotas import QuotaStore
@@ -65,6 +66,7 @@ class Scheduler:
         clock: Clock,
         layout: LayoutGuard,
         roots: RootPreparation,
+        branch_reservations: TaskBranchReservation | None = None,
         events: EventLog,
         on_dependency_cancelled: DependencyCallback,
         on_dispatch_failure: DispatchFailureCallback,
@@ -85,6 +87,7 @@ class Scheduler:
         self._clock = clock
         self._layout = layout
         self._roots = roots
+        self._branch_reservations = branch_reservations
         self._events = events
         self._on_dependency_cancelled = on_dependency_cancelled
         self._on_dispatch_failure = on_dispatch_failure
@@ -235,19 +238,31 @@ class Scheduler:
         try:
             repo = task.repo
             if repo is None:
-                repo = await self._roots.prepare(task.id, task.title, self._seed_branch(task))
+                reservation = None
+                if self._branch_reservations is not None:
+                    reservation = await self._branch_reservations.reserve(task)
+                repo = await self._roots.prepare(
+                    task.id,
+                    task.title,
+                    self._seed_branch(task),
+                    branch=reservation.branch if reservation is not None else task.reserved_branch,
+                    branch_owned=(
+                        reservation.owned if reservation is not None else task.branch_owned
+                    ),
+                )
                 if repo is None:
                     return False
+                self._tasks.set_repo(task.id, repo)
+                current = self._require_task(task.id, "task-root creation")
+            else:
+                await self._roots.verify_existing_task(task)
             self._tasks.set_slot(task.id, slot)
             self._tasks.set_wait_reason(task.id, None)
             status = Status.INTEGRATING if task.step is Step.INTEGRATE else Status.RUNNING
             self._tasks.apply_transition(
-                task.id, Transition.stay(task, step=task.step, status=status)
+                task.id, Transition.stay(current, step=current.step, status=status)
             )
             current = self._require_task(task.id, "slot assignment")
-            if current.repo is None:
-                self._tasks.set_repo(current.id, repo)
-                current = self._require_task(task.id, "task-root creation")
             await self._layout.ensure(current)
             current = self._require_task(task.id, "layout creation")
             await self._titles.refresh(current)

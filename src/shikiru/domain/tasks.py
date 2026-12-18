@@ -149,6 +149,8 @@ class Task(DomainModel):
     rung_index: dict[Role, int] = Field(default_factory=dict)
     overrides: dict[Role, Rung] = Field(default_factory=dict)
     repo: RepoState | None = None
+    reserved_branch: str | None = None
+    branch_owned: bool = False
     slot: int | None = None
     window_id: str | None = None
     panes: dict[Role, str] = Field(default_factory=dict)

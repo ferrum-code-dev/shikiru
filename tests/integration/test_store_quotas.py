@@ -13,6 +13,7 @@ from shikiru.agents.contracts import QuotaWindow
 from shikiru.store.database import Database, format_timestamp, transaction
 from shikiru.store.quotas import QuotaStore, fetch_quotas
 from tests.support.clock import LONG_AGO
+from tests.support.schema import drop_task_branch_reservation_columns
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -107,6 +108,7 @@ def test_legacy_builtin_window_aliases_are_dropped_and_never_shown_beside_canoni
     _insert_legacy(connection, "claude", "five_hour", 36.0)
     _insert_legacy(connection, "codex", "primary", 20.0)
     _insert_legacy(connection, "other", "primary", 7.0)
+    drop_task_branch_reservation_columns(connection)
     connection.execute(f"PRAGMA user_version = {_PRE_CANONICAL_SCHEMA_VERSION}")
     connection.commit()
     connection.close()
@@ -217,6 +219,7 @@ def test_upgrade_repairs_block_rows_left_half_written_by_the_previous_schema(
         "INSERT INTO agent_block_times (agent, blocked_at) VALUES ('codex', ?)",
         (format_timestamp(START),),
     )
+    drop_task_branch_reservation_columns(connection)
     connection.execute(f"PRAGMA user_version = {_ORPHAN_REPAIR_BEFORE_VERSION}")
     connection.close()
 

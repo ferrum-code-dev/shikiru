@@ -83,6 +83,7 @@ from tests.support.escalations import (
     wait_for_resolution,
 )
 from tests.support.render import plain_text
+from tests.support.schema import drop_task_branch_reservation_columns
 from tests.support.store import seed_task
 from tests.support.waiting import UI_WAIT_SECONDS, wait_until, yield_control
 
@@ -2038,6 +2039,7 @@ async def test_legacy_quota_rows_give_way_to_canonical_observations_in_project_v
         ("claude", "five_hour", 36.0),
     ):
         quotas.record(agent, QuotaWindow(legacy_window, used_pct, None, _START))
+    drop_task_branch_reservation_columns(connection)
     connection.execute("PRAGMA user_version = 9")
     connection.commit()
 

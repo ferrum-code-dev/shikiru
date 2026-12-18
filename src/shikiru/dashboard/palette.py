@@ -199,6 +199,7 @@ _FIELD_ROLE = "role"
 _FIELD_PRIORITY = "priority"
 _FIELD_REQUEST = "request"
 _FIELD_TITLE = "title"
+_FIELD_BRANCH = "branch"
 _FIELD_MODE = "mode"
 _FIELD_COMPLEXITY = "complexity"
 _FIELD_SUBMISSION_PRIORITY = "submission-priority"
@@ -274,6 +275,7 @@ _FORM_IDENTITY_FIELDS = {
     _ACTION_SUBMIT: (
         _FIELD_REQUEST,
         _FIELD_TITLE,
+        _FIELD_BRANCH,
         _FIELD_MODE,
         _FIELD_COMPLEXITY,
         _FIELD_SUBMISSION_PRIORITY,
@@ -508,6 +510,9 @@ class PaletteScreen(ModalScreen[str | None]):
         with Vertical(id=_OPTIONS_ID):
             yield from self._input_field(
                 "Title (optional)", _FIELD_TITLE, "Task title", inline=True, wide=True
+            )
+            yield from self._input_field(
+                "Branch (optional)", _FIELD_BRANCH, "feature/my-change", inline=True, wide=True
             )
             yield from self._select_field(
                 "Mode", _FIELD_MODE, _MODE_OPTIONS, value=_EMPTY, inline=True, wide=True
@@ -1314,6 +1319,7 @@ class PaletteScreen(ModalScreen[str | None]):
         return self._commands.prepare_submit_task(
             request,
             title=self._optional_input(_FIELD_TITLE),
+            branch=self._optional_input(_FIELD_BRANCH),
             mode=self._mode(),
             complexity=self._complexity(),
             priority=self._integer(_FIELD_SUBMISSION_PRIORITY),
