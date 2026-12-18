@@ -39,10 +39,13 @@ def parse_usage(text: str, since: datetime) -> QuotaReading | None:
     A null allowance, or one that reports no window, has no reading. A field that is missing
     rather than null makes the output unreadable.
     """
-    reading = _usage_reading(text)
-    if reading is None or reading.observed_at <= since:
+    allowance = _allowance(text)
+    if allowance is None:
         return None
-    return reading
+    observed_at = _instant(allowance, USAGE_AS_OF_KEY)
+    if observed_at <= since:
+        return None
+    return _reading_from_allowance(allowance, observed_at)
 
 
 def parse_usage_windows(text: str) -> tuple[QuotaWindow, ...]:
@@ -56,6 +59,12 @@ def _usage_reading(text: str) -> QuotaReading | None:
     if allowance is None:
         return None
     observed_at = _instant(allowance, USAGE_AS_OF_KEY)
+    return _reading_from_allowance(allowance, observed_at)
+
+
+def _reading_from_allowance(
+    allowance: Mapping[str, Any], observed_at: datetime
+) -> QuotaReading | None:
     windows: list[QuotaWindow] = []
     for key, name in _WINDOW_NAMES:
         window = _field(allowance, key)

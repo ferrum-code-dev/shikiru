@@ -72,6 +72,7 @@ class _RecentRollout:
 class _UsageSample:
     observed_at: datetime
     modified_ns: int
+    sequence: int
     windows: tuple[QuotaWindow, ...] = field(compare=False)
 
 
@@ -101,16 +102,59 @@ class CodexQuotaProbe:
                 break
             try:
                 text = _rollout_tail(rollout.path, max_bytes=_USAGE_ROLLOUT_TAIL_BYTES)
-                observation = self.parse_observation(text, rollout.modified_at)
-            except OSError, ShikiruError, TypeError:
+            except OSError:
                 continue
-            if observation is None or not observation.windows:
+            candidate = self._latest_usage_sample(
+                text,
+                modified_at=rollout.modified_at,
+                modified_ns=rollout.modified_ns,
+            )
+            if candidate is None:
                 continue
-            observed_at = observation.timestamp or rollout.modified_at
-            candidate = _UsageSample(observed_at, rollout.modified_ns, observation.windows)
             if latest is None or candidate > latest:
                 latest = candidate
         return latest.windows if latest is not None else ()
+
+    def _latest_usage_sample(
+        self,
+        text: str,
+        *,
+        modified_at: datetime,
+        modified_ns: int,
+    ) -> _UsageSample | None:
+        latest: _UsageSample | None = None
+        for sequence, line in enumerate(text.splitlines()):
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError, RecursionError:
+                continue
+            if not isinstance(raw, Mapping):
+                continue
+            entry = cast("Mapping[str, Any]", raw)
+            payload = _payload(entry)
+            if payload.get("type") != USAGE_EVENT_TYPE:
+                continue
+            limits = payload.get(_RATE_LIMITS_FIELD)
+            if not _is_codex_bucket(limits):
+                continue
+            rate_limits = cast("Mapping[str, Any]", limits)
+            if not _has_windows(rate_limits):
+                continue
+            observed_at = _event_time(entry) or modified_at
+            try:
+                windows = tuple(
+                    self._window(key, cast("Mapping[str, Any]", rate_limits[key]), observed_at)
+                    for key in _DEFAULT_WINDOW_NAMES
+                    if isinstance(rate_limits.get(key), Mapping)
+                )
+            except OSError, OverflowError, RecursionError, ShikiruError, TypeError, ValueError:
+                continue
+            if not windows:
+                continue
+            candidate = _UsageSample(observed_at, modified_ns, sequence, windows)
+            if latest is None or candidate > latest:
+                latest = candidate
+        return latest
 
     def parse(self, text: str, observed_at: datetime) -> list[QuotaWindow]:
         """Parse quota windows from Codex rollout JSONL text."""
@@ -229,7 +273,7 @@ def _rollout_tail(path: Path, *, max_bytes: int = _ROLLOUT_TAIL_BYTES) -> str:
     with path.open("rb") as handle:
         size = handle.seek(_FILE_START, os.SEEK_END)
         handle.seek(max(size - max_bytes, _FILE_START))
-        data = handle.read()
+        data = handle.read(max_bytes)
     if size > max_bytes:
         data = data.partition(_NEWLINE)[_AFTER_SEPARATOR]
     return data.decode("utf-8", errors="ignore")

@@ -30,6 +30,7 @@ _WIDE = (100, 40)
 _WAIT_SECONDS = 5
 _CODEX_LIMIT_ID = "codex"
 _OTHER_LIMIT_ID = "other"
+_OUT_OF_RANGE_RESET = "9999999999999999999999999999999999999999999999999"
 
 
 def _quota_event(
@@ -261,6 +262,107 @@ async def test_popup_finds_older_usable_sample_when_newer_rollouts_have_no_codex
 
 
 @pytest.mark.usefixtures("connection")
+async def test_popup_skips_malformed_codex_events_after_a_usable_sample(
+    reader: StateReader,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "codex-home"
+    _write_rollout(
+        home,
+        "malformed-after-valid",
+        (
+            _quota_event(
+                _CODEX_LIMIT_ID,
+                primary={
+                    "used_percent": 62,
+                    "window_minutes": 300,
+                    "resets_at": (_START + timedelta(hours=5)).isoformat(),
+                },
+                secondary={
+                    "used_percent": 30,
+                    "window_minutes": 10080,
+                    "resets_at": (_START + timedelta(days=7)).isoformat(),
+                },
+                timestamp=_START - timedelta(minutes=2),
+            ),
+            _quota_event(
+                _CODEX_LIMIT_ID,
+                primary={
+                    "used_percent": 38,
+                    "window_minutes": 300,
+                    "resets_at": (_START + timedelta(hours=4)).isoformat(),
+                },
+                secondary={
+                    "used_percent": 19,
+                    "window_minutes": 10080,
+                    "resets_at": (_START + timedelta(days=6)).isoformat(),
+                },
+                timestamp=_START - timedelta(minutes=3),
+            ),
+            _quota_event(
+                _CODEX_LIMIT_ID,
+                primary={
+                    "used_percent": "invalid",
+                    "window_minutes": 300,
+                    "resets_at": (_START + timedelta(hours=4)).isoformat(),
+                },
+                secondary={
+                    "used_percent": 19,
+                    "window_minutes": 10080,
+                    "resets_at": (_START + timedelta(days=6)).isoformat(),
+                },
+                timestamp=_START - timedelta(minutes=1),
+            ),
+            _quota_event(
+                _CODEX_LIMIT_ID,
+                primary={
+                    "used_percent": 5,
+                    "window_minutes": 300,
+                    "resets_at": _OUT_OF_RANGE_RESET,
+                },
+                secondary={
+                    "used_percent": 3,
+                    "window_minutes": 10080,
+                    "resets_at": (_START + timedelta(days=6)).isoformat(),
+                },
+                timestamp=_START,
+            ),
+        ),
+        _START,
+    )
+    monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(home))
+    app = dashboard_app(
+        reader,
+        write_minimal_project(tmp_path),
+        FakeClock(_START),
+        widget_names=["usage"],
+    )
+
+    async with app.run_test(size=_WIDE) as pilot:
+        await open_usage_details(pilot)
+        await wait_until(lambda: bool(app.screen.query(UsagePanel)), timeout=_WAIT_SECONDS)
+        panel = app.screen.query_one(UsagePanel)
+        await wait_until(
+            lambda: (
+                any("62%" in line for line in _limits(panel))
+                and any("30%" in line for line in _limits(panel))
+            ),
+            timeout=_WAIT_SECONDS,
+        )
+
+        lines = _limits(panel)
+        assert any("62%" in line and "5h 0m" in line for line in lines)
+        assert any("30%" in line and "7d 0h 0m" in line for line in lines)
+        assert any("observed 2m ago" in line for line in lines)
+        assert not any(
+            "38%" in line or "19%" in line or "usage unavailable" in line for line in lines
+        )
+
+    assert reader.list_quota_agents() == []
+
+
+@pytest.mark.usefixtures("connection")
 async def test_popup_keeps_newer_stored_windows_when_codex_read_is_stale(
     connection: Connection,
     reader: StateReader,
@@ -286,8 +388,8 @@ async def test_popup_keeps_newer_stored_windows_when_codex_read_is_stale(
                 },
                 secondary={
                     "used_percent": 25,
-                    "window_minutes": 10080,
-                    "resets_at": (_START + timedelta(days=7)).isoformat(),
+                    "window_minutes": 120,
+                    "resets_at": (_START + timedelta(hours=2)).isoformat(),
                 },
                 timestamp=_START - timedelta(minutes=5),
             ),
@@ -307,18 +409,17 @@ async def test_popup_keeps_newer_stored_windows_when_codex_read_is_stale(
         await wait_until(lambda: bool(app.screen.query(UsagePanel)), timeout=_WAIT_SECONDS)
         panel = app.screen.query_one(UsagePanel)
         await wait_until(
-            lambda: (
-                any("84%" in line for line in _limits(panel))
-                and any("72%" in line for line in _limits(panel))
-            ),
+            lambda: any("2h" in line and "25%" in line for line in _limits(panel)),
             timeout=_WAIT_SECONDS,
         )
 
         lines = _limits(panel)
-        assert any("codex" in line and "5h" in line and "84%" in line for line in lines)
+        assert any("5h" in line and "84%" in line for line in lines)
         assert any("7d" in line and "72%" in line for line in lines)
+        assert any("2h" in line and "25%" in line for line in lines)
         assert any("84%" in line and "8h 0m" in line for line in lines)
         assert any("72%" in line and "9d 0h 0m" in line for line in lines)
-        assert not any("20%" in line or "25%" in line for line in lines)
+        assert any("25%" in line and "2h 0m" in line for line in lines)
+        assert not any("20%" in line for line in lines)
 
     assert reader.list_quota_agents() == ["codex"]

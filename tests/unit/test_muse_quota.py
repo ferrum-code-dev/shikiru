@@ -11,12 +11,13 @@ import pytest
 
 from shikiru.agents.contracts import QUOTA_WINDOW_FIVE_HOUR, QUOTA_WINDOW_SEVEN_DAY
 from shikiru.errors import ShikiruError
-from shikiru.plugins.agents.muse.quota import parse_usage
+from shikiru.plugins.agents.muse.quota import parse_usage, parse_usage_windows
 
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "agents" / "muse" / "usage_logged_in.json"
 _OBSERVED_MS = 1794502717750
 _OBSERVED = datetime.fromtimestamp(_OBSERVED_MS / 1000, tz=UTC)
 _BEFORE = _OBSERVED - timedelta(seconds=1)
+_MILLISECONDS_PER_SECOND = 1000
 _FIVE_HOUR_RESET_MS = 1794514840000
 _WEEKLY_RESET_MS = 1794787200000
 _LONG_AGO = datetime(2000, 1, 1, tzinfo=UTC)
@@ -84,6 +85,14 @@ def test_reading_is_usable_only_when_observed_after_since(since: datetime, reada
     reading = parse_usage(_usage(_allowance()), since)
 
     assert (reading is not None) is readable
+
+
+def test_stale_allowance_is_cut_off_before_blocking_read_validates_its_windows() -> None:
+    text = _usage({"asOfMs": _OBSERVED_MS - _MILLISECONDS_PER_SECOND})
+
+    assert parse_usage(text, _OBSERVED) is None
+    with pytest.raises(ShikiruError):
+        parse_usage_windows(text)
 
 
 @pytest.mark.parametrize(

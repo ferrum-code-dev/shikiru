@@ -149,7 +149,7 @@ async def test_popup_keeps_newer_stored_windows_when_muse_read_is_stale_and_part
     observed_at = _START - timedelta(minutes=1)
     quotas = QuotaStore(connection)
     quotas.record("muse", QuotaWindow("5h", 82.0, _START + timedelta(hours=8), observed_at))
-    quotas.record("muse", QuotaWindow("7d", 73.0, _START + timedelta(days=9), observed_at))
+    quotas.record("muse", QuotaWindow("12h", 73.0, _START + timedelta(days=9), observed_at))
     connection.commit()
     install_fake_muse(
         tmp_path,
@@ -157,7 +157,7 @@ async def test_popup_keeps_newer_stored_windows_when_muse_read_is_stale_and_part
         usage_stdout=_usage_json(
             observed_at=_START - timedelta(minutes=5),
             five_hour=(50, _START + timedelta(hours=5)),
-            weekly=None,
+            weekly=(41, _START + timedelta(days=6)),
         ),
     )
     monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(tmp_path / "codex-home"))
@@ -173,16 +173,15 @@ async def test_popup_keeps_newer_stored_windows_when_muse_read_is_stale_and_part
         await wait_until(lambda: bool(app.screen.query(UsagePanel)), timeout=_WAIT_SECONDS)
         panel = app.screen.query_one(UsagePanel)
         await wait_until(
-            lambda: (
-                any("82%" in line for line in _limits(panel))
-                and any("73%" in line for line in _limits(panel))
-            ),
+            lambda: any("7d" in line and "41%" in line for line in _limits(panel)),
             timeout=_WAIT_SECONDS,
         )
 
         lines = _limits(panel)
-        assert any("muse" in line and "5h" in line and "82%" in line for line in lines)
-        assert any("7d" in line and "73%" in line for line in lines)
+        assert any("5h" in line and "82%" in line for line in lines)
+        assert any("12h" in line and "73%" in line for line in lines)
+        assert any("7d" in line and "41%" in line for line in lines)
         assert any("82%" in line and "8h 0m" in line for line in lines)
         assert any("73%" in line and "9d 0h 0m" in line for line in lines)
+        assert any("41%" in line and "6d 0h 0m" in line for line in lines)
         assert not any("50%" in line or "muse usage unavailable" in line for line in lines)
