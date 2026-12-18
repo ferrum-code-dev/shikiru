@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from heapq import heappush, heapreplace
+from math import isfinite
 from typing import TYPE_CHECKING, Any, cast
 
 from shikiru.agents.contracts import (
@@ -126,7 +127,7 @@ class CodexQuotaProbe:
         for sequence, line in enumerate(text.splitlines()):
             try:
                 raw = json.loads(line)
-            except json.JSONDecodeError, RecursionError:
+            except RecursionError, ValueError:
                 continue
             if not isinstance(raw, Mapping):
                 continue
@@ -149,7 +150,7 @@ class CodexQuotaProbe:
                 )
             except OSError, OverflowError, RecursionError, ShikiruError, TypeError, ValueError:
                 continue
-            if not windows:
+            if not windows or any(not isfinite(window.used_pct) for window in windows):
                 continue
             candidate = _UsageSample(observed_at, modified_ns, sequence, windows)
             if latest is None or candidate > latest:

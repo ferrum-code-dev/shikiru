@@ -30,6 +30,8 @@ _WIDE = (100, 40)
 _WAIT_SECONDS = 5
 _MUSE_PROJECT = "\n[agents.muse]\n"
 _MILLISECONDS_PER_SECOND = 1000
+_OVERFLOWING_INTEGER_DIGITS = 400
+_JSON_INTEGER_DIGITS = 5000
 _DEFAULT_FIVE_HOUR = (50, _START + timedelta(hours=5))
 _DEFAULT_WEEKLY = (25, _START + timedelta(days=7))
 
@@ -118,6 +120,47 @@ async def test_popup_shows_muse_unavailable_when_allowance_is_missing(
         monkeypatch,
         usage_stdout=json.dumps({"schemaVersion": 1, "allowance": None, "reason": None}),
     )
+    monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(tmp_path / "codex-home"))
+    app = dashboard_app(
+        reader,
+        write_minimal_project(tmp_path, _MUSE_PROJECT),
+        FakeClock(_START),
+        widget_names=["usage"],
+    )
+
+    async with app.run_test(size=_WIDE) as pilot:
+        await open_usage_details(pilot)
+        await wait_until(lambda: bool(app.screen.query(UsagePanel)), timeout=_WAIT_SECONDS)
+        panel = app.screen.query_one(UsagePanel)
+        await wait_until(
+            lambda: any("muse usage unavailable" in line for line in _limits(panel)),
+            timeout=_WAIT_SECONDS,
+        )
+        assert any("muse usage unavailable" in line for line in _limits(panel))
+
+    assert reader.list_quota_agents() == []
+
+
+@pytest.mark.parametrize(
+    "digit_count",
+    [
+        pytest.param(_OVERFLOWING_INTEGER_DIGITS, id="float-overflow"),
+        pytest.param(_JSON_INTEGER_DIGITS, id="json-digit-limit"),
+    ],
+)
+@pytest.mark.usefixtures("connection")
+async def test_popup_shows_muse_unavailable_for_unusable_numeric_allowances(
+    digit_count: int,
+    reader: StateReader,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    usage = _usage_json().replace(
+        '"usedPercent": 50',
+        f'"usedPercent": {"9" * digit_count}',
+        1,
+    )
+    install_fake_muse(tmp_path, monkeypatch, usage_stdout=usage)
     monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(tmp_path / "codex-home"))
     app = dashboard_app(
         reader,

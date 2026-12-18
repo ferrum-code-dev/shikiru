@@ -31,6 +31,8 @@ _WAIT_SECONDS = 5
 _CODEX_LIMIT_ID = "codex"
 _OTHER_LIMIT_ID = "other"
 _OUT_OF_RANGE_RESET = "9999999999999999999999999999999999999999999999999"
+_INFINITE_PERCENT_JSON = "1e999"
+_JSON_INTEGER_DIGITS = 5000
 
 
 def _quota_event(
@@ -54,6 +56,24 @@ def _quota_event(
     if timestamp is not None:
         event["timestamp"] = timestamp.isoformat()
     return json.dumps(event)
+
+
+def _event_with_raw_primary_percent(raw_percent: str, timestamp: datetime) -> str:
+    event = _quota_event(
+        _CODEX_LIMIT_ID,
+        primary={
+            "used_percent": 5,
+            "window_minutes": 300,
+            "resets_at": (_START + timedelta(hours=5)).isoformat(),
+        },
+        secondary={
+            "used_percent": 3,
+            "window_minutes": 10080,
+            "resets_at": (_START + timedelta(days=7)).isoformat(),
+        },
+        timestamp=timestamp,
+    )
+    return event.replace('"used_percent": 5', f'"used_percent": {raw_percent}', 1)
 
 
 def _write_rollout(
@@ -328,6 +348,14 @@ async def test_popup_skips_malformed_codex_events_after_a_usable_sample(
                 },
                 timestamp=_START,
             ),
+            _event_with_raw_primary_percent(
+                _INFINITE_PERCENT_JSON,
+                _START + timedelta(minutes=1),
+            ),
+            _event_with_raw_primary_percent(
+                "9" * _JSON_INTEGER_DIGITS,
+                _START + timedelta(minutes=2),
+            ),
         ),
         _START,
     )
@@ -358,6 +386,46 @@ async def test_popup_skips_malformed_codex_events_after_a_usable_sample(
         assert not any(
             "38%" in line or "19%" in line or "usage unavailable" in line for line in lines
         )
+
+    assert reader.list_quota_agents() == []
+
+
+@pytest.mark.usefixtures("connection")
+async def test_popup_shows_codex_unavailable_when_all_numeric_samples_are_unusable(
+    reader: StateReader,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "codex-home"
+    _write_rollout(
+        home,
+        "unusable-numbers",
+        (
+            _event_with_raw_primary_percent(_INFINITE_PERCENT_JSON, _START),
+            _event_with_raw_primary_percent(
+                "9" * _JSON_INTEGER_DIGITS,
+                _START + timedelta(minutes=1),
+            ),
+        ),
+        _START,
+    )
+    monkeypatch.setenv(CODEX_HOME_ENV_VAR, str(home))
+    app = dashboard_app(
+        reader,
+        write_minimal_project(tmp_path),
+        FakeClock(_START),
+        widget_names=["usage"],
+    )
+
+    async with app.run_test(size=_WIDE) as pilot:
+        await open_usage_details(pilot)
+        await wait_until(lambda: bool(app.screen.query(UsagePanel)), timeout=_WAIT_SECONDS)
+        panel = app.screen.query_one(UsagePanel)
+        await wait_until(
+            lambda: any("codex usage unavailable" in line for line in _limits(panel)),
+            timeout=_WAIT_SECONDS,
+        )
+        assert any("codex usage unavailable" in line for line in _limits(panel))
 
     assert reader.list_quota_agents() == []
 

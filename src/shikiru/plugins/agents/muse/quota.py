@@ -50,7 +50,10 @@ def parse_usage(text: str, since: datetime) -> QuotaReading | None:
 
 def parse_usage_windows(text: str) -> tuple[QuotaWindow, ...]:
     """Return Muse's allowance windows, or no windows when the allowance is absent."""
-    reading = _usage_reading(text)
+    try:
+        reading = _usage_reading(text)
+    except (OverflowError, ValueError) as error:
+        raise ShikiruError(_MALFORMED_USAGE_MESSAGE) from error
     return reading.windows if reading is not None else ()
 
 
