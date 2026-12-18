@@ -103,6 +103,7 @@ async def test_popup_shows_saved_codex_limits_without_recorded_runs(
     ("usage_stdout", "expected_rows"),
     [
         pytest.param(_LIVE_USAGE, (("muse", "5h", "50%"), ("7d", "25%")), id="live"),
+        pytest.param('{"allowance": null}', (("muse usage unavailable",),), id="missing"),
         pytest.param(
             _OVERFLOW_USAGE,
             (("muse usage unavailable",), ("codex usage unavailable",)),
