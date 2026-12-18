@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from heapq import heappush, heapreplace
 from typing import TYPE_CHECKING, Any, cast
 
 from shikiru.agents.contracts import (
+    DOCTOR_TIMEOUT_SECONDS,
     QUOTA_WINDOW_FIVE_HOUR,
     QUOTA_WINDOW_SEVEN_DAY,
     QuotaReading,
     QuotaWindow,
 )
+from shikiru.errors import ShikiruError
 from shikiru.plugins.agents.codex.options import USAGE_EVENT_TYPE
 
 if TYPE_CHECKING:
@@ -41,6 +45,8 @@ _ROLLOUT_GLOB = "rollout-*.jsonl"
 _LIMIT_ID_FIELD = "limit_id"
 CODEX_LIMIT_ID = "codex"
 _ROLLOUT_TAIL_BYTES = 1 << 20
+_USAGE_ROLLOUT_TAIL_BYTES = 1 << 18
+_USAGE_ROLLOUT_CANDIDATES = 8
 _NEWLINE = b"\n"
 _FILE_START = 0
 _AFTER_SEPARATOR = -1
@@ -52,6 +58,21 @@ class QuotaObservation:
 
     windows: tuple[QuotaWindow, ...]
     timestamp: datetime | None
+
+
+@dataclass(order=True, slots=True)
+class _RecentRollout:
+    modified_ns: int
+    sequence: int
+    path: Path = field(compare=False)
+    modified_at: datetime = field(compare=False)
+
+
+@dataclass(order=True, slots=True)
+class _UsageSample:
+    observed_at: datetime
+    modified_ns: int
+    windows: tuple[QuotaWindow, ...] = field(compare=False)
 
 
 class CodexQuotaProbe:
@@ -70,6 +91,26 @@ class CodexQuotaProbe:
             return []
         observed_at = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
         return self.parse(_rollout_tail(path), observed_at)
+
+    def usage_limits(self) -> tuple[QuotaWindow, ...]:
+        """Return the newest usable Codex sample from a bounded set of recent rollout tails."""
+        deadline = self._clock.now() + timedelta(seconds=DOCTOR_TIMEOUT_SECONDS)
+        latest: _UsageSample | None = None
+        for rollout in self._recent_rollouts(deadline):
+            if self._clock.now() >= deadline:
+                break
+            try:
+                text = _rollout_tail(rollout.path, max_bytes=_USAGE_ROLLOUT_TAIL_BYTES)
+                observation = self.parse_observation(text, rollout.modified_at)
+            except OSError, ShikiruError, TypeError:
+                continue
+            if observation is None or not observation.windows:
+                continue
+            observed_at = observation.timestamp or rollout.modified_at
+            candidate = _UsageSample(observed_at, rollout.modified_ns, observation.windows)
+            if latest is None or candidate > latest:
+                latest = candidate
+        return latest.windows if latest is not None else ()
 
     def parse(self, text: str, observed_at: datetime) -> list[QuotaWindow]:
         """Parse quota windows from Codex rollout JSONL text."""
@@ -145,6 +186,33 @@ class CodexQuotaProbe:
         paths = list(sessions.rglob(_ROLLOUT_GLOB)) if sessions.is_dir() else []
         return max(paths, key=lambda path: path.stat().st_mtime_ns) if paths else None
 
+    def _recent_rollouts(self, deadline: datetime) -> list[_RecentRollout]:
+        sessions = self._home / "sessions"
+        if not sessions.is_dir():
+            return []
+        candidates: list[_RecentRollout] = []
+        for sequence, path in enumerate(sessions.rglob(_ROLLOUT_GLOB)):
+            if self._clock.now() >= deadline:
+                break
+            try:
+                metadata = path.stat()
+                modified_at = datetime.fromtimestamp(metadata.st_mtime, tz=UTC)
+            except OSError, OverflowError, ValueError:
+                continue
+            if not stat.S_ISREG(metadata.st_mode):
+                continue
+            candidate = _RecentRollout(
+                metadata.st_mtime_ns,
+                sequence,
+                path,
+                modified_at,
+            )
+            if len(candidates) < _USAGE_ROLLOUT_CANDIDATES:
+                heappush(candidates, candidate)
+            elif candidate > candidates[0]:
+                heapreplace(candidates, candidate)
+        return sorted(candidates, reverse=True)
+
 
 def _is_codex_bucket(limits: object) -> bool:
     if not isinstance(limits, Mapping):
@@ -157,12 +225,12 @@ def _has_windows(limits: Mapping[str, Any]) -> bool:
     return any(isinstance(limits.get(key), Mapping) for key in _DEFAULT_WINDOW_NAMES)
 
 
-def _rollout_tail(path: Path) -> str:
+def _rollout_tail(path: Path, *, max_bytes: int = _ROLLOUT_TAIL_BYTES) -> str:
     with path.open("rb") as handle:
         size = handle.seek(_FILE_START, os.SEEK_END)
-        handle.seek(max(size - _ROLLOUT_TAIL_BYTES, _FILE_START))
+        handle.seek(max(size - max_bytes, _FILE_START))
         data = handle.read()
-    if size > _ROLLOUT_TAIL_BYTES:
+    if size > max_bytes:
         data = data.partition(_NEWLINE)[_AFTER_SEPARATOR]
     return data.decode("utf-8", errors="ignore")
 

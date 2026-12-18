@@ -1752,9 +1752,14 @@ class StateDashboardViews:
             self._project_usage_cache = project_usage
         usage, stored_quotas = project_usage
         readings = self._agent_limits.readings()
+        live_quotas = {name: windows for name, windows in readings.items() if windows is not None}
         quotas = {
-            **stored_quotas,
-            **{name: list(windows) for name, windows in readings.items() if windows is not None},
+            agent: _merge_quota_windows(
+                agent,
+                stored_quotas.get(agent, ()),
+                live_quotas.get(agent, ()),
+            )
+            for agent in set(stored_quotas) | set(readings)
         }
         unavailable = {name for name, windows in readings.items() if windows is None}
         by_agent = {item.agent: item for item in usage}
@@ -2373,6 +2378,20 @@ def _agent_usage(item: UsageView, *, quotas: tuple[QuotaGaugeView, ...]) -> Agen
         api_equivalent_cost_runs=item.api_equivalent_cost_runs,
         unknown_cost_runs=item.unknown_cost_runs,
     )
+
+
+def _merge_quota_windows(
+    agent: str,
+    stored: Sequence[QuotaWindow],
+    live: Sequence[QuotaWindow],
+) -> tuple[QuotaWindow, ...]:
+    windows = {(window.scope or agent, window.name): window for window in stored}
+    for window in live:
+        identity = window.scope or agent, window.name
+        previous = windows.get(identity)
+        if previous is None or window.observed_at >= previous.observed_at:
+            windows[identity] = window
+    return tuple(windows.values())
 
 
 def _command_feedback_status(status: CommandStatus) -> CommandFeedbackStatus:

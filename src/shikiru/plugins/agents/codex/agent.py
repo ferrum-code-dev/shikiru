@@ -139,10 +139,10 @@ class CodexAgent:
         return self._quota_probe.latest_reading(since)
 
     async def usage_limits(self) -> tuple[QuotaWindow, ...]:
-        """Return Codex quota windows from a bounded read of the newest rollout tail."""
+        """Return the newest usable Codex quota sample from recent rollout tails."""
         try:
             async with asyncio.timeout(DOCTOR_TIMEOUT_SECONDS):  # noqa: TID251 # keep: product deadline
-                windows = await asyncio.to_thread(self._quota_probe.get)
+                windows = await asyncio.to_thread(self._quota_probe.usage_limits)
         except TimeoutError as error:
             raise ShikiruError(_USAGE_LIMITS_TIMEOUT) from error
         except TypeError as error:
