@@ -15,6 +15,7 @@ import pytest
 
 from shikiru.process import SubprocessRunner
 from shikiru.store.database import TEST_STATE_ROOTS_ENV_VAR
+from tests.support import config as project_config
 from tests.support.e2e_root import E2E_PROJECTS_PARENT
 from tests.support.fake_cli_environment import is_fake_cli_variable
 from tests.support.shards import SHARD_OPTION, Shard, parse_shard, recorded_weights
@@ -132,6 +133,15 @@ def local_timezone(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], 
 def colour_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep Textual from monochrome-filtering renders in tests that assert rendered colours."""
     monkeypatch.delenv("NO_COLOR", raising=False)
+
+
+@pytest.fixture
+def claude_only_project(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make `write_minimal_project` drop the Codex agent so no Codex limits are read."""
+    config = project_config.MINIMAL_PROJECT_CONFIG.replace("\n[agents.codex]\n", "\n").replace(
+        'agent = "codex", model = "sol"', 'agent = "claude", model = "opus"'
+    )
+    monkeypatch.setattr(project_config, "MINIMAL_PROJECT_CONFIG", config)
 
 
 @pytest.fixture(autouse=True, scope="session")

@@ -1754,22 +1754,22 @@ class StateDashboardViews:
         readings = self._agent_limits.readings()
         quotas = {
             **stored_quotas,
-            **{name: list(windows) for name, windows in readings.items() if windows is not None},
+            **{
+                name: _merge_quotas(stored_quotas.get(name, ()), windows)
+                for name, windows in readings.items()
+                if windows is not None
+            },
         }
-        if _MUSE_AGENT in stored_quotas or _MUSE_AGENT in readings:
-            quotas[_MUSE_AGENT] = _merge_muse_quotas(
-                stored_quotas.get(_MUSE_AGENT, ()), readings.get(_MUSE_AGENT) or ()
-            )
         unavailable = {name for name, windows in readings.items() if windows is None}
         by_agent = {item.agent: item for item in usage}
         agents = sorted(set(by_agent) | set(quotas) | unavailable)
         quota_states = tuple(
-            QuotaMotionState(agent, window.name, window.resets_at)
+            QuotaMotionState(agent, window.name, window.resets_at, window.scope)
             for agent in agents
             for window in quotas.get(agent, [])
         )
         quota_frames = {
-            (item.agent, item.window): item.remaining_seconds
+            (item.agent, item.scope, item.window): item.remaining_seconds
             for item in self._motion.frames((), now, quotas=quota_states).quotas
         }
         result: list[AgentUsageView] = []
@@ -1780,7 +1780,8 @@ class StateDashboardViews:
                     name=window.name,
                     used_pct=effective_used_pct(window, now),
                     resets_in=_quota_countdown(
-                        quota_frames[(agent, window.name)], reset_is_known(window, now)
+                        quota_frames[(agent, window.scope, window.name)],
+                        reset_is_known(window, now),
                     ),
                     observed_ago=_age(now - window.observed_at),
                 )
@@ -2358,17 +2359,13 @@ def _cost_total(amounts: Iterable[float | None], count: int) -> float | None:
     return sum(amount for amount in amounts if amount is not None)
 
 
-_MUSE_AGENT = "muse"
-
-
-def _merge_muse_quotas(
-    stored: Sequence[QuotaWindow], live: Sequence[QuotaWindow]
-) -> list[QuotaWindow]:
-    windows = {window.name: window for window in stored}
+def _merge_quotas(stored: Sequence[QuotaWindow], live: Sequence[QuotaWindow]) -> list[QuotaWindow]:
+    windows = {(window.scope, window.name): window for window in stored}
     for window in live:
-        previous = windows.get(window.name)
+        identity = (window.scope, window.name)
+        previous = windows.get(identity)
         if previous is None or window.observed_at >= previous.observed_at:
-            windows[window.name] = window
+            windows[identity] = window
     return list(windows.values())
 
 

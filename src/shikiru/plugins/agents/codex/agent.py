@@ -65,6 +65,7 @@ if TYPE_CHECKING:
         AgentContext,
         HeadlessAgent,
         QuotaReading,
+        QuotaWindow,
         Rung,
         Turn,
         TurnSpec,
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
     from shikiru.clock import Clock
     from shikiru.process import SubprocessRunner
 
+_USAGE_LIMITS_UNAVAILABLE = "Codex limits are the quota windows Shikiru has saved"
 _AUTH_NOT_LOGGED_IN_TEXT = "not logged in"
 _AUTH_LOGGED_IN_TEXTS = ("logged in", "authenticated")
 _CODEX_CONFIG_FILENAME = "config.toml"
@@ -132,6 +134,10 @@ class CodexAgent:
     def read_quota(self, since: datetime) -> QuotaReading | None:
         """Return the newest Codex-bucket reading in this account's rollouts after `since`."""
         return self._quota_probe.latest_reading(since)
+
+    async def usage_limits(self) -> tuple[QuotaWindow, ...]:
+        """Report no live reading: Codex limits are the windows Shikiru has saved."""
+        raise ShikiruError(_USAGE_LIMITS_UNAVAILABLE)
 
     async def model_catalog(self) -> ModelCatalog:
         """Return choices from Codex CLI's refreshed current model catalog."""

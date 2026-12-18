@@ -61,7 +61,7 @@ if TYPE_CHECKING:
     from shikiru.store.reader import StateReader
     from tests.support.store import Connection
 
-pytestmark = pytest.mark.usefixtures("colour_terminal")
+pytestmark = pytest.mark.usefixtures("colour_terminal", "claude_only_project")
 
 _START = datetime(2026, 1, 1, tzinfo=UTC)
 _WIDE = (100, 40)
@@ -83,16 +83,6 @@ _WARN: Style = (False, AMBER)
 _ALERT: Style = (False, DUSTY_ROSE)
 _HALF = GAUGE_GLYPHS[2]
 _FULL = GAUGE_GLYPHS[-1]
-
-
-def _write_usage_panel_project(tmp_path: Path) -> Path:
-    project_dir = write_minimal_project(tmp_path)
-    config_path = project_dir / ".shikiru" / "config.toml"
-    config = config_path.read_text(encoding="utf-8")
-    config = config.replace("\n[agents.codex]\n", "\n")
-    config = config.replace('agent = "codex", model = "sol"', 'agent = "claude", model = "opus"')
-    config_path.write_text(config, encoding="utf-8")
-    return project_dir
 
 
 def _record_run(
@@ -319,7 +309,7 @@ async def test_panel_renders_totals_by_agent_and_limits_in_the_operator_styles(
 ) -> None:
     clock = FakeClock(_START)
     _seed_full(connection, clock)
-    panel = UsagePanel(widget_context(reader, _write_usage_panel_project(tmp_path), clock))
+    panel = UsagePanel(widget_context(reader, write_minimal_project(tmp_path), clock))
     async with WidgetHostApp(panel).run_test(size=_WIDE):
         assert await _settled_lines(panel) == _FULL_LAYOUT
         text = "\n".join(_plain_lines(panel))
@@ -453,7 +443,7 @@ async def test_panel_states_keep_unknown_partial_and_estimate_facts_honest(
 ) -> None:
     clock = FakeClock(_START)
     seed(connection, clock)
-    panel = UsagePanel(widget_context(reader, _write_usage_panel_project(tmp_path), clock))
+    panel = UsagePanel(widget_context(reader, write_minimal_project(tmp_path), clock))
     async with WidgetHostApp(panel).run_test(size=_WIDE):
         assert await _settled_lines(panel) == expected
 
@@ -462,9 +452,7 @@ async def test_panel_without_runs_says_so_under_the_unknown_totals(
     connection: Connection, reader: StateReader, tmp_path: Path
 ) -> None:
     del connection
-    panel = UsagePanel(
-        widget_context(reader, _write_usage_panel_project(tmp_path), FakeClock(_START))
-    )
+    panel = UsagePanel(widget_context(reader, write_minimal_project(tmp_path), FakeClock(_START)))
     async with WidgetHostApp(panel).run_test(size=_WIDE):
         await _settled_lines(panel)
         assert _plain_lines(panel)[:2] == [
@@ -503,7 +491,7 @@ async def test_observation_age_is_printed_once_when_shared_and_per_window_otherw
 ) -> None:
     clock = FakeClock(_START)
     seed(connection, clock)
-    panel = UsagePanel(widget_context(reader, _write_usage_panel_project(tmp_path), clock))
+    panel = UsagePanel(widget_context(reader, write_minimal_project(tmp_path), clock))
     async with WidgetHostApp(panel).run_test(size=_WIDE):
         await _settled_lines(panel)
         lines = _plain_lines(panel)
@@ -596,7 +584,7 @@ async def test_narrow_widths_wrap_rows_without_splitting_values(
 ) -> None:
     clock = FakeClock(_START)
     _seed_full(connection, clock)
-    panel = UsagePanel(widget_context(reader, _write_usage_panel_project(tmp_path), clock))
+    panel = UsagePanel(widget_context(reader, write_minimal_project(tmp_path), clock))
     async with WidgetHostApp(panel).run_test(size=size):
         await _settled_lines(panel)
         assert _plain_lines(panel) == expected
@@ -607,7 +595,7 @@ async def test_tiny_popup_is_titled_and_keeps_every_section_label_in_a_scrolling
 ) -> None:
     _seed_full(connection, FakeClock(_START))
     app = dashboard_app(
-        reader, _write_usage_panel_project(tmp_path), FakeClock(_START), widget_names=["usage"]
+        reader, write_minimal_project(tmp_path), FakeClock(_START), widget_names=["usage"]
     )
     async with app.run_test(size=_TINY) as pilot:
         await open_usage_details(pilot)
@@ -655,7 +643,7 @@ async def test_reset_countdown_shows_days_from_a_day_and_an_unknown_share_once_p
             _START - _OBSERVED_AGO,
         ),
     )
-    panel = UsagePanel(widget_context(reader, _write_usage_panel_project(tmp_path), clock))
+    panel = UsagePanel(widget_context(reader, write_minimal_project(tmp_path), clock))
     async with WidgetHostApp(panel).run_test(size=_WIDE):
         await _settled_lines(panel)
         text = "\n".join(_plain_lines(panel))
@@ -668,7 +656,7 @@ async def test_an_expired_full_window_is_drawn_as_unknown_and_keeps_its_stored_r
     clock = FakeClock(_START)
     _record_run(connection, clock, "claude", _SUBSCRIPTION, _tokens(None, COST_BASIS_UNKNOWN))
     _quota(connection, "claude", "5h", 100.0, -timedelta(minutes=5))
-    panel = UsagePanel(widget_context(reader, _write_usage_panel_project(tmp_path), clock))
+    panel = UsagePanel(widget_context(reader, write_minimal_project(tmp_path), clock))
     async with WidgetHostApp(panel).run_test(size=_WIDE):
         await _settled_lines(panel)
         text = "\n".join(_plain_lines(panel))

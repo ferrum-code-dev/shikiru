@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from shikiru.agents.contracts import QuotaWindow
 from shikiru.config.loader import load_settings
+from shikiru.plugins.agents.agy.quota import CLAUDE_AND_GPT_SCOPE, GEMINI_SCOPE
 from shikiru.plugins.widgets.usage import UsagePanel
+from shikiru.store.quotas import QuotaStore
 from shikiru.ui.glyphs import GAUGE_GLYPHS
 from tests.integration.fake_agy import install_fake_agy, install_fake_usage, record_invocations
 from tests.support.cells import rendered_lines
@@ -21,6 +24,7 @@ from tests.support.waiting import wait_until
 
 if TYPE_CHECKING:
     from shikiru.store.reader import StateReader
+    from tests.support.store import Connection
 
 _START = datetime(2026, 12, 12, tzinfo=UTC)
 _WIDE = (100, 40)
@@ -41,15 +45,10 @@ _LIMITS = [
     "observed now",
 ]
 _UNAVAILABLE = ["agy usage unavailable"]
+_CLAUDE_5H = "Claude and GPT models 5h"
+_GEMINI_5H = "Gemini Models 5h"
 
-
-def _write_agy_project(tmp_path: Path) -> Path:
-    project_dir = write_minimal_project(tmp_path, _AGY_PROJECT)
-    config_path = project_dir / ".shikiru" / "config.toml"
-    config = config_path.read_text(encoding="utf-8").replace("\n[agents.codex]\n", "\n")
-    config = config.replace('agent = "codex", model = "sol"', 'agent = "claude", model = "opus"')
-    config_path.write_text(config, encoding="utf-8")
-    return project_dir
+pytestmark = pytest.mark.usefixtures("claude_only_project")
 
 
 def _lines(panel: UsagePanel) -> list[str]:
@@ -61,6 +60,10 @@ def _limits(panel: UsagePanel) -> list[str]:
     return lines[lines.index("Limits") + 1 :] if "Limits" in lines else []
 
 
+def _has(rows: list[str], *parts: str) -> bool:
+    return any(all(part in row for part in parts) for row in rows)
+
+
 @pytest.mark.usefixtures("connection")
 async def test_popup_lists_each_model_group_window_with_percent_and_reset_without_a_task(
     reader: StateReader, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -69,7 +72,7 @@ async def test_popup_lists_each_model_group_window_with_percent_and_reset_withou
     install_fake_usage(monkeypatch, stdout=_USAGE_JSON)
     app = dashboard_app(
         reader,
-        _write_agy_project(tmp_path),
+        write_minimal_project(tmp_path, _AGY_PROJECT),
         FakeClock(_START),
         widget_names=["usage"],
     )
@@ -103,7 +106,7 @@ async def test_failed_or_unusable_usage_shows_unavailable_and_no_invented_figure
     install_fake_usage(monkeypatch, stdout=stdout, exit_code=exit_code)
     app = dashboard_app(
         reader,
-        _write_agy_project(tmp_path),
+        write_minimal_project(tmp_path, _AGY_PROJECT),
         FakeClock(_START),
         widget_names=["usage"],
     )
@@ -115,6 +118,44 @@ async def test_failed_or_unusable_usage_shows_unavailable_and_no_invented_figure
         assert "%" not in "\n".join(_lines(panel))
 
 
+async def test_saved_windows_keep_their_scope_and_the_newest_observation(
+    connection: Connection,
+    reader: StateReader,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = QuotaStore(connection)
+    saved.record(
+        CLAUDE_AND_GPT_SCOPE,
+        QuotaWindow(_CLAUDE_5H, 40.0, _START + timedelta(days=2), _START + timedelta(hours=1)),
+    )
+    saved.record(
+        GEMINI_SCOPE,
+        QuotaWindow(_GEMINI_5H, 30.0, _START + timedelta(days=3), _START - timedelta(hours=1)),
+    )
+    saved.record(GEMINI_SCOPE, QuotaWindow(_CLAUDE_5H, 20.0, _START + timedelta(days=4), _START))
+    connection.commit()
+    install_fake_agy(tmp_path, monkeypatch)
+    install_fake_usage(monkeypatch, stdout=_USAGE_JSON)
+    app = dashboard_app(
+        reader,
+        write_minimal_project(tmp_path, _AGY_PROJECT),
+        FakeClock(_START),
+        widget_names=["usage"],
+    )
+    async with app.run_test(size=_WIDE) as pilot:
+        await open_usage_details(pilot)
+        await wait_until(lambda: bool(app.screen.query(UsagePanel)), timeout=_WAIT_SECONDS)
+        panel = app.screen.query_one(UsagePanel)
+        await wait_until(lambda: _has(_limits(panel), "7d", "25%"), timeout=_WAIT_SECONDS)
+        rows = _limits(panel)
+    assert _has(rows, "5h", "40%", "2d 0h 0m")
+    assert not _has(rows, "5h", "10%")
+    assert _has(rows, "5h", "50%", "1d 1h 12m")
+    assert not _has(rows, "5h", "30%")
+    assert _has(rows, "5h", "20%", "4d 0h 0m")
+
+
 async def test_agy_usage_is_read_in_the_background_once_per_cache_interval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -123,7 +164,7 @@ async def test_agy_usage_is_read_in_the_background_once_per_cache_interval(
     log = tmp_path / "argv.jsonl"
     record_invocations(monkeypatch, log)
     clock = FakeClock(_START)
-    settings = load_settings(_write_agy_project(tmp_path))
+    settings = load_settings(write_minimal_project(tmp_path, _AGY_PROJECT))
     interval = settings.dashboard.agent_limits_cache_seconds
     limits = live_agent_limits(clock, settings)
 
