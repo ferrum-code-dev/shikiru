@@ -39,11 +39,24 @@ def parse_usage(text: str, since: datetime) -> QuotaReading | None:
     A null allowance, or one that reports no window, has no reading. A field that is missing
     rather than null makes the output unreadable.
     """
+    return _parse_usage(text, since)
+
+
+def parse_usage_limits(text: str) -> tuple[QuotaWindow, ...]:
+    """Return allowance windows for display without the blocking probe's freshness cutoff."""
+    try:
+        reading = _parse_usage(text)
+    except (OverflowError, ValueError) as error:
+        raise ShikiruError(_MALFORMED_USAGE_MESSAGE) from error
+    return reading.windows if reading is not None else ()
+
+
+def _parse_usage(text: str, since: datetime | None = None) -> QuotaReading | None:
     allowance = _allowance(text)
     if allowance is None:
         return None
     observed_at = _instant(allowance, USAGE_AS_OF_KEY)
-    if observed_at <= since:
+    if since is not None and observed_at <= since:
         return None
     windows: list[QuotaWindow] = []
     for key, name in _WINDOW_NAMES:

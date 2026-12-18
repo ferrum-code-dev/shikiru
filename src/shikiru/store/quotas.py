@@ -39,11 +39,13 @@ class AgentBlock:
 
 
 def _row_to_quota_window(row: sqlite3.Row) -> QuotaWindow:
+    scope = row["agent"]
     return QuotaWindow(
         name=row["window"],
         used_pct=row["used_pct"],
         resets_at=parse_timestamp(row["resets_at"]),
         observed_at=parse_required_timestamp(row["observed_at"]),
+        scope=scope if QUOTA_SCOPE_SEPARATOR in scope else None,
     )
 
 

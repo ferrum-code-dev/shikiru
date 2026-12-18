@@ -86,6 +86,12 @@ def test_reading_is_usable_only_when_observed_after_since(since: datetime, reada
     assert (reading is not None) is readable
 
 
+def test_stale_malformed_windows_are_ignored_before_validation() -> None:
+    text = _usage(_allowance(window={"usedPercent": "invalid", "resetsAtMs": None}))
+
+    assert parse_usage(text, _OBSERVED) is None
+
+
 @pytest.mark.parametrize(
     ("used_percent", "expected"),
     [

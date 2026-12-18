@@ -60,6 +60,7 @@ class QuotaMotionState:
     agent: str
     window: str
     resets_at: datetime | None
+    scope: str | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,7 @@ class QuotaMotionFrame:
     agent: str
     window: str
     remaining_seconds: int | None
+    scope: str | None = None
 
 
 @dataclass(frozen=True)
@@ -196,4 +198,5 @@ def _quota_frame(quota: QuotaMotionState, now: datetime) -> QuotaMotionFrame:
         agent=quota.agent,
         window=quota.window,
         remaining_seconds=remaining,
+        scope=quota.scope,
     )

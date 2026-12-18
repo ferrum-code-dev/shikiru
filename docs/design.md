@@ -639,6 +639,14 @@ while a block is in effect. The plugin also reports those windows after successf
 quota-failed turns, and the engine stores each group under its scope. The status report shows the
 saved windows aggregated under the agent's name, while block reconciliation keeps reading them
 per scope.
+Project usage merges each agent's live limits with its stored windows by quota scope and window name.
+The newest observation of a window wins, and its percentage and reset come from that observation.
+A stored window that a live reading omits stays. An agent without a live reading shows its stored
+windows, and one whose live read fails shows its stored windows or `usage unavailable` when it has
+none. These reads affect display only and do not store quota windows.
+Muse's allowance windows come from the bounded `muse usage --json` reader, which shares the command
+and parser with the blocking probe and keeps its freshness cutoff. Codex limits come only from its
+saved quota windows, so a configured Codex agent without saved windows shows `usage unavailable`.
 An active quota block shows as a banner in the home usage section
 and in the expanded usage view, counting the tasks waiting on it; a queued task whose recorded wait
 reason is quota, or a running task in a mid-turn quota wait, carries an amber `quota` marker in the

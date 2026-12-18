@@ -174,6 +174,10 @@ async def test_focus_keeps_selected_task_and_reading_position_after_reorder(
                     anchor.region.y - list_view.scrollable_content_region.y,
                 )
 
+            await wait_until(
+                lambda: visible_anchor() == (f"task-row-{tasks[3].id}", 1),
+                timeout=UI_WAIT_SECONDS,
+            )
             anchor_before = visible_anchor()
             moved = tasks[5]
             await wait_until(clock.has_pending_sleep, timeout=UI_WAIT_SECONDS)

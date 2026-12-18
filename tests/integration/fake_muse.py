@@ -22,6 +22,7 @@ LOGGED_OUT_STDERR = (_FIXTURES / "usage_logged_out.stderr.log").read_text(encodi
 _EXECUTABLE_MODE = 0o755
 _VERSION_ENV = "FAKE_MUSE_VERSION"
 _USAGE_EXIT_ENV = "FAKE_MUSE_USAGE_EXIT"
+_USAGE_STDOUT_ENV = "FAKE_MUSE_USAGE_STDOUT"
 _USAGE_STDERR_ENV = "FAKE_MUSE_USAGE_STDERR"
 _SERVE_MODE_ENV = "FAKE_MUSE_SERVE_MODE"
 _MODEL_LIST_ENV = "FAKE_MUSE_MODEL_LIST"
@@ -44,6 +45,7 @@ if sys.argv[1:] == ["--version"]:
     sys.stdout.write(os.environ["FAKE_MUSE_VERSION"])
     sys.exit(0)
 if sys.argv[1:] == ["usage", "--json"]:
+    sys.stdout.write(os.environ["FAKE_MUSE_USAGE_STDOUT"])
     sys.stderr.write(os.environ["FAKE_MUSE_USAGE_STDERR"])
     sys.exit(int(os.environ["FAKE_MUSE_USAGE_EXIT"]))
 if sys.argv[1:2] == ["serve"]:
@@ -81,6 +83,7 @@ def install_fake_muse(
     *,
     logged_in: bool = True,
     serve_answers: bool = True,
+    usage_stdout: str = "",
 ) -> None:
     """Put a fake `muse` first on `PATH` that reports a login state and a `muse serve` behaviour.
 
@@ -96,6 +99,7 @@ def install_fake_muse(
     monkeypatch.delenv(API_KEY_ENV_VAR, raising=False)
     monkeypatch.setenv(_VERSION_ENV, LOGGED_IN_VERSION)
     monkeypatch.setenv(_USAGE_EXIT_ENV, "0" if logged_in else "1")
+    monkeypatch.setenv(_USAGE_STDOUT_ENV, usage_stdout)
     monkeypatch.setenv(_USAGE_STDERR_ENV, "" if logged_in else LOGGED_OUT_STDERR)
     monkeypatch.setenv(_SERVE_MODE_ENV, _SERVE_ANSWERS if serve_answers else _SERVE_SILENT)
     monkeypatch.setenv(_MODEL_LIST_ENV, json.dumps(_MODEL_LIST))
