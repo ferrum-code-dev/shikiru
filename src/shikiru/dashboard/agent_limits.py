@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
     UsageLimitsRead = Callable[[], Awaitable[tuple[QuotaWindow, ...]]]
 
+_CODEX_AGENT = "codex"
+
 
 @dataclass(frozen=True)
 class _CachedLimits:
@@ -62,7 +64,9 @@ class AgentLimitsService:
             if name in self._reads or self._is_fresh(name, now):
                 continue
             read = self._reader(name, now)
-            if read is not None:
+            if read is None and name == _CODEX_AGENT:
+                self._cache[name] = _CachedLimits(checked_at=now, windows=None)
+            elif read is not None:
                 self._reads[name] = asyncio.create_task(self._read(name, read))
 
     def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -91,8 +95,6 @@ class AgentLimitsService:
             windows = None
         finally:
             del self._reads[name]
-        if not windows:
-            windows = None
         self._cache[name] = _CachedLimits(checked_at=self._clock.now(), windows=windows)
         for listener in tuple(self._listeners):
             listener()

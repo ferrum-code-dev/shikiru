@@ -1752,15 +1752,14 @@ class StateDashboardViews:
             self._project_usage_cache = project_usage
         usage, stored_quotas = project_usage
         readings = self._agent_limits.readings()
-        live_quotas = {name: windows for name, windows in readings.items() if windows is not None}
         quotas = {
-            agent: _merge_quota_windows(
-                agent,
-                stored_quotas.get(agent, ()),
-                live_quotas.get(agent, ()),
-            )
-            for agent in set(stored_quotas) | set(readings)
+            **stored_quotas,
+            **{name: list(windows) for name, windows in readings.items() if windows is not None},
         }
+        if _MUSE_AGENT in stored_quotas or _MUSE_AGENT in readings:
+            quotas[_MUSE_AGENT] = _merge_muse_quotas(
+                stored_quotas.get(_MUSE_AGENT, ()), readings.get(_MUSE_AGENT) or ()
+            )
         unavailable = {name for name, windows in readings.items() if windows is None}
         by_agent = {item.agent: item for item in usage}
         agents = sorted(set(by_agent) | set(quotas) | unavailable)
@@ -2359,6 +2358,20 @@ def _cost_total(amounts: Iterable[float | None], count: int) -> float | None:
     return sum(amount for amount in amounts if amount is not None)
 
 
+_MUSE_AGENT = "muse"
+
+
+def _merge_muse_quotas(
+    stored: Sequence[QuotaWindow], live: Sequence[QuotaWindow]
+) -> list[QuotaWindow]:
+    windows = {window.name: window for window in stored}
+    for window in live:
+        previous = windows.get(window.name)
+        if previous is None or window.observed_at >= previous.observed_at:
+            windows[window.name] = window
+    return list(windows.values())
+
+
 def _agent_usage(item: UsageView, *, quotas: tuple[QuotaGaugeView, ...]) -> AgentUsageView:
     return AgentUsageView(
         agent=item.agent,
@@ -2378,20 +2391,6 @@ def _agent_usage(item: UsageView, *, quotas: tuple[QuotaGaugeView, ...]) -> Agen
         api_equivalent_cost_runs=item.api_equivalent_cost_runs,
         unknown_cost_runs=item.unknown_cost_runs,
     )
-
-
-def _merge_quota_windows(
-    agent: str,
-    stored: Sequence[QuotaWindow],
-    live: Sequence[QuotaWindow],
-) -> tuple[QuotaWindow, ...]:
-    windows = {(window.scope or agent, window.name): window for window in stored}
-    for window in live:
-        identity = window.scope or agent, window.name
-        previous = windows.get(identity)
-        if previous is None or window.observed_at >= previous.observed_at:
-            windows[identity] = window
-    return tuple(windows.values())
 
 
 def _command_feedback_status(status: CommandStatus) -> CommandFeedbackStatus:

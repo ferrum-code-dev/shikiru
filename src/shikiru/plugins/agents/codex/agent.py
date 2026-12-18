@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import tomllib
 from collections.abc import Mapping
@@ -66,7 +65,6 @@ if TYPE_CHECKING:
         AgentContext,
         HeadlessAgent,
         QuotaReading,
-        QuotaWindow,
         Rung,
         Turn,
         TurnSpec,
@@ -96,9 +94,6 @@ _CURRENT_CATALOG_SOURCE = "Codex CLI current model catalog"
 _CUSTOM_PROVIDER_ACCESS_DETAIL = (
     "custom provider configured; provider credentials are not verified by doctor"
 )
-_USAGE_LIMITS_UNAVAILABLE = "Codex usage limits are unavailable"
-_USAGE_LIMITS_TIMEOUT = "Codex usage limit reading timed out"
-_USAGE_LIMITS_MALFORMED = "Codex rollout contains malformed quota limits"
 
 
 class CodexAgent:
@@ -137,19 +132,6 @@ class CodexAgent:
     def read_quota(self, since: datetime) -> QuotaReading | None:
         """Return the newest Codex-bucket reading in this account's rollouts after `since`."""
         return self._quota_probe.latest_reading(since)
-
-    async def usage_limits(self) -> tuple[QuotaWindow, ...]:
-        """Return the newest usable Codex quota sample from recent rollout tails."""
-        try:
-            async with asyncio.timeout(DOCTOR_TIMEOUT_SECONDS):  # noqa: TID251 # keep: product deadline
-                windows = await asyncio.to_thread(self._quota_probe.usage_limits)
-        except TimeoutError as error:
-            raise ShikiruError(_USAGE_LIMITS_TIMEOUT) from error
-        except TypeError as error:
-            raise ShikiruError(_USAGE_LIMITS_MALFORMED) from error
-        if not windows:
-            raise ShikiruError(_USAGE_LIMITS_UNAVAILABLE)
-        return tuple(windows)
 
     async def model_catalog(self) -> ModelCatalog:
         """Return choices from Codex CLI's refreshed current model catalog."""

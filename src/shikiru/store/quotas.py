@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from shikiru.agents.contracts import QUOTA_SCOPE_SEPARATOR, QuotaWindow
-from shikiru.domain.quota_scopes import agent_of
 from shikiru.store.database import (
     format_timestamp,
     parse_required_timestamp,
@@ -39,13 +38,12 @@ class AgentBlock:
     blocked_at: datetime
 
 
-def _row_to_quota_window(row: sqlite3.Row, *, scope: str | None = None) -> QuotaWindow:
+def _row_to_quota_window(row: sqlite3.Row) -> QuotaWindow:
     return QuotaWindow(
         name=row["window"],
         used_pct=row["used_pct"],
         resets_at=parse_timestamp(row["resets_at"]),
         observed_at=parse_required_timestamp(row["observed_at"]),
-        scope=scope,
     )
 
 
@@ -68,7 +66,7 @@ def fetch_quotas(connection: sqlite3.Connection, scope: str) -> list[QuotaWindow
 
 
 def fetch_quotas_for_agent(connection: sqlite3.Connection, agent: str) -> list[QuotaWindow]:
-    """Read every quota window for `agent`, preserving group scopes on its windows.
+    """Read every quota window recorded for any scope of `agent`.
 
     The windows come from the agent-wide scope and every model-group scope of the agent, so
     a status report lists them under the agent's name.
@@ -79,11 +77,7 @@ def fetch_quotas_for_agent(connection: sqlite3.Connection, agent: str) -> list[Q
         "FROM quotas WHERE agent = ? OR substr(agent, 1, ?) = ? ORDER BY agent, window",
         (agent, len(prefix), prefix),
     ).fetchall()
-    agent_name = agent_of(agent)
-    return [
-        _row_to_quota_window(row, scope=row["agent"] if row["agent"] != agent_name else None)
-        for row in rows
-    ]
+    return [_row_to_quota_window(row) for row in rows]
 
 
 def fetch_quota_scopes(connection: sqlite3.Connection) -> list[str]:

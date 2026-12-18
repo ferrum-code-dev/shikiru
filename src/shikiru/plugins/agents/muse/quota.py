@@ -39,35 +39,22 @@ def parse_usage(text: str, since: datetime) -> QuotaReading | None:
     A null allowance, or one that reports no window, has no reading. A field that is missing
     rather than null makes the output unreadable.
     """
-    allowance = _allowance(text)
-    if allowance is None:
-        return None
-    observed_at = _instant(allowance, USAGE_AS_OF_KEY)
-    if observed_at <= since:
-        return None
-    return _reading_from_allowance(allowance, observed_at)
+    return _parse_usage(text, since)
 
 
-def parse_usage_windows(text: str) -> tuple[QuotaWindow, ...]:
-    """Return Muse's allowance windows, or no windows when the allowance is absent."""
-    try:
-        reading = _usage_reading(text)
-    except (OverflowError, ValueError) as error:
-        raise ShikiruError(_MALFORMED_USAGE_MESSAGE) from error
+def parse_usage_limits(text: str) -> tuple[QuotaWindow, ...]:
+    """Return allowance windows for display without the blocking probe's freshness cutoff."""
+    reading = _parse_usage(text)
     return reading.windows if reading is not None else ()
 
 
-def _usage_reading(text: str) -> QuotaReading | None:
+def _parse_usage(text: str, since: datetime | None = None) -> QuotaReading | None:
     allowance = _allowance(text)
     if allowance is None:
         return None
     observed_at = _instant(allowance, USAGE_AS_OF_KEY)
-    return _reading_from_allowance(allowance, observed_at)
-
-
-def _reading_from_allowance(
-    allowance: Mapping[str, Any], observed_at: datetime
-) -> QuotaReading | None:
+    if since is not None and observed_at <= since:
+        return None
     windows: list[QuotaWindow] = []
     for key, name in _WINDOW_NAMES:
         window = _field(allowance, key)

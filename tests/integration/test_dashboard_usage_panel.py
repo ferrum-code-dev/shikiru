@@ -43,6 +43,7 @@ from tests.support.cells import (
     rendered_lines,
 )
 from tests.support.clock import FakeClock
+from tests.support.config import write_minimal_project
 from tests.support.dashboard import (
     WidgetHostApp,
     dashboard_app,
@@ -83,28 +84,15 @@ _ALERT: Style = (False, DUSTY_ROSE)
 _HALF = GAUGE_GLYPHS[2]
 _FULL = GAUGE_GLYPHS[-1]
 
-_USAGE_PANEL_PROJECT = """
-[project]
-name = "demo"
-
-[agents.claude]
-
-[roles.leader]
-ladder = [{ agent = "claude", model = "opus", effort = "high" }]
-
-[roles.implementer]
-ladder = [{ agent = "claude", model = "opus", effort = "high" }]
-
-[roles.helper]
-ladder = [{ agent = "claude", model = "haiku", effort = "low" }]
-"""
-
 
 def _write_usage_panel_project(tmp_path: Path) -> Path:
-    config_directory = tmp_path / ".shikiru"
-    config_directory.mkdir()
-    (config_directory / "config.toml").write_text(_USAGE_PANEL_PROJECT)
-    return tmp_path
+    project_dir = write_minimal_project(tmp_path)
+    config_path = project_dir / ".shikiru" / "config.toml"
+    config = config_path.read_text(encoding="utf-8")
+    config = config.replace("\n[agents.codex]\n", "\n")
+    config = config.replace('agent = "codex", model = "sol"', 'agent = "claude", model = "opus"')
+    config_path.write_text(config, encoding="utf-8")
+    return project_dir
 
 
 def _record_run(

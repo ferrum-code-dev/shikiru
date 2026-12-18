@@ -129,13 +129,6 @@ def test_status_lists_all_scopes_under_agent_name(
         ]
     )
     assert reader.list_quota_agents() == ["agy"]
-    assert {(window.name, window.scope) for window in quotas["agy"]} == {
-        (f"{_GEMINI_GROUP} 5h", _GEMINI),
-        (f"{_GEMINI_GROUP} 7d", _GEMINI),
-        (f"{_CLAUDE_GROUP} 5h", _CLAUDE),
-        (f"{_CLAUDE_GROUP} 7d", _CLAUDE),
-        ("agent-wide 7d", None),
-    }
     assert sorted(w.name for w in fetch_quotas(connection, _GEMINI)) == [
         f"{_GEMINI_GROUP} 5h",
         f"{_GEMINI_GROUP} 7d",

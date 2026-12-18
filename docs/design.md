@@ -630,22 +630,21 @@ Codex, Muse and Antigravity CLI may record API-equivalent estimates using OpenRo
 Usage preserves provenance and uncertainty: absent tokens/cost/context/billing are not invented,
 and quota readings can be stale. A window whose known reset has passed shows as unknown (`○ --%`,
 `resets unknown`) until a newer reading replaces it; stored readings still drive blocks and JSON.
-Antigravity CLI's model-group windows come from `agy usage --json`, Muse's allowance windows come
-from `muse usage --json`, and Codex searches the eight most recently modified rollout files,
-reading at most 256 KiB from each tail within a 60-second deadline. Codex skips empty, malformed and
-unrelated-bucket samples, then selects the usable sample with the newest provider timestamp. When
-that timestamp is missing, file modification time supplies the observation time. Each plugin's
-optional `usage_limits()` capability reads in the background and the dashboard caches results for
-`[dashboard] agent_limits_cache_seconds`. The popup merges live and stored windows by quota scope
-and window name, and shows the newest observation for each window. A partial live sample keeps
-stored windows it omits. A failed, missing or unusable live reading shows `usage unavailable` when
-no stored window can be displayed. The popup reads limits for display only and stores nothing. Agy
-windows show the agent's name on its own line, then each group as an indented header with its `5h`
-row followed by its `7d` row. The quota probe above reads each provider's available evidence while
-a block is in effect. The plugins also report quota windows after successful or quota-failed turns,
-and the engine stores those readings. The status report shows saved windows aggregated under the
-agent's name, while block reconciliation keeps readings scoped for providers that split their
-quota.
+Antigravity CLI's model-group windows come from `agy usage --json`, read by a plugin's optional
+`usage_limits()` capability in the background and cached for `[dashboard] agent_limits_cache_seconds`.
+They show as Limits rows: the agent's name on its own line, then each group as an indented header
+with its `5h` row followed by its `7d` row, and `usage unavailable` when a read fails. The
+popup reads them for display only and stores nothing; the quota probe above reads the same report
+while a block is in effect. The plugin also reports those windows after successful or
+quota-failed turns, and the engine stores each group under its scope. The status report shows the
+saved windows aggregated under the agent's name, while block reconciliation keeps reading them
+per scope.
+Muse's allowance windows come from the bounded `muse usage --json` reader; its dashboard reader
+shares the command and parser with the blocking probe, which keeps its freshness cutoff. Project
+usage keeps the newest stored or live Muse observation per window and preserves stored windows
+omitted by a partial live reading. Codex limits use its stored quota windows. Configured Codex
+without saved windows and live readers without usable live or stored data show `usage unavailable`.
+These reads affect display only and do not store quota windows.
 An active quota block shows as a banner in the home usage section
 and in the expanded usage view, counting the tasks waiting on it; a queued task whose recorded wait
 reason is quota, or a running task in a mid-turn quota wait, carries an amber `quota` marker in the

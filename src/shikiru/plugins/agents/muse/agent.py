@@ -45,7 +45,7 @@ from shikiru.plugins.agents.muse.options import (
     VERSION_ARGV,
     MuseOptions,
 )
-from shikiru.plugins.agents.muse.quota import parse_usage, parse_usage_windows
+from shikiru.plugins.agents.muse.quota import parse_usage, parse_usage_limits
 from shikiru.plugins.agents.muse.turn import ContextWindow, MuseTurnSequence, compaction_thresholds
 from shikiru.plugins.agents.shared_settings import options_error
 
@@ -69,10 +69,10 @@ if TYPE_CHECKING:
 
 _VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+")
 _UNAVAILABLE_DETAIL = "binary unavailable"
+_USAGE_LIMITS_UNAVAILABLE = "Muse usage limits are unavailable"
 _AUTHENTICATED_DETAIL = "authenticated"
 _CREDENTIALS_UNVERIFIED_DETAIL = f"{API_KEY_ENV_VAR} set; credentials not verified by doctor"
 _NO_DIAGNOSTIC_DETAIL = "no diagnostic output"
-_USAGE_LIMITS_UNAVAILABLE = "Muse usage limits are unavailable"
 _UNTESTED_VERSION_DETAIL = "{version} (warning: verified with {tested})"
 _FLAG_VALUE_SEPARATOR = "="
 _MODEL_CHECK = "model"
@@ -191,21 +191,16 @@ class MuseAgent:
 
         The engine calls this on a thread of its own, so the process is awaited there.
         """
-        try:
-            result = asyncio.run(
-                self._runner.run(
-                    USAGE_ARGV,
-                    timeout=DOCTOR_TIMEOUT_SECONDS,
-                    env=self._subprocess_environment(),
-                    check=True,
-                )
-            )
-        except FileNotFoundError as error:
-            raise ShikiruError(str(error)) from error
-        return parse_usage(result.stdout, since)
+        return parse_usage(asyncio.run(self._usage_output()), since)
 
     async def usage_limits(self) -> tuple[QuotaWindow, ...]:
-        """Return Muse's allowance windows from a bounded `muse usage --json` read."""
+        """Return Muse's allowance windows for dashboard display."""
+        windows = parse_usage_limits(await self._usage_output())
+        if not windows:
+            raise ShikiruError(_USAGE_LIMITS_UNAVAILABLE)
+        return windows
+
+    async def _usage_output(self) -> str:
         try:
             result = await self._runner.run(
                 USAGE_ARGV,
@@ -215,10 +210,7 @@ class MuseAgent:
             )
         except FileNotFoundError as error:
             raise ShikiruError(str(error)) from error
-        windows = parse_usage_windows(result.stdout)
-        if not windows:
-            raise ShikiruError(_USAGE_LIMITS_UNAVAILABLE)
-        return windows
+        return result.stdout
 
     def settings(self) -> tuple[AgentSetting, ...]:
         """Return the options worth writing to the project config."""
