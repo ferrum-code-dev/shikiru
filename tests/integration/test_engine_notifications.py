@@ -79,6 +79,16 @@ async def test_notifier_delivers_only_completion_and_escalation_events(
     payload = await asyncio.to_thread(payload_path.read_text)
     assert json.loads(payload)["kind"] == EventKind.TASK_DONE.value
 
+    quota_event = events.append(
+        EventKind.QUOTA_WAIT, message="T-1 waiting for quota until Dec 29 18:17", task_id="T-1"
+    )
+    assert Notifier.wants(quota_event)
+    assert not Notifier.is_urgent(quota_event)
+    await notifier.notify(quota_event)
+    payload = await asyncio.to_thread(payload_path.read_text)
+    assert json.loads(payload)["kind"] == EventKind.QUOTA_WAIT.value
+    assert json.loads(payload)["message"] == "T-1 waiting for quota until Dec 29 18:17"
+
 
 async def test_notifier_keeps_external_delivery_when_tmux_display_fails(
     connection: Connection, tmux_server: TmuxServer, tmp_path: Path

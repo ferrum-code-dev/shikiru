@@ -1,6 +1,6 @@
 # Quota waits and implementer levels
 
-Status: proposed, not implemented. [design.md](../design.md) describes the current behaviour.
+Status: Part A implemented; Part B pending. [design.md](../design.md) describes the current behaviour.
 
 ## Problem
 

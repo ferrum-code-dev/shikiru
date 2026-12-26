@@ -135,6 +135,7 @@ def quota_wait_reroutes(
             settings,
             different_agent=True,
             blocked_scopes=frozenset(blocked_until),
+            respect_override=True,
             scope_of=scope_of,
         )
         if moved is not None:
@@ -165,6 +166,7 @@ def running_quota_wait_moves(
         settings,
         different_agent=True,
         blocked_scopes=blocked_scopes,
+        respect_override=True,
         scope_of=scope_of,
     )
     return moved is not None

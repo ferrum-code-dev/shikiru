@@ -13,11 +13,13 @@ from rich.table import Table
 from rich.text import Text
 
 from shikiru.cli.json_error import HINTS_FIELD, MESSAGE_FIELD
+from shikiru.clock import to_local
 from shikiru.domain.caches import CacheEntryEffect
 from shikiru.domain.check_repair import CHECK_STAGE_LABELS, CheckRepairStage
 from shikiru.domain.escalation import escalation_reason_label
 from shikiru.domain.events import EventKind
 from shikiru.domain.levels import effective_used_pct, reset_is_known
+from shikiru.domain.quota_waits import quota_retry_description
 from shikiru.domain.reports import (
     SEVERITY_BLOCKER,
     ConsultAnswer,
@@ -468,7 +470,7 @@ def _project_status_sections(
         ]
         blocks.append(_status_rows(path_row, width=width))
     if task_rows:
-        blocks.append(_task_section("Tasks", list(task_rows), width=width))
+        blocks.append(_task_section("Tasks", list(task_rows), width=width, now=now))
     if view.faults:
         blocks.append(_fault_section(view, width=width))
     if view.escalations:
@@ -488,7 +490,11 @@ def _project_status_sections(
 
 
 def task_renderable(
-    detail: TaskDetail, escalations: list[EscalationView], *, width: int
+    detail: TaskDetail,
+    escalations: list[EscalationView],
+    *,
+    width: int,
+    now: datetime | None = None,
 ) -> RenderableType:
     """Render one task's identity, attention, progress, evidence and sessions as open rows."""
     task = detail.task
@@ -502,7 +508,7 @@ def task_renderable(
     )
     body: list[RenderableType] = [_status_text_rows([identity], width=width)]
 
-    blockers = _task_blocker_rows(detail, escalations)
+    blockers = _task_blocker_rows(detail, escalations, now=now)
     if blockers:
         body.extend((Text(""), _status_section("Attention", blockers, width=width)))
     progress_rows = _task_progress_rows(detail, state)
@@ -1227,7 +1233,7 @@ def _quota_gauge(
 
 
 def _task_blocker_rows(
-    detail: TaskDetail, escalations: list[EscalationView]
+    detail: TaskDetail, escalations: list[EscalationView], *, now: datetime | None = None
 ) -> list[tuple[Text, tuple[Text, ...]]]:
     task = detail.task
     rows: list[tuple[Text, tuple[Text, ...]]] = []
@@ -1239,6 +1245,15 @@ def _task_blocker_rows(
         for item in escalations
         if item.escalation.task_id == task.id
     )
+    if (
+        detail.quota_wait_scope is not None
+        and detail.quota_wait_until is not None
+        and now is not None
+    ):
+        retry = quota_retry_description(
+            detail.quota_wait_scope, to_local(detail.quota_wait_until), to_local(now)
+        )
+        rows.append((row_name("Waiting"), (Text(f"waiting: {retry}", style=AMBER),)))
     if task.status_reason is not None:
         rows.append((row_name("Outcome"), (Text(task.status_reason, style=SECONDARY_TEXT_COLOR),)))
     return rows
@@ -1432,7 +1447,9 @@ def _task_label_width(rows: list[tuple[Text, tuple[Text, ...]]]) -> int:
     return max((cell_len(label.plain) for label, _ in rows), default=0)
 
 
-def _task_section(title: str, tasks: list[TaskSummary], *, width: int) -> Section:
+def _task_section(
+    title: str, tasks: list[TaskSummary], *, width: int, now: datetime | None = None
+) -> Section:
     rows: list[Text] = []
     for task in tasks:
         row = Text(overflow="fold")
@@ -1440,7 +1457,7 @@ def _task_section(title: str, tasks: list[TaskSummary], *, width: int) -> Sectio
         row.append(" · ", style=SECONDARY_TEXT_COLOR)
         row.append(task.title, style=PRIMARY_TEXT_COLOR)
         row.append(" · ", style=SECONDARY_TEXT_COLOR)
-        state, state_color = task_state(task)
+        state, state_color = task_state(task, now=now)
         row.append(state, style=state_color)
         rows.append(row)
     return Section(
@@ -1457,7 +1474,20 @@ def _wait_label(wait_reason: str) -> str:
     return wait_reason.replace("_", " ")
 
 
-def task_state(task: TaskSummary | Task) -> tuple[str, str]:
+def _quota_wait_state(task: TaskSummary | Task, now: datetime | None) -> str | None:
+    quota_scope = getattr(task, "quota_wait_scope", None)
+    quota_until = getattr(task, "quota_wait_until", None)
+    if not (isinstance(quota_scope, str) and quota_until is not None and now is not None):
+        return None
+    if task.wait_reason == WaitReason.QUOTA.value or (
+        task.status in (Status.RUNNING, Status.INTEGRATING) and task.wait_reason is None
+    ):
+        retry = quota_retry_description(quota_scope, to_local(quota_until), to_local(now))
+        return f"waiting: {retry}"
+    return None
+
+
+def task_state(task: TaskSummary | Task, *, now: datetime | None = None) -> tuple[str, str]:
     """Return a task's human state label and its colour."""
     if task.status is Status.DONE:
         return "Done", SAGE
@@ -1465,8 +1495,14 @@ def task_state(task: TaskSummary | Task) -> tuple[str, str]:
         return STATUS_PAUSED_LABEL, AMBER
     if Hold.INTERVENTION.value in task.holds:
         return STATUS_OPERATOR_CONTROL_LABEL, AMBER
-    if task.wait_reason is not None:
-        return f"Waiting on {_wait_label(task.wait_reason)}", AMBER
+    quota_state = _quota_wait_state(task, now)
+    if quota_state is not None or task.wait_reason is not None:
+        label = (
+            quota_state
+            if quota_state is not None
+            else f"Waiting on {_wait_label(task.wait_reason or '')}"
+        )
+        return label, AMBER
     if task.status is Status.RUNNING and task.step is not None:
         step = task.step if isinstance(task.step, Step) else Step(task.step)
         return STATUS_STEP_LABELS[step], STEEL_BLUE

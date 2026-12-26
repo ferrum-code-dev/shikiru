@@ -159,6 +159,7 @@ _EVENTS: dict[str, _EventSpec] = {
     EventKind.QUOTA_BLOCKED: _EventSpec(
         "quota blocked", GLYPH_ATTENTION, Tone.WARNING, _field("agent")
     ),
+    EventKind.QUOTA_WAIT: _EventSpec("waiting for quota", GLYPH_ATTENTION, Tone.WARNING, _message),
     EventKind.QUOTA_CLEARED: _EventSpec("quota cleared", detail=_field("agent")),
     EventKind.SCOPE_CHANGE: _EventSpec("scope changed", detail=_new_tasks),
     EventKind.HOLD_SET: _EventSpec("hold set", detail=_field("hold")),

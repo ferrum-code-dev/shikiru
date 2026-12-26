@@ -74,6 +74,7 @@ from shikiru.domain.briefing import (
 from shikiru.domain.commands import HandBack, Resume
 from shikiru.domain.escalation import options_for
 from shikiru.domain.events import EventKind
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.recovery import Completed
 from shikiru.domain.reports import (
     FACTS_FILENAME,
@@ -398,6 +399,8 @@ def _operator_task_app(
         max_parallel=settings.orchestration.max_parallel,
         pr_check_max_attempts=settings.orchestration.pr_check_max_attempts,
         clock=clock,
+        settings=settings,
+        quota_scope_of=agent_scope,
     )
     active_apps: list[DashboardApp] = []
 
@@ -551,6 +554,8 @@ async def _navigation_context(
         max_parallel=settings.orchestration.max_parallel,
         pr_check_max_attempts=settings.orchestration.pr_check_max_attempts,
         clock=clock,
+        settings=settings,
+        quota_scope_of=agent_scope,
     )
     navigation = TaskNavigation(tmux, queries, session_target)
     pending_before = CommandQueue(connection, clock).pending()

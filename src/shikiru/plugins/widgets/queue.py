@@ -55,6 +55,7 @@ RECENT_EARLIER_COMPACT_LABEL = "↓"
 RECENT_CONTROL_GAP = 1
 TASK_STATE_DECISION_NEEDED = "decision needed"
 WAIT_REASON_DEPENDENCY = "dependency"
+WAIT_REASON_QUOTA = "quota"
 FOCUS_LIST_CLASS = "focus-list"
 TASK_STATUS_DONE = "done"
 TASK_STATUS_CANCELLED = "cancelled"
@@ -261,7 +262,9 @@ def _focus_row_state(row: TaskBrowserRow, stage: str | None) -> str:
         return _terminal_state(row)
     if row.wait_reason:
         wait_reason = WAIT_REASON_LABELS.get(row.wait_reason, row.wait_reason)
-        if row.wait_reason == WAIT_REASON_DEPENDENCY and row.dependencies:
+        if row.wait_reason == WAIT_REASON_QUOTA and row.quota_wait_text:
+            waiting = f"waiting: {row.quota_wait_text}"
+        elif row.wait_reason == WAIT_REASON_DEPENDENCY and row.dependencies:
             waiting = f"waiting on dependency {', '.join(row.dependencies)}"
         else:
             waiting = f"waiting on {wait_reason}"
@@ -305,6 +308,8 @@ def _focus_row_details(
         details.append((f"depends on {', '.join(row.dependencies)}", SECONDARY_TEXT_COLOR))
     details.extend((hold, AMBER) for hold in row.holds)
     if row.quota_wait:
+        if row.quota_wait_text and row.wait_reason != WAIT_REASON_QUOTA:
+            details.append((f"waiting: {row.quota_wait_text}", AMBER))
         details.append((QUOTA_MARKER, AMBER))
     if row.diagnosed_stall:
         details.append(("stalled", ALERT_COLOR))

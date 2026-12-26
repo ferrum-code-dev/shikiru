@@ -8,9 +8,11 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from shikiru.agents.contracts import FailureKind
+from shikiru.clock import to_local
 from shikiru.domain.events import EventKind
 from shikiru.domain.ladder import move_up, pick_rung
 from shikiru.domain.quota_scopes import agent_of
+from shikiru.domain.quota_waits import quota_wait_notification
 from shikiru.domain.recovery import (
     QUOTA_MARGIN,
     Backoff,
@@ -18,6 +20,7 @@ from shikiru.domain.recovery import (
     Failed,
     NextRung,
     RecoveryPolicy,
+    RequeueForQuota,
     ResumeTurn,
     RetryTurn,
     TurnCounters,
@@ -26,8 +29,9 @@ from shikiru.domain.recovery import (
     quota_block_until,
     with_known_quota_reset,
 )
+from shikiru.domain.scheduling import WaitReason
 from shikiru.domain.steps import Transition
-from shikiru.domain.tasks import EscalationReason
+from shikiru.domain.tasks import EscalationReason, Status
 from shikiru.engine.events import emit_rung_changed, emit_turn_failed
 from shikiru.engine.turn_context import ORDINARY_TURN, NextTurn
 
@@ -59,6 +63,7 @@ class RecoveryStep:
     counters: TurnCounters
     execution: TurnExecution | None = None
     escalation: EscalationReason | None = None
+    requeued: bool = False
     next_turn: NextTurn = ORDINARY_TURN
 
 
@@ -121,10 +126,17 @@ class TurnRecovery:
             turn=execution.turn_dir.name,
             role=execution.role,
         )
+        is_quota = isinstance(result, Failed) and result.kind is FailureKind.QUOTA
         action = decide(
             result,
             counters,
-            self._policy(task, role, counters, quota_wait_exhausted=execution.quota_wait_exhausted),
+            self._policy(
+                task,
+                role,
+                counters,
+                quota_wait_exhausted=execution.quota_wait_exhausted,
+                respect_override=is_quota,
+            ),
         )
         if isinstance(result, Failed) and result.kind is FailureKind.QUOTA:
             self._block_quota(task, role, result.resets_at)
@@ -149,6 +161,7 @@ class TurnRecovery:
         counters: TurnCounters,
         *,
         quota_wait_exhausted: bool,
+        respect_override: bool = False,
     ) -> RecoveryPolicy:
         current = move_up(
             task,
@@ -166,6 +179,7 @@ class TurnRecovery:
             self._settings,
             different_agent=True,
             blocked_scopes=blocked,
+            respect_override=respect_override,
             scope_of=self._scopes.of,
         )
         retries = self._settings.orchestration.retries
@@ -195,6 +209,8 @@ class TurnRecovery:
             return await self._next_rung(
                 task, step, role, execution.result, action=action, counters=counters
             )
+        if isinstance(action, RequeueForQuota):
+            return await self._requeue_for_quota(task, step, role, action.until)
         if isinstance(action, Escalate):
             return RecoveryStep(task, TurnCounters(), escalation=action.reason)
         return await self._retry(task, role, execution, counters, action)
@@ -253,14 +269,39 @@ class TurnRecovery:
                 ),
                 next_turn=NextTurn(handoff=action.different_agent),
             )
+        if isinstance(result, Failed) and result.kind is FailureKind.QUOTA:
+            until = quota_block_until(result.resets_at, self._clock.now())
+            return await self._requeue_for_quota(task, step, role, until)
         reason = (
             EscalationReason.AGENT_AUTH
             if isinstance(result, Failed) and result.kind is FailureKind.AUTH
-            else EscalationReason.QUOTA_EXHAUSTED
-            if action.different_agent
             else EscalationReason.LADDER_EXHAUSTED
         )
         return RecoveryStep(task, TurnCounters(), escalation=reason)
+
+    async def _requeue_for_quota(
+        self, task: Task, step: Step, role: Role, until: datetime
+    ) -> RecoveryStep:
+        previous_status = task.status
+        self._tasks.set_slot(task.id, None)
+        self._tasks.set_wait_reason(task.id, WaitReason.QUOTA)
+        transition = Transition.stay(task, step=step, status=Status.QUEUED)
+        updated = await self._writer.apply(task, transition, None)
+        rung = pick_rung(updated, role, self._settings)
+        scope = self._scopes.of(rung)
+        now = self._clock.now()
+        self._events.append(
+            EventKind.QUOTA_WAIT,
+            task_id=task.id,
+            message=quota_wait_notification(task.id, to_local(until), to_local(now)),
+            data={
+                "agent": agent_of(scope),
+                "scope": scope,
+                "until": until.isoformat(),
+                "previous_status": previous_status.value,
+            },
+        )
+        return RecoveryStep(updated, TurnCounters(), requeued=True)
 
     async def _move_rung(
         self,
@@ -272,12 +313,14 @@ class TurnRecovery:
         result: TurnResult,
         blocked_scopes: frozenset[str],
     ) -> Task | None:
+        is_quota = isinstance(result, Failed) and result.kind is FailureKind.QUOTA
         move = move_up(
             task,
             role,
             self._settings,
             different_agent=different_agent,
             blocked_scopes=blocked_scopes,
+            respect_override=is_quota,
             scope_of=self._scopes.of,
         )
         if move is None:

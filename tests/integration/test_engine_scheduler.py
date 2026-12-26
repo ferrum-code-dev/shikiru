@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from fake_agent.agent import create_in_process as create_in_process_fake_agent
 
-from shikiru.agents.contracts import QuotaWindow, Rung, role_dir
+from shikiru.agents.contracts import FailureKind, QuotaWindow, Rung, role_dir
 from shikiru.agents.registry import AgentRegistry
 from shikiru.config.settings import (
     AgentConfig,
@@ -29,8 +29,11 @@ from shikiru.config.settings import (
 from shikiru.domain.commands import Submit
 from shikiru.domain.events import EventKind
 from shikiru.domain.ladder import pick_rung
-from shikiru.domain.reports import NewTask
-from shikiru.domain.steps import Transition
+from shikiru.domain.recovery import Failed, TurnCounters
+from shikiru.domain.reports import ConsultAnswer, NewTask, ReportKind
+from shikiru.domain.runs import NO_USAGE
+from shikiru.domain.scheduling import WaitReason
+from shikiru.domain.steps import Transition, next_step
 from shikiru.domain.tasks import (
     EscalationReason,
     Hold,
@@ -46,8 +49,12 @@ from shikiru.engine.escalations import DispatchFailureEscalator, EscalationRaise
 from shikiru.engine.layout_guard import LayoutGuard
 from shikiru.engine.quota_probe_threads import THREAD_NAME_PREFIX, QuotaProbeThreads
 from shikiru.engine.quota_reconciler import QUOTA_REFRESH_SCOPE
+from shikiru.engine.quota_scopes import QuotaScopes
+from shikiru.engine.recovery import TurnRecovery
 from shikiru.engine.root_preparation import RootPreparation
 from shikiru.engine.scheduler import FETCH_FAULT_SCOPE, MAX_DISPATCH_FAILURES, Scheduler
+from shikiru.engine.transitions import TransitionWriter
+from shikiru.engine.turn_execution import TurnExecution
 from shikiru.paths import run_dir, task_root
 from shikiru.process import SubprocessRunner
 from shikiru.store.commands import CommandQueue
@@ -1956,3 +1963,168 @@ async def test_shutdown_ends_a_probe_that_is_still_waiting(
     finally:
         if writer is not None:
             os.close(writer)
+
+
+async def test_scheduler_emits_one_quota_wait_event_per_wait_and_respects_manual_pin(
+    scheduler_env: SchedulerFixture, connection: Connection
+) -> None:
+    task = _submit(connection, scheduler_env.clock, title="pinned behind quota")
+    pinned = scheduler_env.settings.roles.leader.ladder[0]
+    scheduler_env.tasks.apply_transition(
+        task.id,
+        dataclasses.replace(
+            Transition.stay(task, step=task.step, status=task.status),
+            set_overrides={Role.LEADER: pinned},
+        ),
+    )
+    until = scheduler_env.clock.now() + timedelta(hours=3)
+    scheduler_env.quotas.block(pinned.agent, until, "quota", scheduler_env.clock.now())
+
+    await scheduler_env.scheduler.run_once()
+    await scheduler_env.scheduler.run_once()
+
+    stored = scheduler_env.tasks.require(task.id)
+    assert stored.status is Status.QUEUED
+    assert stored.wait_reason == "quota"
+    assert stored.overrides == {Role.LEADER: pinned}
+    events = EventLog(connection, scheduler_env.clock).since(
+        0, task_id=task.id, kinds=[EventKind.QUOTA_WAIT]
+    )
+    assert len(events) == 1
+    assert f"{task.id} waiting for quota until" in events[0].message
+
+
+async def test_scheduler_emits_one_quota_wait_across_quota_slot_quota_flips(
+    scheduler_env: SchedulerFixture, connection: Connection
+) -> None:
+    task = _submit(connection, scheduler_env.clock, title="waits behind quota")
+    agent = scheduler_env.settings.roles.leader.ladder[0].agent
+    until = scheduler_env.clock.now() + timedelta(hours=3)
+    scheduler_env.quotas.block(agent, until, "quota", scheduler_env.clock.now())
+
+    await scheduler_env.scheduler.run_once()
+    assert scheduler_env.tasks.require(task.id).wait_reason == WaitReason.QUOTA.value
+
+    blockers = [
+        _submit(connection, scheduler_env.clock, title=f"occupies slot {slot}")
+        for slot in range(scheduler_env.settings.orchestration.max_parallel)
+    ]
+    for slot, blocker in enumerate(blockers):
+        scheduler_env.tasks.set_slot(blocker.id, slot)
+        scheduler_env.tasks.apply_transition(
+            blocker.id, Transition.stay(blocker, step=Step.IMPLEMENT, status=Status.RUNNING)
+        )
+
+    await scheduler_env.scheduler.run_once()
+    assert scheduler_env.tasks.require(task.id).wait_reason == WaitReason.SLOT.value
+
+    for blocker in blockers:
+        current = scheduler_env.tasks.require(blocker.id)
+        scheduler_env.tasks.set_slot(blocker.id, None)
+        scheduler_env.tasks.apply_transition(
+            blocker.id, Transition.stay(current, step=Step.INTEGRATE, status=Status.DONE)
+        )
+
+    await scheduler_env.scheduler.run_once()
+    assert scheduler_env.tasks.require(task.id).wait_reason == WaitReason.QUOTA.value
+
+    events = EventLog(connection, scheduler_env.clock).since(
+        0, task_id=task.id, kinds=[EventKind.QUOTA_WAIT]
+    )
+    assert len(events) == 1
+
+    scheduler_env.quotas.clear_block(agent)
+    schedule = await scheduler_env.scheduler.run_once()
+    assert [dispatch.task_id for dispatch in schedule.dispatches] == [task.id]
+
+    running = scheduler_env.tasks.require(task.id)
+    scheduler_env.tasks.set_slot(task.id, None)
+    scheduler_env.tasks.apply_transition(
+        task.id, Transition.stay(running, step=running.step, status=Status.QUEUED)
+    )
+    scheduler_env.quotas.block(
+        agent, scheduler_env.clock.now() + timedelta(hours=3), "quota", scheduler_env.clock.now()
+    )
+    await scheduler_env.scheduler.run_once()
+
+    events = EventLog(connection, scheduler_env.clock).since(
+        0, task_id=task.id, kinds=[EventKind.QUOTA_WAIT]
+    )
+    assert len(events) == 2
+
+
+async def test_quota_requeue_during_integration_consult_resumes_as_integrating(
+    scheduler_env: SchedulerFixture, connection: Connection, tmp_path: Path
+) -> None:
+    task = _submit(connection, scheduler_env.clock, title="integration conflict consult")
+    schedule = await scheduler_env.scheduler.run_once()
+    assert [dispatch.task_id for dispatch in schedule.dispatches] == [task.id]
+
+    dispatched = scheduler_env.tasks.require(task.id)
+    scheduler_env.tasks.apply_transition(
+        task.id, Transition.stay(dispatched, step=Step.CONSULT, status=Status.INTEGRATING)
+    )
+    consulting = scheduler_env.tasks.require(task.id)
+    rung = scheduler_env.settings.roles.leader.ladder[0]
+    events = EventLog(connection, scheduler_env.clock)
+    writer = TransitionWriter(
+        tasks=scheduler_env.tasks,
+        events=events,
+        titles=scheduler_env.titles,
+        settings=scheduler_env.settings,
+    )
+    recovery = TurnRecovery(
+        tasks=scheduler_env.tasks,
+        events=events,
+        quota=scheduler_env.quotas,
+        reconciler=scheduler_env.reconciler,
+        scopes=QuotaScopes(
+            AgentPool(
+                AgentRegistry().create,
+                SubprocessRunner(),
+                scheduler_env.settings,
+                scheduler_env.clock,
+            )
+        ),
+        clock=scheduler_env.clock,
+        writer=writer,
+        settings=scheduler_env.settings,
+    )
+    reset_at = scheduler_env.clock.now() + timedelta(hours=2)
+    execution = TurnExecution(
+        result=Failed(FailureKind.QUOTA, reset_at, "quota exhausted"),
+        task_id=task.id,
+        role=Role.LEADER,
+        turn_dir=tmp_path / "turn",
+        rung=rung,
+        run_id=1,
+        usage_before=NO_USAGE,
+        usage_after=NO_USAGE,
+        kind=ReportKind.CONSULT,
+    )
+
+    step = await recovery.recover(consulting, Step.CONSULT, Role.LEADER, execution, TurnCounters())
+
+    assert step.requeued is True
+    queued = scheduler_env.tasks.require(task.id)
+    assert queued.status is Status.QUEUED
+    assert queued.step is Step.CONSULT
+    assert queued.slot is None
+    assert queued.wait_reason == WaitReason.QUOTA.value
+
+    assert isinstance(scheduler_env.clock, FakeClock)
+    scheduler_env.clock.advance(int(timedelta(hours=2, minutes=2).total_seconds()))
+    resumed_schedule = await scheduler_env.scheduler.run_once()
+    assert [dispatch.task_id for dispatch in resumed_schedule.dispatches] == [task.id]
+
+    resumed = scheduler_env.tasks.require(task.id)
+    assert resumed.status is Status.INTEGRATING
+    assert resumed.step is Step.CONSULT
+
+    after_consult = next_step(
+        resumed,
+        ConsultAnswer(decision="answer", answer="Keep both lines"),
+        scheduler_env.settings,
+    )
+    assert after_consult.step is Step.INTEGRATE
+    assert after_consult.status is Status.INTEGRATING

@@ -19,6 +19,7 @@ from shikiru.dashboard.contract import TaskBrowserFilter
 from shikiru.domain.commands import SetRung
 from shikiru.domain.events import EventKind
 from shikiru.domain.recovery import QUOTA_MARGIN, QUOTA_PROBE
+from shikiru.domain.scheduling import WaitReason
 from shikiru.domain.steps import Step, Transition
 from shikiru.domain.tasks import EscalationReason, Hold, Mode, Role, Status
 from shikiru.process import SubprocessRunner
@@ -139,16 +140,25 @@ async def _start_flow(
     clock: FakeClock,
     mode: Mode = Mode.IMPLEMENT,
     implementer_rung: int = 0,
+    implementer_override: Rung | None = None,
     registry: AgentRegistry | None = None,
 ) -> tuple[asyncio.Task[None], str]:
     await init_project_repo(engine_env.project_root)
     task = await build_flow_task(engine_env, mode=mode)
-    if implementer_rung:
+    if implementer_rung or implementer_override is not None:
+        task = engine_env.tasks.require(task.id)
         engine_env.tasks.apply_transition(
             task.id,
             dataclasses.replace(
                 Transition.stay(task, step=task.step, status=task.status),
-                rung_index={Role.IMPLEMENTER: implementer_rung},
+                rung_index=(
+                    {Role.IMPLEMENTER: implementer_rung} if implementer_rung else task.rung_index
+                ),
+                set_overrides=(
+                    {Role.IMPLEMENTER: implementer_override}
+                    if implementer_override is not None
+                    else {}
+                ),
             ),
         )
     role = Role.LEADER if mode is Mode.PLAN else Role.IMPLEMENTER
@@ -265,8 +275,12 @@ async def test_a_quota_wait_ends_early_when_a_newer_reading_shows_the_quota_is_a
         encoding="utf-8",
     )
     base = flow_settings()
+    timeouts = base.orchestration.timeouts.model_copy(update={"max_quota_wait": 10800})
     settings = base.model_copy(
-        update={"agents": {FAKE_AGENT_NAME: AgentConfig(options={"quota_file": str(source)})}}
+        update={
+            "agents": {FAKE_AGENT_NAME: AgentConfig(options={"quota_file": str(source)})},
+            "orchestration": base.orchestration.model_copy(update={"timeouts": timeouts}),
+        }
     )
     reset = TASK_CREATED_AT + timedelta(hours=2)
     flow_task, task_id = await _start_flow(
@@ -306,7 +320,11 @@ async def test_live_fake_agent_quota_wait_is_shown_for_its_running_task(
         settings=settings,
         clock=clock,
         script=[
-            {"kind": "fail", "failure_kind": "quota"},
+            {
+                "kind": "fail",
+                "failure_kind": "quota",
+                "resets_at": (TASK_CREATED_AT + timedelta(minutes=2)).isoformat(),
+            },
             {"kind": "accept", "release_fifo": str(release)},
         ],
     )
@@ -403,7 +421,11 @@ async def test_quota_wait_during_integration_conflict_is_reported(
         Role.IMPLEMENTER,
         [
             {"kind": "accept"},
-            {"kind": "fail", "failure_kind": "quota"},
+            {
+                "kind": "fail",
+                "failure_kind": "quota",
+                "resets_at": (TASK_CREATED_AT + timedelta(minutes=2)).isoformat(),
+            },
             {"kind": "accept"},
         ],
     )
@@ -660,7 +682,7 @@ async def test_quota_failure_without_reset_uses_the_stored_window(
     assert datetime.fromisoformat(blocked.data["until"]) == expected_until
 
 
-async def test_stored_quota_reset_beyond_max_quota_wait_escalates(
+async def test_stored_quota_reset_beyond_max_quota_wait_requeues(
     engine_env: EngineEnv, tmux_server: TmuxServer
 ) -> None:
     clock = FakeClock(TASK_CREATED_AT)
@@ -680,9 +702,17 @@ async def test_stored_quota_reset_beyond_max_quota_wait_escalates(
 
     final = engine_env.tasks.get(task_id)
     assert final is not None
-    assert final.status is Status.ESCALATED
-    escalation = fetch_open_escalations(engine_env.connection)
-    assert escalation[0].reason is EscalationReason.QUOTA_EXHAUSTED
+    assert final.status is Status.QUEUED
+    assert final.wait_reason == WaitReason.QUOTA.value
+    assert final.slot is None
+    assert final.step is Step.IMPLEMENT
+    assert final.repo is not None
+    assert not fetch_open_escalations(engine_env.connection)
+    wait_events = EventLog(engine_env.connection, clock).since(
+        0, task_id=task_id, kinds=[EventKind.QUOTA_WAIT]
+    )
+    assert len(wait_events) == 1
+    assert f"{task_id} waiting for quota until" in wait_events[0].message
 
 
 async def test_unavailable_failure_uses_backoff_then_resumes_the_session(
@@ -933,8 +963,11 @@ async def test_mixed_authentication_unavailable_and_quota_failures_do_not_cycle(
     events = EventLog(engine_env.connection, clock)
     starts = events.since(0, task_id=task_id, kinds=[EventKind.TURN_STARTED])
     assert [event.data["agent"] for event in starts] == [FAKE_AGENT_NAME, second.agent, third.agent]
-    [escalation] = fetch_open_escalations(engine_env.connection)
-    assert escalation.reason is EscalationReason.QUOTA_EXHAUSTED
+    final = engine_env.tasks.require(task_id)
+    assert final.status is Status.QUEUED
+    assert final.wait_reason == WaitReason.QUOTA.value
+    assert final.slot is None
+    assert not fetch_open_escalations(engine_env.connection)
 
 
 async def test_quota_fallback_can_revisit_an_unavailable_agent_without_authentication_failure(
@@ -1255,3 +1288,81 @@ async def test_a_rung_set_during_a_failing_turn_survives_the_recovery_move(
     final = engine_env.tasks.require(task_id)
     assert final.overrides == {pinned_role: _PINNED_RUNG}
     assert final.rung_index.get(Role.IMPLEMENTER, 0) == 0
+
+
+async def test_pinned_rung_waits_on_quota_instead_of_dropping_the_pin(
+    engine_env: EngineEnv, tmux_server: TmuxServer
+) -> None:
+    clock = FakeClock(TASK_CREATED_AT)
+    settings = _rung_settings(Rung(agent=FAKE_AGENT_ALIAS, model="fake-2", effort=None))
+    flow_task, task_id = await _start_flow(
+        engine_env,
+        tmux_server,
+        settings=settings,
+        clock=clock,
+        implementer_override=FAKE_RUNG,
+        script=[
+            {
+                "kind": "fail",
+                "failure_kind": "quota",
+                "resets_at": (TASK_CREATED_AT + timedelta(hours=2)).isoformat(),
+            }
+        ],
+    )
+
+    await _drive(flow_task, clock, engine_env)
+
+    final = engine_env.tasks.require(task_id)
+    assert final.status is Status.QUEUED
+    assert final.wait_reason == WaitReason.QUOTA.value
+    assert final.slot is None
+    assert final.overrides == {Role.IMPLEMENTER: FAKE_RUNG}
+    assert final.rung_index.get(Role.IMPLEMENTER, 0) == 0
+    assert not fetch_open_escalations(engine_env.connection)
+
+
+async def test_requeued_quota_task_rewaits_when_refused_again_after_wake(
+    engine_env: EngineEnv, tmux_server: TmuxServer
+) -> None:
+    clock = FakeClock(TASK_CREATED_AT)
+    settings = flow_settings()
+    first_reset = TASK_CREATED_AT + timedelta(hours=1)
+    second_reset = first_reset + timedelta(hours=2)
+    flow_task, task_id = await _start_flow(
+        engine_env,
+        tmux_server,
+        settings=settings,
+        clock=clock,
+        script=[
+            {"kind": "fail", "failure_kind": "quota", "resets_at": first_reset.isoformat()},
+            {"kind": "fail", "failure_kind": "quota", "resets_at": second_reset.isoformat()},
+        ],
+    )
+
+    await _drive(flow_task, clock, engine_env)
+
+    queued = engine_env.tasks.require(task_id)
+    assert queued.status is Status.QUEUED
+    assert queued.wait_reason == WaitReason.QUOTA.value
+    assert queued.step is Step.IMPLEMENT
+
+    clock.advance(int((first_reset + QUOTA_MARGIN - clock.now()).total_seconds()) + 1)
+    QuotaStore(engine_env.connection).clear_block(FAKE_RUNG.agent)
+    engine_env.tasks.set_slot(task_id, 0)
+    engine_env.tasks.set_wait_reason(task_id, None)
+    engine_env.tasks.apply_transition(
+        task_id, Transition.stay(queued, step=queued.step, status=Status.RUNNING)
+    )
+    flow_env = build_flow(engine_env, settings, clock=clock)
+    second_flow = asyncio.create_task(flow_env.flow.run(task_id))
+    await _drive(second_flow, clock, engine_env)
+
+    requeued = engine_env.tasks.require(task_id)
+    assert requeued.status is Status.QUEUED
+    assert requeued.wait_reason == WaitReason.QUOTA.value
+    assert requeued.slot is None
+    assert not fetch_open_escalations(engine_env.connection)
+    wait_events = EventLog(engine_env.connection, clock).since(
+        0, task_id=task_id, kinds=[EventKind.QUOTA_WAIT]
+    )
+    assert len(wait_events) == 2

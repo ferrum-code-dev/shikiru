@@ -7,6 +7,7 @@ import pytest
 
 from shikiru.dashboard.contract import TaskBrowserFilter
 from shikiru.domain.events import EventKind
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.steps import Step, Transition
 from shikiru.domain.tasks import Mode, Role, Status
 from shikiru.operator.queries import OperatorQueries
@@ -15,6 +16,7 @@ from shikiru.store.tasks import TaskStore
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.dashboard import widget_context
+from tests.support.factories import make_settings
 from tests.support.store import seed_task
 
 if TYPE_CHECKING:
@@ -175,6 +177,8 @@ async def test_integrate_acting_role_follows_the_running_turn(
         max_parallel=2,
         pr_check_max_attempts=3,
         clock=clock,
+        settings=make_settings(),
+        quota_scope_of=agent_scope,
     )
     assert detail is not None
     active_panel_roles = [panel.role for panel in detail.progress.panels if panel.role is not None]

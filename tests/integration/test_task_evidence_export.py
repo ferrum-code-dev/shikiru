@@ -22,6 +22,7 @@ from shikiru.agents.contracts import (
 )
 from shikiru.dashboard.contract import PaletteRequest
 from shikiru.domain.events import EventKind
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.reports import (
     FACTS_FILENAME,
     REPORT_FILENAME,
@@ -55,7 +56,7 @@ from tests.support.cells import rendered_select_label
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.dashboard import focus, is_clickable
-from tests.support.factories import IMPLEMENTER_RUNGS, LEADER_RUNG, LEADER_RUNG_2
+from tests.support.factories import IMPLEMENTER_RUNGS, LEADER_RUNG, LEADER_RUNG_2, make_settings
 from tests.support.store import seed_task
 from tests.support.waiting import ACTION_CONFIRMATION_SECONDS, wait_until
 
@@ -107,6 +108,8 @@ def _queries(
         max_parallel=2,
         pr_check_max_attempts=3,
         clock=clock,
+        settings=make_settings(),
+        quota_scope_of=agent_scope,
     )
 
 

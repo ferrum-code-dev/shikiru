@@ -15,6 +15,7 @@ from shikiru.domain.recovery import (
     NextRung,
     ProtocolError,
     RecoveryPolicy,
+    RequeueForQuota,
     ResumeTurn,
     RetryTurn,
     Stalled,
@@ -41,6 +42,7 @@ def _policy(
     unavailable_multiplier: float = _DEFAULT_RETRIES.unavailable_multiplier,
     unavailable_max_seconds: float = _DEFAULT_RETRIES.unavailable_max_seconds,
     unavailable_max_retries: int = _DEFAULT_RETRIES.unavailable_max_retries,
+    quota_wait_exhausted: bool = False,
 ) -> RecoveryPolicy:
     return RecoveryPolicy(
         now=now,
@@ -51,6 +53,7 @@ def _policy(
         unavailable_multiplier=unavailable_multiplier,
         unavailable_max_seconds=unavailable_max_seconds,
         unavailable_max_retries=unavailable_max_retries,
+        quota_wait_exhausted=quota_wait_exhausted,
     )
 
 
@@ -83,7 +86,28 @@ def _policy(
             _NOW + timedelta(hours=9),
             _policy(),
             TurnCounters(),
-            Escalate(EscalationReason.QUOTA_EXHAUSTED),
+            RequeueForQuota(_NOW + timedelta(hours=9) + QUOTA_MARGIN),
+        ),
+        (
+            FailureKind.QUOTA,
+            _NOW + timedelta(minutes=10),
+            _policy(quota_wait_exhausted=True),
+            TurnCounters(),
+            RequeueForQuota(_NOW + timedelta(minutes=10) + QUOTA_MARGIN),
+        ),
+        (
+            FailureKind.QUOTA,
+            _NOW + timedelta(minutes=10),
+            _policy(quota_wait_exhausted=True, has_next_rung_different_agent=True),
+            TurnCounters(),
+            NextRung(different_agent=True),
+        ),
+        (
+            FailureKind.QUOTA,
+            None,
+            _policy(max_quota_wait=timedelta(seconds=300)),
+            TurnCounters(),
+            RequeueForQuota(_NOW + QUOTA_PROBE),
         ),
         (
             FailureKind.UNAVAILABLE,
@@ -139,7 +163,10 @@ def _policy(
         "quota-reset-margin",
         "quota-unknown-reset",
         "quota-next-agent",
-        "quota-exhausted",
+        "quota-requeues-beyond-limit",
+        "quota-wait-exhausted-requeues",
+        "quota-wait-exhausted-switches",
+        "quota-unknown-reset-beyond-limit-requeues",
         "unavailable-backoff",
         "unavailable-next-rung",
         "auth-escalates",

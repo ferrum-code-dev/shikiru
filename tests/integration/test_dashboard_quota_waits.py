@@ -56,10 +56,11 @@ UNRELATED_AGENT = "gemini"
 EXPIRED_UNTIL = START + timedelta(minutes=1)
 EXPIRED_WAIT_SECONDS = 120
 AFTER_ALL_BLOCKS_SECONDS = 41 * 60
-RUNNING_WAIT_ELAPSED_SECONDS = 60 * 60
-EXTENDED_PAST_BUDGET_UNTIL = START + timedelta(hours=8, minutes=30)
-EXTENDED_WITHIN_BUDGET_UNTIL = START + timedelta(hours=2)
-ESCALATES_AT_LIMIT = "Escalates at max_quota_wait"
+RUNNING_WAIT_ELAPSED_SECONDS = 60
+WITHIN_LIMIT_RESET = START + timedelta(minutes=2)
+EXTENDED_PAST_BUDGET_UNTIL = START + timedelta(minutes=20)
+EXTENDED_WITHIN_BUDGET_UNTIL = START + timedelta(minutes=3)
+QUEUES_AT_LIMIT = "Queues and waits for reset"
 WITHIN_LIMIT = "the block lifts within max_quota_wait"
 QUOTA_MARKER = f"{GLYPH_QUOTA} quota"
 REROUTING_CONFIG = """
@@ -118,7 +119,13 @@ def _seed_queued_task(
     return task.id
 
 
-def _seed_running_quota_wait(connection: Connection, clock: FakeClock, project_dir: Path) -> str:
+def _seed_running_quota_wait(
+    connection: Connection,
+    clock: FakeClock,
+    project_dir: Path,
+    *,
+    until: datetime = LEADER_BLOCK_UNTIL,
+) -> str:
     leader_rung = load_settings(project_dir).roles.leader.ladder[0]
     store = TaskStore(connection, clock)
     task = seed_task(connection, clock, title="Plan under quota", mode=Mode.PLAN)
@@ -130,7 +137,7 @@ def _seed_running_quota_wait(connection: Connection, clock: FakeClock, project_d
         task,
         role=Role.LEADER,
         rung=leader_rung,
-        until=LEADER_BLOCK_UNTIL,
+        until=until,
     )
     return task.id
 
@@ -182,6 +189,7 @@ async def test_queued_task_waiting_on_quota_is_marked_in_amber_while_its_leader_
         text = await _task_row_text(widget, task_id)
 
         assert QUOTA_MARKER in text
+        assert f"waiting: {_leader_agent(project_dir)} quota · retry at {LEADER_RESET}" in text
         assert set(foregrounds(await _task_row(widget, task_id), QUOTA_MARKER)) == {AMBER}
 
 
@@ -199,6 +207,7 @@ async def test_running_task_in_a_mid_turn_quota_wait_is_marked_in_the_task_list(
         text = await _task_row_text(widget, task_id)
 
         assert QUOTA_MARKER in text
+        assert f"waiting: {_leader_agent(project_dir)} quota · retry at {LEADER_RESET}" in text
 
 
 @pytest.mark.parametrize(
@@ -500,7 +509,7 @@ async def test_task_details_name_the_blocked_agent_and_reset_time_under_the_bloc
     [
         pytest.param(START + timedelta(hours=9), False, True, id="beyond-limit-another-agent-free"),
         pytest.param(START + timedelta(hours=9), True, False, id="beyond-limit-no-agent-free"),
-        pytest.param(LEADER_BLOCK_UNTIL, False, False, id="within-limit"),
+        pytest.param(WITHIN_LIMIT_RESET, False, False, id="within-limit"),
     ],
 )
 async def test_task_details_say_whether_a_quota_wait_moves_the_task_to_another_agent_first(
@@ -541,7 +550,7 @@ async def test_task_details_say_whether_a_quota_wait_moves_the_task_to_another_a
         pytest.param(
             False,
             EXTENDED_PAST_BUDGET_UNTIL,
-            ESCALATES_AT_LIMIT,
+            QUEUES_AT_LIMIT,
             id="past-budget-no-other-agent",
         ),
         pytest.param(
@@ -565,7 +574,7 @@ async def test_a_block_extended_during_a_running_wait_is_judged_against_the_wait
     if reroutes:
         (project_dir / ".shikiru" / "config.toml").write_text(REROUTING_CONFIG)
     clock = FakeClock(START)
-    task_id = _seed_running_quota_wait(connection, clock, project_dir)
+    task_id = _seed_running_quota_wait(connection, clock, project_dir, until=WITHIN_LIMIT_RESET)
     QuotaStore(connection).block(_leader_agent(project_dir), extended_until, "quota", LONG_AGO)
     clock.advance(RUNNING_WAIT_ELAPSED_SECONDS)
     views = state_views(reader, project_dir, clock, StubServices())

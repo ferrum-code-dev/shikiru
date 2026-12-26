@@ -28,6 +28,7 @@ from shikiru.dashboard.contract import (
 from shikiru.dashboard.help_keys import HelpAvailability, HelpTab, help_groups
 from shikiru.dashboard.palette import PaletteScreen
 from shikiru.domain.commands import Stop
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.steps import first_step
 from shikiru.domain.tasks import Hold, Mode, Role, Task
 from shikiru.operator.commands import OperatorCommands
@@ -707,6 +708,8 @@ async def test_ctrl_p_pushes_the_shared_operator_palette(
         max_parallel=settings.orchestration.max_parallel,
         pr_check_max_attempts=settings.orchestration.pr_check_max_attempts,
         clock=clock,
+        settings=settings,
+        quota_scope_of=agent_scope,
     )
     opened: list[str] = []
     app_instance: DashboardApp | None = None

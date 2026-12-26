@@ -14,6 +14,7 @@ from shikiru.dashboard.detail import TASK_DETAIL_BODY, TaskDetailBody
 from shikiru.dashboard.help_keys import HelpTab
 from shikiru.domain.escalation import options_for
 from shikiru.domain.events import EventKind
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import EscalationReason, Mode, Status
 from shikiru.operator.commands import OperatorCommands
@@ -143,6 +144,8 @@ def _dashboard(
         max_parallel=settings.orchestration.max_parallel,
         pr_check_max_attempts=settings.orchestration.pr_check_max_attempts,
         clock=clock,
+        settings=settings,
+        quota_scope_of=agent_scope,
     )
 
     async def open_palette(action: str) -> None:

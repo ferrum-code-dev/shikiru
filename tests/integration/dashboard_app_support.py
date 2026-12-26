@@ -35,6 +35,7 @@ from shikiru.dashboard.contract import (
 )
 from shikiru.dashboard.detail import TASK_DETAIL_IDENTITY
 from shikiru.dashboard.palette import PaletteScreen
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.tasks import Role, Task
 from shikiru.operator.commands import OperatorCommands
 from shikiru.operator.queries import OperatorQueries
@@ -230,6 +231,8 @@ def palette_screen_for_app(
         max_parallel=settings.orchestration.max_parallel,
         pr_check_max_attempts=settings.orchestration.pr_check_max_attempts,
         clock=clock,
+        settings=settings,
+        quota_scope_of=agent_scope,
     )
     request = request or PaletteRequest()
     remember = None if drafts_from is None else drafts_from.remember_contextual_palette_draft

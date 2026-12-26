@@ -23,6 +23,7 @@ from shikiru.domain.commands import (
 from shikiru.domain.engine_uptime import ENGINE_PID_FIELD, ENGINE_PROCESS_STARTED_AT_FIELD
 from shikiru.domain.escalation import RESOLUTION_CONSEQUENCES
 from shikiru.domain.events import EventKind
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.reports import ConsultAnswer
 from shikiru.domain.steps import Transition, first_step
 from shikiru.domain.tasks import EscalationReason, Hold, RepoState, Role, Status, Step
@@ -48,7 +49,7 @@ from shikiru.workspace.reports import InvalidTurnReportError
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.escalations import seed_escalation
-from tests.support.factories import LEADER_RUNG, LEADER_RUNG_2
+from tests.support.factories import LEADER_RUNG, LEADER_RUNG_2, make_settings
 from tests.support.render import plain_text, task_text
 from tests.support.store import seed_task
 from tests.support.waiting import scaled, wait_until
@@ -153,6 +154,8 @@ def _queries(
         max_parallel=2,
         pr_check_max_attempts=3,
         clock=clock or FakeClock(START),
+        settings=make_settings(),
+        quota_scope_of=agent_scope,
     )
 
 

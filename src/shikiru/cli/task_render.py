@@ -13,6 +13,7 @@ from shikiru.ui.tokens import PRIMARY_TEXT_COLOR, SECONDARY_TEXT_COLOR
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from datetime import datetime
 
     from rich.console import RenderableType
 
@@ -24,7 +25,9 @@ STATE_COLUMN = "State"
 TITLE_COLUMN = "Title"
 
 
-def task_list_renderable(tasks: Sequence[TaskSummary]) -> RenderableType:
+def task_list_renderable(
+    tasks: Sequence[TaskSummary], *, now: datetime | None = None
+) -> RenderableType:
     """Render tasks as a table of ID, state and title, or say that none were found."""
     if not tasks:
         return Text(NO_TASKS_MESSAGE, style=SECONDARY_TEXT_COLOR)
@@ -33,7 +36,7 @@ def task_list_renderable(tasks: Sequence[TaskSummary]) -> RenderableType:
     table.add_column(STATE_COLUMN, no_wrap=True)
     table.add_column(TITLE_COLUMN, overflow="fold")
     for task in tasks:
-        state, state_color = task_state(task)
+        state, state_color = task_state(task, now=now)
         table.add_row(
             Text(task.id, style=BOLD_PRIMARY),
             Text(state, style=state_color),

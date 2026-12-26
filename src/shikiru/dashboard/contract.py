@@ -391,6 +391,7 @@ class TaskBrowserRow:
     requeued_age: str | None = None
     agent_processing: bool = False
     quota_wait: bool = False
+    quota_wait_text: str | None = None
 
 
 @dataclass(frozen=True)

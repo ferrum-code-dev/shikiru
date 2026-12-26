@@ -678,6 +678,10 @@ def build_operator(
         max_parallel=resolved_settings.orchestration.max_parallel,
         pr_check_max_attempts=resolved_settings.orchestration.pr_check_max_attempts,
         clock=resolved_clock,
+        settings=resolved_settings,
+        quota_scope_of=QuotaScopes(
+            AgentPool(AgentRegistry().create, SubprocessRunner(), resolved_settings, resolved_clock)
+        ).of,
     )
     commands = OperatorCommands(
         command_queue,

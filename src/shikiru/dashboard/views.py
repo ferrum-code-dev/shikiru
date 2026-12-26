@@ -94,6 +94,7 @@ from shikiru.domain.quota_waits import (
     engine_retry_note,
     next_quota_reload,
     quota_banner,
+    quota_retry_description,
     quota_wait_description,
 )
 from shikiru.domain.reports import (
@@ -232,6 +233,7 @@ _ACTIVITY_KINDS = (
     EventKind.HELPER_ACTION,
     EventKind.RUNG_CHANGED,
     EventKind.QUOTA_BLOCKED,
+    EventKind.QUOTA_WAIT,
     EventKind.QUOTA_CLEARED,
     EventKind.SCOPE_CHANGE,
     EventKind.HOLD_SET,
@@ -279,7 +281,7 @@ _RESOURCE_SAMPLE_DISCLAIMER = "The dashboard sample is separate from the schedul
 _QUOTA_HEADLINE = "Waiting on quota"
 _QUOTA_REROUTED = "Moves to another agent first, as the wait exceeds max_quota_wait."
 _QUOTA_WAITS_NO_OTHER_AGENT = "Waits for reset; no other agent is free to take it."
-_QUOTA_ESCALATES_AT_LIMIT = "Escalates at max_quota_wait; no other agent is free to take it."
+_QUOTA_QUEUES_AT_LIMIT = "Queues and waits for reset; no other agent is free to take it."
 _QUOTA_WAITS_WITHIN_LIMIT = "Waits for reset; the block lifts within max_quota_wait."
 _PR_HEADLINE = "Waiting on pull request"
 _PR_NO_EVENT = "No recorded pull-request event is available."
@@ -916,6 +918,7 @@ class StateDashboardViews:
         group_label = None
         if task_filter is TaskBrowserFilter.WAITING:
             group_label = "Queued" if task.status is Status.QUEUED else "Started waiting"
+        quota_wait_text = self._task_quota_wait_text(task, now) if quota_wait else None
         return TaskBrowserRow(
             task_id=task.id,
             title=task.title,
@@ -936,7 +939,18 @@ class StateDashboardViews:
                 task.id in agent_processing_ids and not open_decision and not diagnosed_stall
             ),
             quota_wait=quota_wait,
+            quota_wait_text=quota_wait_text,
         )
+
+    def _task_quota_wait_text(self, task: Task, now: datetime) -> str | None:
+        if task.status is Status.QUEUED:
+            block = self._queued_quota_block(task, now)
+        else:
+            running_wait = self._running_quota_wait(task, now)
+            block = None if running_wait is None else running_wait.block
+        if block is None:
+            return None
+        return quota_retry_description(block.scope, to_local(block.until), to_local(now))
 
     def escalations(self) -> list[EscalationPanelView]:
         """Build every durable open decision, retaining its row when evidence is unreadable."""
@@ -1527,7 +1541,7 @@ class StateDashboardViews:
                 blocked_scopes,
                 scope_of=self._quota_scope_of,
             ),
-            exhausted_text=_QUOTA_ESCALATES_AT_LIMIT,
+            exhausted_text=_QUOTA_QUEUES_AT_LIMIT,
         )
 
     def _running_quota_wait(self, task: Task, now: datetime) -> _RunningQuotaWait | None:

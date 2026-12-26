@@ -352,6 +352,7 @@ def state_views(
 ) -> StateDashboardViews:
     live_settings = _live_settings(reader, project_dir, settings)
     settings = live_settings.current()
+    quota_scope_of = QuotaScopes(live_agent_pool(clock, settings)).of
     return StateDashboardViews(
         reader,
         focus_task=focus_task,
@@ -365,6 +366,8 @@ def state_views(
             max_parallel=settings.orchestration.max_parallel,
             pr_check_max_attempts=settings.orchestration.pr_check_max_attempts,
             clock=clock,
+            settings=settings,
+            quota_scope_of=quota_scope_of,
         ),
         clock=clock,
         motion=DashboardMotion(
@@ -375,7 +378,7 @@ def state_views(
         ),
         work=live_work_service(clock, settings),
         agent_limits=live_agent_limits(clock, settings),
-        quota_scope_of=QuotaScopes(live_agent_pool(clock, settings)).of,
+        quota_scope_of=quota_scope_of,
     )
 
 

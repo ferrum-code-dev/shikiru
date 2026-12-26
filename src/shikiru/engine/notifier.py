@@ -21,6 +21,7 @@ _NOTIFIABLE = frozenset(
         EventKind.TASK_DONE,
         EventKind.ENGINE_FAULT,
         EventKind.INTEGRATION_WAITING,
+        EventKind.QUOTA_WAIT,
         EventKind.TAKEOVER_LOST,
     }
 )

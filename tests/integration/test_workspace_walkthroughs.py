@@ -34,6 +34,7 @@ from shikiru.domain.commands import (
     TakeOver,
 )
 from shikiru.domain.events import EventKind
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.steps import CONSULT_LIMIT
 from shikiru.domain.tasks import Hold, Mode, Role, Status, StatusReason, Step
 from shikiru.engine.daemon import Engine, engine_is_running
@@ -293,6 +294,8 @@ async def _runtime(project_root: Path, tmux_server: TmuxServer) -> WorkspaceRunt
         max_parallel=settings.orchestration.max_parallel,
         pr_check_max_attempts=settings.orchestration.pr_check_max_attempts,
         clock=clock,
+        settings=settings,
+        quota_scope_of=agent_scope,
     )
     commands = OperatorCommands(queue, clock, engine_up=engine_is_up)
     exporter = TaskEvidenceExporter(queries, LocalEvidenceWriter(project_root), clock)
