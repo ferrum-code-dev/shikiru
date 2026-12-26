@@ -66,6 +66,7 @@ def move_up(
     different_agent: bool = False,
     blocked_scopes: frozenset[str] = frozenset(),
     allow_earlier: bool = True,
+    respect_override: bool = False,
     scope_of: Callable[[Rung], str] = agent_scope,
 ) -> RungMove | None:
     """Advance `role` one rung up its ladder from the rung currently resolved by `pick_rung`.
@@ -75,7 +76,8 @@ def move_up(
     agent too. Moving up clears `role`'s override as observed in `task`: an automatic move replaces
     a manual pin, since keeping it would make the move a no-op and could loop recovery on a
     blocked agent. The store clears it only while it still equals that observed rung, so a pin the
-    operator set since survives.
+    operator set since survives. When `respect_override=True` and `role` has a manual override,
+    no automatic move happens and `None` is returned so the task waits on the pinned rung.
     For the Implementer, `rejections_on_rung` also resets, since it counts rework at one rung.
     A rung whose quota scope `blocked_scopes` holds for is skipped (see `covers`), and so is
     every rung of an agent named there. `scope_of` gives each rung's quota scope.
@@ -89,6 +91,8 @@ def move_up(
     Returns `None` once no rung satisfies the constraints; the caller then keeps the task on its
     current rung.
     """
+    if respect_override and role in task.overrides:
+        return None
     ladder = _ladder_for(role, task, settings)
     current_scope = scope_of(pick_rung(task, role, settings))
     current_index = task.rung_index.get(role, 0)

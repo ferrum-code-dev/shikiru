@@ -47,6 +47,8 @@ from shikiru.domain.escalation import RESOLUTION_CONSEQUENCES, EscalationStatus
 from shikiru.domain.escalation_evidence import parse_escalation_packet
 from shikiru.domain.events import Event, EventKind
 from shikiru.domain.faults import FAULT_EVENT_KINDS, FaultStreak, open_fault_streaks
+from shikiru.domain.quota_scopes import agent_scope
+from shikiru.domain.quota_waits import current_turn_quota_wait
 from shikiru.domain.reports import (
     FACTS_FILENAME,
     HELPER_REPORT_FILENAME,
@@ -58,7 +60,13 @@ from shikiru.domain.reports import (
     ReportKind,
 )
 from shikiru.domain.runs import Run, RunStatus, has_positive_token_evidence
-from shikiru.domain.scheduling import dispatch_sort_key, occupied_slot_ids
+from shikiru.domain.scheduling import (
+    WaitReason,
+    dispatch_sort_key,
+    occupied_slot_ids,
+    quota_blocking_scope,
+    task_scopes,
+)
 from shikiru.domain.status_tasks import select_human_status_tasks
 from shikiru.domain.steps import TURN_LIFECYCLE_KINDS, acting_role
 from shikiru.domain.tasks import ACTIVE_STATUSES, Role, Status, Task
@@ -112,10 +120,13 @@ from shikiru.workspace.reports import (
 )
 
 if TYPE_CHECKING:
+    from shikiru.agents.contracts import Rung
     from shikiru.clock import Clock
+    from shikiru.config.settings import Settings
     from shikiru.domain.escalation_evidence import EscalationPacket
     from shikiru.process import ProcessIdentity
     from shikiru.store.commands import StoredCommand
+    from shikiru.store.quotas import AgentBlock
     from shikiru.store.reader import StateReader
     from shikiru.store.tasks import TaskRelationships
 
@@ -261,9 +272,17 @@ class TaskSummary(OperatorView):
     slot: int | None
     parent_id: str | None
     summary: str | None
+    quota_wait_scope: str | None = None
+    quota_wait_until: datetime | None = None
 
     @classmethod
-    def from_task(cls, task: Task) -> TaskSummary:
+    def from_task(
+        cls,
+        task: Task,
+        *,
+        quota_wait_scope: str | None = None,
+        quota_wait_until: datetime | None = None,
+    ) -> TaskSummary:
         return cls(
             id=task.id,
             title=task.title,
@@ -275,6 +294,8 @@ class TaskSummary(OperatorView):
             slot=task.slot,
             parent_id=task.parent_id,
             summary=task.summary,
+            quota_wait_scope=quota_wait_scope,
+            quota_wait_until=quota_wait_until,
         )
 
 
@@ -343,6 +364,8 @@ class TaskDetail(OperatorView):
     branches: list[str] = Field(default_factory=list)
     sessions: list[Run] = Field(default_factory=list)
     check_repair: CheckRepairView | None = None
+    quota_wait_scope: str | None = None
+    quota_wait_until: datetime | None = None
 
 
 type TaskStaticFileEvidence = tuple[
@@ -513,6 +536,8 @@ class OperatorQueries:
         max_parallel: int,
         pr_check_max_attempts: int,
         clock: Clock,
+        settings: Settings | None = None,
+        quota_scope_of: Callable[[Rung], str] = agent_scope,
     ) -> None:
         """Use `reader` and `engine_up` for the operator's read boundaries."""
         self._reader = reader
@@ -523,8 +548,14 @@ class OperatorQueries:
         self._max_parallel = max_parallel
         self._pr_check_max_attempts = pr_check_max_attempts
         self._clock = clock
+        self._settings = settings
+        self._quota_scope_of = quota_scope_of
         self._task_detail_file_cache: TaskFileCache | None = None
         self._escalation_packet_cache: dict[Path, PacketFileCache] = {}
+
+    def now(self) -> datetime:
+        """Return the current timestamp from the injected clock."""
+        return self._clock.now()
 
     def status(self, task_id: str | None = None) -> StatusView:
         """Return the global status view, optionally including one task's detail."""
@@ -536,23 +567,35 @@ class OperatorQueries:
         tasks = self._reader.list_tasks()
         if task_id is not None and not any(task.id == task_id for task in tasks):
             raise TaskNotFoundError(task_id, self._project_root)
-        status = self._build_status_view(tasks, task_id, human_task_detail=True)
+        now = self._clock.now()
+        active_blocks = self._active_blocks(now)
+        status = self._build_status_view(
+            tasks, task_id, human_task_detail=True, active_blocks=active_blocks
+        )
         task_rows = (
-            tuple(TaskSummary.from_task(task) for task in select_human_status_tasks(tasks))
+            tuple(
+                self._task_summary(task, active_blocks) for task in select_human_status_tasks(tasks)
+            )
             if status.task is None
             else ()
         )
-        return HumanStatusView(status=status, task_rows=task_rows, now=self._clock.now())
+        return HumanStatusView(status=status, task_rows=task_rows, now=now)
 
     def _build_status_view(
-        self, tasks: list[Task], task_id: str | None, *, human_task_detail: bool = False
+        self,
+        tasks: list[Task],
+        task_id: str | None,
+        *,
+        human_task_detail: bool = False,
+        active_blocks: dict[str, AgentBlock] | None = None,
     ) -> StatusView:
+        blocks = self._active_blocks(self._clock.now()) if active_blocks is None else active_blocks
         queued_tasks = sorted(
             (task for task in tasks if task.status is Status.QUEUED), key=dispatch_sort_key
         )
-        summaries = [TaskSummary.from_task(task) for task in tasks]
+        summaries = [self._task_summary(task, blocks) for task in tasks]
         active = [summary for summary in summaries if summary.status in ACTIVE_STATUSES]
-        queued = [TaskSummary.from_task(task) for task in queued_tasks]
+        queued = [self._task_summary(task, blocks) for task in queued_tasks]
         open_escalations = self.list_escalations()
         usage, quotas = self.usage_and_quotas()
         task_detail = (
@@ -657,6 +700,9 @@ class OperatorQueries:
                 evidence_errors.extend(turn_errors)
             recorded_facts, facts_turn, fact_errors = _task_facts(turn_dirs)
             evidence_errors.extend(fact_errors)
+        quota_scope, quota_until = self._quota_wait_for(
+            task, self._active_blocks(self._clock.now())
+        )
         return TaskDetail(
             task=task,
             events=self._reader.events_since(0, task_id=task_id),
@@ -667,6 +713,8 @@ class OperatorQueries:
             branches=[task.repo.branch] if task.repo is not None else [],
             sessions=runs,
             check_repair=self.check_repair(task_id),
+            quota_wait_scope=quota_scope,
+            quota_wait_until=quota_until,
         )
 
     def engine_is_up(self) -> bool:
@@ -746,7 +794,41 @@ class OperatorQueries:
 
     def list_tasks(self, *, statuses: Sequence[Status] | None = None) -> list[TaskSummary]:
         """Return task summaries ordered by their allocated task sequence."""
-        return [TaskSummary.from_task(task) for task in self._reader.list_tasks(statuses=statuses)]
+        blocks = self._active_blocks(self._clock.now())
+        return [
+            self._task_summary(task, blocks) for task in self._reader.list_tasks(statuses=statuses)
+        ]
+
+    def _active_blocks(self, now: datetime) -> dict[str, AgentBlock]:
+        return {block.scope: block for block in self._reader.active_agent_blocks(now)}
+
+    def _task_summary(self, task: Task, active_blocks: dict[str, AgentBlock]) -> TaskSummary:
+        scope, until = self._quota_wait_for(task, active_blocks)
+        return TaskSummary.from_task(task, quota_wait_scope=scope, quota_wait_until=until)
+
+    def _quota_wait_for(
+        self, task: Task, active_blocks: dict[str, AgentBlock]
+    ) -> tuple[str | None, datetime | None]:
+        if not active_blocks:
+            return None, None
+        if task.status is Status.QUEUED and task.wait_reason == WaitReason.QUOTA.value:
+            if self._settings is not None:
+                deadlines = {name: block.until for name, block in active_blocks.items()}
+                scope = quota_blocking_scope(
+                    task_scopes(task, self._settings, self._quota_scope_of), deadlines
+                )
+                return (scope, active_blocks[scope].until) if scope is not None else (None, None)
+            if len(active_blocks) == 1:
+                block = next(iter(active_blocks.values()))
+                return block.scope, block.until
+            return None, None
+        if task.status in (Status.RUNNING, Status.INTEGRATING) and task.step is not None:
+            turn_wait = current_turn_quota_wait(task, self._reader.latest_events)
+            if turn_wait is not None and turn_wait.scope is not None:
+                block = active_blocks.get(turn_wait.scope)
+                if block is not None:
+                    return block.scope, block.until
+        return None, None
 
     def command_history(
         self,
@@ -833,6 +915,9 @@ class OperatorQueries:
         if task is None:
             return None
         runs = self._reader.list_runs(task_id)
+        quota_scope, quota_until = self._quota_wait_for(
+            task, self._active_blocks(self._clock.now())
+        )
         return TaskDetail(
             task=task,
             events=self._reader.events_since(0, task_id=task_id),
@@ -840,6 +925,8 @@ class OperatorQueries:
             branches=[task.repo.branch] if task.repo is not None else [],
             sessions=runs,
             check_repair=self.check_repair(task_id),
+            quota_wait_scope=quota_scope,
+            quota_wait_until=quota_until,
         )
 
     async def get_task_detail(self, task_id: str) -> TaskDetail | None:

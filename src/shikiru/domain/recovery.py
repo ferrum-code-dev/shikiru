@@ -86,6 +86,13 @@ class WaitForQuota:
 
 
 @dataclass(frozen=True)
+class RequeueForQuota:
+    """Queue the task until `until` and free its slot, keeping its step and worktree."""
+
+    until: datetime
+
+
+@dataclass(frozen=True)
 class Backoff:
     """Retry the same rung after `delay`."""
 
@@ -116,7 +123,7 @@ class Escalate:
     reason: EscalationReason
 
 
-Action = WaitForQuota | Backoff | NextRung | ResumeTurn | RetryTurn | Escalate
+Action = WaitForQuota | RequeueForQuota | Backoff | NextRung | ResumeTurn | RetryTurn | Escalate
 
 
 def quota_block_until(resets_at: datetime | None, now: datetime) -> datetime:
@@ -139,16 +146,12 @@ def with_known_quota_reset(
 
 
 def _quota_action(resets_at: datetime | None, policy: RecoveryPolicy) -> Action:
-    if policy.quota_wait_exhausted:
-        if policy.has_next_rung_different_agent:
-            return NextRung(different_agent=True)
-        return Escalate(EscalationReason.QUOTA_EXHAUSTED)
     until = quota_block_until(resets_at, policy.now)
-    if until - policy.now > policy.max_quota_wait:
-        if policy.has_next_rung_different_agent:
-            return NextRung(different_agent=True)
-        return Escalate(EscalationReason.QUOTA_EXHAUSTED)
-    return WaitForQuota(until=until)
+    if not policy.quota_wait_exhausted and until - policy.now <= policy.max_quota_wait:
+        return WaitForQuota(until=until)
+    if policy.has_next_rung_different_agent:
+        return NextRung(different_agent=True)
+    return RequeueForQuota(until=until)
 
 
 def _decide_unavailable(counters: TurnCounters, policy: RecoveryPolicy) -> Action:

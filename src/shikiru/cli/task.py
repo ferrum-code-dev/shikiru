@@ -82,7 +82,7 @@ def _list_tasks(services: OperatorServices, state: CliState, statuses: Sequence[
     if state.json_output:
         typer.echo(json.dumps([task.model_dump(mode="json") for task in tasks]))
     else:
-        human_console().print(task_list_renderable(tasks))
+        human_console().print(task_list_renderable(tasks, now=services.queries.now()))
 
 
 def _show_task(services: OperatorServices, state: CliState, task_id: str, root: Path) -> None:
@@ -92,11 +92,12 @@ def _show_task(services: OperatorServices, state: CliState, task_id: str, root: 
             raise TaskNotFoundError(task_id, root)
         emit_value(state, detail, "")
         return
-    view = services.queries.human_status(task_id).status
+    human = services.queries.human_status(task_id)
+    view = human.status
     if view.task is None:
         raise TaskNotFoundError(task_id, root)
     console = human_console()
-    console.print(task_renderable(view.task, view.escalations, width=console.width))
+    console.print(task_renderable(view.task, view.escalations, width=console.width, now=human.now))
 
 
 def task_command(

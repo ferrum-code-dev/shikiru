@@ -132,6 +132,8 @@ class TurnLoop:
                     current, transition, None, result=result, role=role
                 )
                 return TurnsStopped(escalated, counters)
+            if recovery.requeued:
+                return TurnsStopped(current, counters)
             if recovery.execution is not None:
                 execution = recovery.execution
                 continue

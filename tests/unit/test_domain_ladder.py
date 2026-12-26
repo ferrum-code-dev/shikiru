@@ -266,3 +266,16 @@ def test_counter_resets_zero_only_their_own_field(
     for other in ("rejections_on_rung", "consults", "conflict_rounds"):
         if other != field:
             assert getattr(result, other) == getattr(counters, other)
+
+
+def test_move_up_respects_manual_override_when_requested() -> None:
+    task = make_task(
+        rung_index={Role.IMPLEMENTER: 0},
+        overrides={Role.IMPLEMENTER: _ACTIVE_OVERRIDE},
+    )
+
+    assert (
+        move_up(task, Role.IMPLEMENTER, _SETTINGS, different_agent=True, respect_override=True)
+        is None
+    )
+    assert move_up(task, Role.IMPLEMENTER, _SETTINGS, different_agent=True) is not None

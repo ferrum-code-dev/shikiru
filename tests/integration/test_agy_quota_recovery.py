@@ -23,7 +23,8 @@ from shikiru.config.loader import load_settings
 from shikiru.domain.ladder import pick_rung
 from shikiru.domain.recovery import QUOTA_MARGIN, Failed, TurnCounters
 from shikiru.domain.reports import ReportKind
-from shikiru.domain.tasks import EscalationReason, Role, Step
+from shikiru.domain.scheduling import WaitReason
+from shikiru.domain.tasks import Role, Status, Step
 from shikiru.engine.agents import AgentPool
 from shikiru.engine.quota_scopes import QuotaScopes
 from shikiru.engine.recovery import TurnRecovery
@@ -228,7 +229,10 @@ async def test_exhausting_the_unknown_group_blocks_every_agy_rung(
 
     quotas = QuotaStore(connection)
     assert quotas.block_for(_AGENT_SCOPE) is not None
-    assert step.escalation is EscalationReason.QUOTA_EXHAUSTED
+    assert step.requeued is True
+    assert step.escalation is None
+    assert step.task.status is Status.QUEUED
+    assert step.task.wait_reason == WaitReason.QUOTA.value
     assert quotas.block_for(_CLAUDE_SCOPE) is None
 
 

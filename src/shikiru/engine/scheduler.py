@@ -8,10 +8,12 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+from shikiru.clock import to_local
 from shikiru.domain.events import EventKind
 from shikiru.domain.faults import next_backoff
 from shikiru.domain.ladder import move_up, pick_rung
-from shikiru.domain.quota_scopes import covering_scope, covers
+from shikiru.domain.quota_scopes import agent_of, covering_scope, covers
+from shikiru.domain.quota_waits import quota_wait_notification
 from shikiru.domain.scheduling import (
     Dispatch,
     ReadySchedule,
@@ -19,6 +21,7 @@ from shikiru.domain.scheduling import (
     WaitReason,
     occupied_slot_ids,
     pick_ready,
+    quota_blocking_scope,
     task_scopes,
 )
 from shikiru.domain.steps import Transition
@@ -175,6 +178,7 @@ class Scheduler:
                     self._settings,
                     different_agent=True,
                     blocked_scopes=blocked_scopes,
+                    respect_override=True,
                     scope_of=self._scopes.of,
                 )
                 if move is None:
@@ -223,12 +227,28 @@ class Scheduler:
 
     def _persist_wait_reasons(self, tasks: list[Task], schedule: ReadySchedule) -> None:
         reasons = schedule.wait_reasons
+        now = self._clock.now()
+        deadlines = {block.scope: block.until for block in self._quotas.active_blocks(now)}
         for task in tasks:
             if task.status is not Status.QUEUED:
                 continue
             reason = reasons.get(task.id)
             if task.wait_reason != (reason.value if reason is not None else None):
                 self._tasks.set_wait_reason(task.id, reason)
+                if reason is WaitReason.QUOTA:
+                    self._emit_quota_wait(task, deadlines, now)
+
+    def _emit_quota_wait(self, task: Task, deadlines: dict[str, datetime], now: datetime) -> None:
+        scope = quota_blocking_scope(task_scopes(task, self._settings, self._scopes.of), deadlines)
+        if scope is None:
+            return
+        until = deadlines[scope]
+        self._events.append(
+            EventKind.QUOTA_WAIT,
+            task_id=task.id,
+            message=quota_wait_notification(task.id, to_local(until), to_local(now)),
+            data={"agent": agent_of(scope), "scope": scope, "until": until.isoformat()},
+        )
 
     async def _dispatch(self, task: Task, slot: int) -> bool:
         current = task

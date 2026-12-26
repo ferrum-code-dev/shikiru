@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 RungKey = tuple[str, str]
 
 QUOTA_BLOCKED_PHRASE = "quota blocked until"
+QUOTA_WAIT_NOTIFICATION_PHRASE = "waiting for quota until"
 QUOTA_RETRY_PHRASE = "retry at"
 QUOTA_WORD = "quota"
 ENGINE_RETRY_DIFFERS = "Engine retry differs from the {window} reset."
@@ -102,6 +103,11 @@ def quota_window_label(name: str) -> str:
 def quota_wait_description(agent: str, until: datetime, now: datetime) -> str:
     """Name the blocked `agent` and when its block lifts, in the zone `until` and `now` carry."""
     return f"{agent} {QUOTA_BLOCKED_PHRASE} {quota_reset_clock(until, now)}"
+
+
+def quota_wait_notification(task_id: str, until: datetime, now: datetime) -> str:
+    """Return the notification text for `task_id` queueing behind a quota block."""
+    return f"{task_id} {QUOTA_WAIT_NOTIFICATION_PHRASE} {quota_reset_clock(until, now)}"
 
 
 def quota_banner(description: str, waiting_tasks: int) -> str:

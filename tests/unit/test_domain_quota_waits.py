@@ -22,6 +22,7 @@ from shikiru.domain.quota_waits import (
     quota_clock_text,
     quota_remaining,
     quota_wait_description,
+    quota_wait_notification,
 )
 from shikiru.domain.recovery import QUOTA_MARGIN, QUOTA_PROBE
 from shikiru.domain.tasks import Role, Step
@@ -151,6 +152,29 @@ def test_quota_wait_description_reads_the_reset_in_the_zone_it_is_given(
     until: datetime, now: datetime, expected: str
 ) -> None:
     assert quota_wait_description("claude", until, now) == expected
+
+
+@pytest.mark.parametrize(
+    ("until", "now", "expected"),
+    [
+        pytest.param(
+            datetime(2026, 12, 29, 18, 17, tzinfo=AHEAD_OF_UTC),
+            datetime(2026, 12, 26, 10, 0, tzinfo=AHEAD_OF_UTC),
+            "T-21 waiting for quota until Dec 29 18:17",
+            id="other-local-day",
+        ),
+        pytest.param(
+            datetime(2026, 12, 26, 18, 17, tzinfo=AHEAD_OF_UTC),
+            datetime(2026, 12, 26, 10, 0, tzinfo=AHEAD_OF_UTC),
+            "T-21 waiting for quota until 18:17",
+            id="same-local-day",
+        ),
+    ],
+)
+def test_quota_wait_notification_formats_task_and_reset_clock(
+    until: datetime, now: datetime, expected: str
+) -> None:
+    assert quota_wait_notification("T-21", until, now) == expected
 
 
 @pytest.mark.parametrize(

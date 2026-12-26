@@ -1956,3 +1956,32 @@ async def test_shutdown_ends_a_probe_that_is_still_waiting(
     finally:
         if writer is not None:
             os.close(writer)
+
+
+async def test_scheduler_emits_one_quota_wait_event_per_wait_and_respects_manual_pin(
+    scheduler_env: SchedulerFixture, connection: Connection
+) -> None:
+    task = _submit(connection, scheduler_env.clock, title="pinned behind quota")
+    pinned = scheduler_env.settings.roles.leader.ladder[0]
+    scheduler_env.tasks.apply_transition(
+        task.id,
+        dataclasses.replace(
+            Transition.stay(task, step=task.step, status=task.status),
+            set_overrides={Role.LEADER: pinned},
+        ),
+    )
+    until = scheduler_env.clock.now() + timedelta(hours=3)
+    scheduler_env.quotas.block(pinned.agent, until, "quota", scheduler_env.clock.now())
+
+    await scheduler_env.scheduler.run_once()
+    await scheduler_env.scheduler.run_once()
+
+    stored = scheduler_env.tasks.require(task.id)
+    assert stored.status is Status.QUEUED
+    assert stored.wait_reason == "quota"
+    assert stored.overrides == {Role.LEADER: pinned}
+    events = EventLog(connection, scheduler_env.clock).since(
+        0, task_id=task.id, kinds=[EventKind.QUOTA_WAIT]
+    )
+    assert len(events) == 1
+    assert f"{task.id} waiting for quota until" in events[0].message

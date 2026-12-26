@@ -244,3 +244,46 @@ def test_task_rows_word_each_wait_reason_for_the_operator(
     )
 
     assert expected in output
+
+
+def test_status_and_task_render_show_quota_wake_time() -> None:
+    reset = OBSERVED_AT + timedelta(hours=1, minutes=40)
+    task = TaskSummary(
+        id="T-quota",
+        title="Queued behind quota",
+        status=Status.QUEUED,
+        step=Step.IMPLEMENT.value,
+        priority=0,
+        wait_reason=WaitReason.QUOTA.value,
+        holds=frozenset(),
+        slot=None,
+        parent_id=None,
+        summary=None,
+        quota_wait_scope="agy",
+        quota_wait_until=reset,
+    )
+    view = StatusView(
+        project="demo",
+        engine_up=True,
+        slots=SlotView(active=0, maximum=2),
+        active_tasks=[],
+        queued_tasks=[task],
+        escalations=[],
+        usage=[],
+        quotas={},
+        faults=[],
+        oldest_escalation_age_seconds=None,
+        run_directories=RunDirectoryUsage(directories=0, size_bytes=0),
+    )
+
+    output = plain_text(
+        status_renderable(
+            HumanStatusView(status=view, task_rows=(task,), now=OBSERVED_AT),
+            width=RENDER_WIDTH,
+            uptime_seconds=None,
+            quota_warn_pct=50,
+            quota_alert_pct=90,
+        )
+    )
+
+    assert "waiting: agy quota · retry at " in output

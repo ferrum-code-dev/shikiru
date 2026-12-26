@@ -29,6 +29,7 @@ class EventKind(StrEnum):
     RUNG_CHANGED = auto()
     COMPACTED = auto()
     QUOTA_BLOCKED = auto()
+    QUOTA_WAIT = auto()
     QUOTA_CLEARED = auto()
     VERDICT = auto()
     SCOPE_CHANGE = auto()
