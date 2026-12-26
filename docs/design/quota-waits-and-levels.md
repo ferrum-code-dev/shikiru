@@ -1,4 +1,4 @@
-# Quota parking and implementer levels
+# Quota waits and implementer levels
 
 Status: proposed, not implemented. [design.md](../design.md) describes the current behaviour.
 
@@ -11,18 +11,32 @@ stopped after the quota returns.
 
 The work has two independent steps. A comes first.
 
-## A. Park instead of escalate
+## A. Wait instead of escalate
 
-No configuration change.
+No new configuration key and no new task state.
 
-- **Trigger:** quota leaves no usable agent for the role.
-- **While parked:** the task keeps its worktree and step, frees its slot and shows the wake time.
-- **Wake:** at the earliest reset, or when a probe shows free quota. With an unknown reset, the
-  engine keeps probing.
-- **Refused after wake:** the task parks again.
-- **`max_quota_wait`:** still decides when a ladder moves to another agent. It no longer causes
-  an escalation. A longer park sends one notification.
+- **State:** the task is `queued` with the wait reason `quota`. A running task can return to this
+  state. It keeps its step and worktree and frees its slot.
+- **Wake time:** shown where quota waits already show: task list, task detail, usage banner and
+  `shikiru status`. Example: `waiting: agy quota · retry at 01:40`.
+- **Early wake:** every `quota_refresh.interval_seconds` the engine asks the agent plugin for the
+  current quota. Free quota releases the block. If a plugin cannot report it, the engine retries
+  at the reset time, or after the standard retry delay when the reset is unknown.
+- **Refused after wake:** the task waits again.
+- **Notification:** one message per wait when a task queues because no agent is free, through the
+  tmux message and `notify.command`. Example: `T-21 waiting for quota until Dec 29 18:17`.
 - **Existing quota escalations:** stay open until the Operator resolves them.
+
+### `max_quota_wait`
+
+It has one meaning: how long to wait for the current agent before taking another one. The
+default changes from 8 hours to 5 minutes.
+
+| Situation                              | Result                              |
+|----------------------------------------|-------------------------------------|
+| Reset within `max_quota_wait`          | Wait; keep the slot and the session |
+| Reset later, another agent free        | Switch                              |
+| Reset later, no agent free             | Queue until the earliest reset      |
 
 ## B. Named implementer levels
 
@@ -41,13 +55,19 @@ A level is a pool of interchangeable rungs. The order in the array is the prefer
 - All three levels are required and none can be empty. Otherwise the configuration is invalid.
 - Only the Implementer has levels. The Leader and the Helper keep `ladder`, which for them is
   already a plain fallback list.
+- The wizard screens do not change. `Base` stays required, and Low, Normal and High stay
+  optional. The wizard writes all three levels and fills each blank one from `Base`.
+- `--set` supports `levels`, for example `--set 'roles.implementer.levels.high=[...]'`.
 
 ### Selection
 
 - A task starts at the level of its complexity.
-- Rework raises the level after `escalate_after` rejections.
+- After `escalate_after` rejections, rework goes up one level and skips the current agent, model
+  and effort. At `high`, it takes the next rung in the pool. This keeps escalation when levels
+  hold the same rungs.
 - At step start, the engine takes the first free rung in the level, then in higher levels. It
-  never takes a lower level.
+  never takes a lower level. A rung also counts as free when its reset is within
+  `max_quota_wait`.
 - The task keeps that rung for the step. If the rung fails during the step, the next one is
   chosen in the same order.
 - The task stores its level, not the level it borrowed from.
@@ -59,25 +79,25 @@ Candidates are the rungs of the task's level and of all higher levels.
 
 | Cause over all candidates    | Result           |
 |------------------------------|------------------|
-| Quota                        | Park             |
-| Quota mixed with auth/outage | Park             |
+| Quota                        | Wait             |
+| Quota mixed with auth/outage | Wait             |
 | Auth or outage only          | Escalate as today |
 
 ### Compatibility
 
-- With `levels`, the Implementer's `ladder` and `complexity` ladders are ignored, including
-  `--set` changes to them.
+- With `levels`, the Implementer's `ladder` and `complexity` ladders in the configuration file
+  are ignored. A `--set` of one of them is an error.
 - Without `levels`, behaviour is as today, plus A.
 - `doctor` warns, and does not fail, when the Implementer defines `ladder` or `complexity`
   ladders. The warning also says when they are ignored.
 - A running task stores its level by name. After a project changes to `levels`, running tasks
   start from their complexity level. Promotions from earlier rework are lost once.
 - `init`, the wizard and the dashboard editor write `levels`. They never rewrite an existing
-  configuration on their own.
+  configuration on their own. The editor shows the `normal` level as `Base`.
 
 ## Proposed defaults to confirm
 
-- **Manual rung pin:** if the pinned agent is blocked, the task parks. Today an automatic move
+- **Manual rung pin:** if the pinned agent is blocked, the task waits. Today an automatic move
   drops the pin.
 - **Quota cost:** a low task may borrow from `high`, and so use the quota of the strongest agents.
 
