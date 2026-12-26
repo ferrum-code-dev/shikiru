@@ -18,6 +18,7 @@ from shikiru.domain.commands import (
     RetryResolution,
 )
 from shikiru.domain.escalation import EscalationStatus, options_for
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.reports import EscalationRequest
 from shikiru.domain.reports import Option as AgentOption
 from shikiru.domain.steps import Transition
@@ -35,6 +36,7 @@ from shikiru.store.events import EventLog
 from shikiru.store.runs import RunStore
 from shikiru.store.tasks import TaskStore
 from shikiru.ui.theme import install_theme
+from tests.support.factories import make_settings
 from tests.support.waiting import UI_WAIT_SECONDS, wait_until
 
 if TYPE_CHECKING:
@@ -74,6 +76,8 @@ def operator_services(
         max_parallel=MAX_PARALLEL,
         pr_check_max_attempts=PR_CHECK_MAX_ATTEMPTS,
         clock=clock,
+        settings=make_settings(),
+        quota_scope_of=agent_scope,
     )
     commands = OperatorCommands(
         queue,

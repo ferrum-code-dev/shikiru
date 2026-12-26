@@ -282,6 +282,7 @@ class TurnRecovery:
     async def _requeue_for_quota(
         self, task: Task, step: Step, role: Role, until: datetime
     ) -> RecoveryStep:
+        previous_status = task.status
         self._tasks.set_slot(task.id, None)
         self._tasks.set_wait_reason(task.id, WaitReason.QUOTA)
         transition = Transition.stay(task, step=step, status=Status.QUEUED)
@@ -293,7 +294,12 @@ class TurnRecovery:
             EventKind.QUOTA_WAIT,
             task_id=task.id,
             message=quota_wait_notification(task.id, to_local(until), to_local(now)),
-            data={"agent": agent_of(scope), "scope": scope, "until": until.isoformat()},
+            data={
+                "agent": agent_of(scope),
+                "scope": scope,
+                "until": until.isoformat(),
+                "previous_status": previous_status.value,
+            },
         )
         return RecoveryStep(updated, TurnCounters(), requeued=True)
 

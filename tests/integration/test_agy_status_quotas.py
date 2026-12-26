@@ -26,6 +26,7 @@ from shikiru.agents.contracts import (
 from shikiru.agents.registry import AgentRegistry
 from shikiru.config.loader import load_settings
 from shikiru.domain.events import EventKind
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.tasks import Role
 from shikiru.engine.agents import AgentPool
 from shikiru.engine.monitor import TurnMonitor
@@ -48,6 +49,7 @@ from tests.integration.fake_agy import (
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.engine import NoopPaneDecorator, build_reconciler, create_running_task
+from tests.support.factories import make_settings
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -163,6 +165,8 @@ def _queries_for(reader: StateReader, clock: FakeClock, tmp: Path) -> OperatorQu
         max_parallel=2,
         pr_check_max_attempts=3,
         clock=clock,
+        settings=make_settings(),
+        quota_scope_of=agent_scope,
     )
 
 

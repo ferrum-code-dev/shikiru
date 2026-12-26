@@ -13,6 +13,7 @@ from shikiru.dashboard.briefing_view import Briefing, BriefingHalf, BriefingLayo
 from shikiru.dashboard.details_list_view import DetailsSection, section_headline
 from shikiru.dashboard.fold_bodies import ResultsBody
 from shikiru.domain.check_repair import EXHAUSTION_MARKER, CheckFailure, CheckRepairStage
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.reports import REPORT_KIND_FILENAME, ReportKind
 from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import EscalationReason, Hold, Role, Status
@@ -780,6 +781,8 @@ def _queries(
         max_parallel=2,
         pr_check_max_attempts=pull.settings.orchestration.pr_check_max_attempts,
         clock=engine_env.clock,
+        settings=pull.settings,
+        quota_scope_of=agent_scope,
     )
     return reader, queries
 

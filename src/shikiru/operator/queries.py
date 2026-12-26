@@ -47,7 +47,6 @@ from shikiru.domain.escalation import RESOLUTION_CONSEQUENCES, EscalationStatus
 from shikiru.domain.escalation_evidence import parse_escalation_packet
 from shikiru.domain.events import Event, EventKind
 from shikiru.domain.faults import FAULT_EVENT_KINDS, FaultStreak, open_fault_streaks
-from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.quota_waits import current_turn_quota_wait
 from shikiru.domain.reports import (
     FACTS_FILENAME,
@@ -536,8 +535,8 @@ class OperatorQueries:
         max_parallel: int,
         pr_check_max_attempts: int,
         clock: Clock,
-        settings: Settings | None = None,
-        quota_scope_of: Callable[[Rung], str] = agent_scope,
+        settings: Settings,
+        quota_scope_of: Callable[[Rung], str],
     ) -> None:
         """Use `reader` and `engine_up` for the operator's read boundaries."""
         self._reader = reader
@@ -812,16 +811,11 @@ class OperatorQueries:
         if not active_blocks:
             return None, None
         if task.status is Status.QUEUED and task.wait_reason == WaitReason.QUOTA.value:
-            if self._settings is not None:
-                deadlines = {name: block.until for name, block in active_blocks.items()}
-                scope = quota_blocking_scope(
-                    task_scopes(task, self._settings, self._quota_scope_of), deadlines
-                )
-                return (scope, active_blocks[scope].until) if scope is not None else (None, None)
-            if len(active_blocks) == 1:
-                block = next(iter(active_blocks.values()))
-                return block.scope, block.until
-            return None, None
+            deadlines = {name: block.until for name, block in active_blocks.items()}
+            scope = quota_blocking_scope(
+                task_scopes(task, self._settings, self._quota_scope_of), deadlines
+            )
+            return (scope, active_blocks[scope].until) if scope is not None else (None, None)
         if task.status in (Status.RUNNING, Status.INTEGRATING) and task.step is not None:
             turn_wait = current_turn_quota_wait(task, self._reader.latest_events)
             if turn_wait is not None and turn_wait.scope is not None:

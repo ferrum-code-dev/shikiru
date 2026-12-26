@@ -239,6 +239,13 @@ class Scheduler:
                     self._emit_quota_wait(task, deadlines, now)
 
     def _emit_quota_wait(self, task: Task, deadlines: dict[str, datetime], now: datetime) -> None:
+        latest = self._events.latest(
+            1,
+            kinds=(EventKind.QUOTA_WAIT, EventKind.TASK_STARTED, EventKind.TURN_STARTED),
+            task_id=task.id,
+        )
+        if latest and latest[0].kind is EventKind.QUOTA_WAIT:
+            return
         scope = quota_blocking_scope(task_scopes(task, self._settings, self._scopes.of), deadlines)
         if scope is None:
             return
@@ -250,6 +257,23 @@ class Scheduler:
             data={"agent": agent_of(scope), "scope": scope, "until": until.isoformat()},
         )
 
+    def _dispatch_status(self, task: Task) -> Status:
+        if task.step is Step.INTEGRATE:
+            return Status.INTEGRATING
+        if task.step is Step.CONSULT:
+            latest = self._events.latest(
+                1,
+                kinds=(EventKind.QUOTA_WAIT, EventKind.TASK_STARTED),
+                task_id=task.id,
+            )
+            if (
+                latest
+                and latest[0].kind is EventKind.QUOTA_WAIT
+                and latest[0].data.get("previous_status") == Status.INTEGRATING.value
+            ):
+                return Status.INTEGRATING
+        return Status.RUNNING
+
     async def _dispatch(self, task: Task, slot: int) -> bool:
         current = task
         try:
@@ -260,7 +284,7 @@ class Scheduler:
                     return False
             self._tasks.set_slot(task.id, slot)
             self._tasks.set_wait_reason(task.id, None)
-            status = Status.INTEGRATING if task.step is Step.INTEGRATE else Status.RUNNING
+            status = self._dispatch_status(task)
             self._tasks.apply_transition(
                 task.id, Transition.stay(task, step=task.step, status=status)
             )

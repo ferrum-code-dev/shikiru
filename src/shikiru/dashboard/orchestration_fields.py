@@ -127,7 +127,7 @@ MAX_QUOTA_WAIT = OrchestrationField(
     unit="seconds",
     explanation=(
         "The longest wait for an agent's usage quota to reset before the task moves to "
-        "another rung or escalates; 0 moves on at once."
+        "another rung or queues; 0 moves on at once."
     ),
     default=lambda config: config.timeouts.max_quota_wait,
     minimum=MINIMUM_QUOTA_WAIT,

@@ -10,6 +10,7 @@ import pytest
 
 from shikiru.cli.render import status_renderable
 from shikiru.config.settings import FaultsConfig
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.tasks import EscalationReason
 from shikiru.engine.fault_reporter import FaultReporter
 from shikiru.engine.tick_guard import TickGuard
@@ -18,7 +19,7 @@ from shikiru.operator.queries import OperatorQueries
 from shikiru.store.escalations import EscalationStore
 from shikiru.store.events import EventLog
 from tests.support.clock import FakeClock
-from tests.support.factories import TASK_CREATED_AT
+from tests.support.factories import TASK_CREATED_AT, make_settings
 from tests.support.render import RENDER_WIDTH, plain_text
 from tests.support.store import seed_task
 
@@ -59,6 +60,8 @@ def _queries(reader: StateReader, tmp_path: Path, clock: FakeClock) -> OperatorQ
         max_parallel=2,
         pr_check_max_attempts=3,
         clock=clock,
+        settings=make_settings(),
+        quota_scope_of=agent_scope,
     )
 
 

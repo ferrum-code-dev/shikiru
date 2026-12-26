@@ -40,6 +40,7 @@ from shikiru.dashboard.services import DashboardServices, GitRepoStatusService
 from shikiru.dashboard.views import StateDashboardViews
 from shikiru.domain.escalation import EscalationStatus, options_for
 from shikiru.domain.events import EventKind
+from shikiru.domain.quota_scopes import agent_scope
 from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import EscalationReason, Role, Status
 from shikiru.engine.quota_scopes import QuotaScopes
@@ -215,6 +216,8 @@ def _dashboard_views(
         max_parallel=settings.orchestration.max_parallel,
         pr_check_max_attempts=settings.orchestration.pr_check_max_attempts,
         clock=clock,
+        settings=settings,
+        quota_scope_of=agent_scope,
     )
     live_settings = fixed_settings(reader, settings)
     return StateDashboardViews(
