@@ -72,7 +72,8 @@ agent statements about Git are not accepted as a substitute for observed reposit
 3. **Implement route:** Implementer changes the task worktree and reports its changes/checks.
    Questions can go to Leader consultation; unresolved judgment becomes an escalation.
 4. **Review:** Leader accepts, requests rework, escalates, or supersedes the task with replacement
-   tasks. Rework consumes a bounded iteration budget and may advance the Implementer ladder.
+   tasks. Rework consumes a bounded iteration budget and may promote the Implementer level or
+   advance its legacy ladder.
    Supersession repoints dependents to replacement work rather than silently dropping it.
 5. **Integration:** Engine rebases accepted work onto the selected base and applies the configured
    strategy. Conflicts invoke bounded Implementer repair and Leader verification. Completion is
@@ -117,14 +118,22 @@ above. The engine offers no stronger process isolation.
 The scheduler respects dependency completion, task priority, available parallel slots, task holds,
 CPU/free-RAM dispatch gates and provider quota blocks. A cancelled prerequisite cancels dependent
 queued work. Limits on dispatch do not cap resources already-running agent processes can consume.
-When a queued task's selected quota scope has a block beyond `max_quota_wait` (in seconds), the
-scheduler advances that role to a rung in an unblocked different quota scope: a later rung first,
-otherwise the earliest suitable rung below. A quota scope is an agent, or one model group of an
-agent whose plugin splits its quota (see the next paragraph). The move waits while a probe that a requeue
-demanded for that block is running, so a reading that releases the block keeps the task on its
-rung. Routine refreshes never hold a move back, so a block that a completed probe confirmed still
-falls back. Shorter blocks wait for reset; without an available different agent, the task stays
-queued until the block expires.
+`[orchestration.timeouts] max_quota_wait` is the time in seconds to wait for the current quota
+scope before switching; its default is 300 seconds (5 minutes). A running turn whose block deadline
+is within that limit waits in its slot and keeps its session. For a longer block, it selects an eligible rung
+in a different quota scope. If none is available, it returns to `queued` with wait reason `quota`,
+keeps its step and worktree, and releases its slot. A manual rung pin is retained on quota: the task
+waits for its pinned scope instead of moving automatically. A queued task also waits when no eligible
+rung is free. It resumes when a candidate becomes available, and waits again if the provider refuses
+it again. Existing quota escalations remain open until the Operator resolves them.
+
+The engine probes blocked scopes for early release. Without a usable probe, it retries at the block
+deadline; an unknown reset uses the standard probe delay. For candidates in first-free selection,
+the earliest candidate deadline provides the wake time for each blocked role; when both roles are
+blocked, the later role deadline gates dispatch. A requeue-requested probe holds a queued
+reroute until it completes, so a reading that releases the block keeps the task on its rung. Routine
+refreshes do not delay a reroute. Each transition into a queued quota wait emits one notification
+through tmux and the configured notification command.
 
 A quota scope is the key a block and its windows are stored under: the agent's name, or
 `<agent>:<group>` for a plugin that splits its quota by model group. Antigravity CLI reports two
@@ -173,9 +182,25 @@ quota exhaustion when its message identifies a `429` quota or usage limit, or it
 has an exhausted window. The reset is the latest future instant supported by the exhausted allowance
 windows, structured reset data or an ISO reset time in the message; without evidence it stays unknown.
 
-Leader and Implementer resolve their own ordered ladders; Implementer can select a low/normal/high
-complexity override, otherwise its base ladder applies. A task-specific rung override selects its
-agent/model/effort from the next turn. Same-provider sessions can resume; a provider change starts
+With `[roles.implementer.levels]`, the Implementer has required, non-empty `low`, `normal` and
+`high` pools in that order. A task starts at its complexity level. At step start, the engine selects
+the first eligible rung in that pool, then in higher pools; it never borrows from a lower level.
+A rung with a reset within `max_quota_wait` is eligible. Borrowing does not change the stored level,
+and the chosen rung stays in use for the step until recovery moves it. The Leader uses first-free
+selection from its ordered ladder in this mode. A low task can therefore use a high-level agent's
+quota. After `escalate_after` rejections, rework promotes the Implementer one level and skips the
+current agent/model/effort; at `high`, it advances to a distinct later rung in that pool. Promotion
+stores rejected rungs on the task in `implementer_excluded_rungs`. A move to a higher level keeps
+only the rung rejected at that move; a move within `high` appends the rejected rung to the stored
+list. Later step starts, fallbacks and wakes skip those rungs, so promotion holds across steps, quota
+requeues and engine restarts. If no
+candidate is available because of quota, including quota mixed with authentication or outage
+failures, the task waits. Authentication or outage alone follows its escalation policy.
+
+Without levels, the Implementer uses its legacy complexity override or base ladder and the Leader
+uses its legacy ladder selection. Legacy quota fallback prefers a later eligible different scope,
+then an earlier one. A task-specific rung override selects its agent/model/effort from the next turn.
+Same-provider sessions can resume; a provider change starts
 a fresh session with handoff context from recorded work. Plugins own the actual resume and context
 compaction behavior. Muse performs compaction internally using its context thresholds; its session
 log records installed compactions, which the plugin maps to the shared `Compacted` signal after a
@@ -201,12 +226,9 @@ once that request reaches `compact_at_pct` of the window. Until a window has bee
 neither compacts before a request nor installs its in-turn hook; a context-overflow failure still
 triggers one compaction and retry.
 
-Recovery is explicit and bounded by failure type: unavailable providers receive backoff/retries,
-quota failures wait for reset within `max_quota_wait`, move to an unblocked different-provider rung
-(a later one first, else an earlier one), or queue with `wait_reason = quota` releasing the slot
-when none exists (see [quota-waits-and-levels.md](design/quota-waits-and-levels.md) for the
-implemented Part A quota waits and Part B named Implementer levels), and stalls
-receive limited continuation attempts. A quota failure's reset comes from, in order, the provider's
+Recovery is explicit and bounded by failure type: unavailable providers receive backoff and
+retries, quota follows the wait and fallback rules above, and stalls receive limited continuation
+attempts. A quota failure's reset comes from, in order, the provider's
 explicit reset value, its date text (`try again at Nov 4th, 2026 7:52 AM`, read in the host's local
 zone because the provider prints local time; with no zone to establish it stays unknown), then the
 reset of the windows reported exhausted. No evidence leaves the reset unknown and the wait bounded
@@ -222,8 +244,8 @@ An authentication error moves to an eligible different agent, preferring later r
 earlier ones in the effective role ladder. Quota-blocked agents and agents whose authentication
 or availability failed in the current recovery chain are skipped; failed authentication agents
 cannot be revisited in that chain. If no eligible alternative remains, the engine escalates with
-the authentication reason. After an authentication failure, later quota fallbacks in the same
-chain also skip agents whose availability retries were exhausted, so mixed failures cannot cycle.
+the authentication reason unless first-free selection also found a quota-blocked candidate; then it
+waits for quota. After an authentication failure, later quota fallbacks in the same chain also skip agents whose availability retries were exhausted, so mixed failures cannot cycle.
 Recovery-chain memory resets after the turn or an engine restart.
 Unsupported/unclassified failures, missing
 reports and exhausted limits produce visible decisions.
@@ -560,8 +582,16 @@ Configuration merges packaged defaults, project `.shikiru/config.toml` and invoc
 overrides, then validates common and plugin-specific settings. Packaged defaults declare no role
 ladders because agents and models are project choices. A ladder rung is either an
 `agent:model[:effort]` string or an inline `{ agent, model, effort }` table, and one ladder may mix
-both. The short form takes its third part as effort. `init` and the wizard write a rung as a string
-only when parsing that string gives back the same rung; a model or effort containing `:`, or an
+both. The short form takes its third part as effort. Implementer levels can be set with, for example,
+`--set 'roles.implementer.levels.high=["codex:gpt-6.1-sol:high"]'`. When levels are configured,
+legacy Implementer `ladder` and `complexity` entries in the file are ignored, and `--set` overrides
+of those entries are rejected. Doctor warns about legacy entries, including when they are ignored.
+Existing configurations are not rewritten automatically. When a project adopts levels, a running task
+without a stored level starts at its complexity; earlier rework promotions are lost once. `init`,
+the wizard and its ladder step write levels. The wizard requires Base and fills each blank Low,
+Normal or High from Base.
+
+`init` and the wizard write a rung as a string only when parsing that string gives back the same rung; a model or effort containing `:`, or an
 empty effort, is written as a table. The wizard configures repository,
 role ladders, trackers, caches, orchestration limits (maximum parallel tasks, iterations, quota wait,
 stall and tool timeouts, push interval in seconds, CPU percent and free RAM), the options each agent
