@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
+    from shikiru.agents.contracts import QuotaWindow
     from shikiru.config.settings import Settings
     from shikiru.domain.reports import Report, ReportKind
     from shikiru.domain.tasks import Role, Step, Task
@@ -168,6 +169,7 @@ class TurnRunner:
         *,
         on_start: Callable[[Path], None] | None = None,
         on_nudge: Callable[[], None],
+        on_quota: Callable[[tuple[QuotaWindow, ...]], None] | None = None,
     ) -> tuple[TurnResult, Path, SessionSelection]:
         """Run one workflow turn and any resumed nudge turns to a normalized result.
 
@@ -182,7 +184,7 @@ class TurnRunner:
         completed = False
         try:
             result, selection = await self._attempts(
-                task, role, selection, request, turn_dir, on_nudge=on_nudge
+                task, role, selection, request, turn_dir, on_nudge=on_nudge, on_quota=on_quota
             )
             completed = isinstance(result, Completed)
         finally:
@@ -199,6 +201,7 @@ class TurnRunner:
         turn_dir: Path,
         *,
         on_nudge: Callable[[], None],
+        on_quota: Callable[[tuple[QuotaWindow, ...]], None] | None = None,
     ) -> tuple[TurnResult, SessionSelection]:
         task_run_dir = run_dir(self._project_root, task.id)
         task_root_dir = task_root(self._project_root, task.id)
@@ -239,6 +242,7 @@ class TurnRunner:
                 turn_dir=turn_dir,
                 run_dir=task_run_dir,
                 report_submitted=submitted.is_new_valid_report,
+                on_quota=on_quota,
             )
             if isinstance(terminal, TurnFailed):
                 return await self._classify_unknown(terminal, task, selection), selection

@@ -16,6 +16,7 @@ from shikiru.errors import InvariantError
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from shikiru.agents.contracts import QuotaWindow
     from shikiru.domain.feedback import FeedbackInput
     from shikiru.domain.recovery import TurnCounters
     from shikiru.domain.reports import Report, ReportKind
@@ -209,9 +210,21 @@ class TurnLoop:
         def on_nudge() -> None:
             emit_nudge(self._events, task, step, role, turn=turn_name)
 
+        latest_quota: tuple[QuotaWindow, ...] = ()
+
+        def on_quota(windows: tuple[QuotaWindow, ...]) -> None:
+            nonlocal latest_quota
+            latest_quota = windows
+
         try:
             result, turn_dir, selection = await self._turns.run(
-                task, role, selection, turn_request, on_start=on_start, on_nudge=on_nudge
+                task,
+                role,
+                selection,
+                turn_request,
+                on_start=on_start,
+                on_nudge=on_nudge,
+                on_quota=on_quota,
             )
         except BaseException as stop:
             emit_turn_stopped(
@@ -240,4 +253,5 @@ class TurnLoop:
             usage_before=usage_before,
             usage_after=live_run.usage,
             kind=turn_request.kind,
+            quota_windows=latest_quota,
         )

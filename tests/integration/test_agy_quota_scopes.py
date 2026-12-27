@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from shikiru.agents.contracts import Rung
+from shikiru.agents.contracts import QuotaWindow, Rung
 from shikiru.agents.registry import AgentRegistry
 from shikiru.config.loader import load_settings
 from shikiru.engine.agents import AgentPool
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 _START = datetime(2026, 12, 13, tzinfo=UTC)
 _BLOCK_LENGTH = timedelta(days=3)
+_RESET = _START + _BLOCK_LENGTH - timedelta(seconds=60)
 _AGY_PROJECT = "\n[agents.agy]\n"
 _GEMINI = "agy:gemini"
 _CLAUDE_GPT = "agy:claude-gpt"
@@ -39,12 +40,16 @@ _GEMINI_GROUP = "Gemini Models"
 _CLAUDE_GROUP = "Claude and GPT models"
 
 
-def _usage(remaining: Mapping[str, float | None]) -> str:
+def _usage(remaining: Mapping[str, float | None], *, reset_time: datetime | None = _RESET) -> str:
     groups = [
         {
             "name": name,
             "buckets": [
-                {"window": window, "remaining_fraction": fraction, "reset_time": None}
+                {
+                    "window": window,
+                    "remaining_fraction": fraction,
+                    "reset_time": None if reset_time is None else reset_time.isoformat(),
+                }
                 for window in ("weekly", "5h")
             ],
         }
@@ -73,7 +78,19 @@ def _reconciler(
 
 
 def _block(connection: Connection, clock: FakeClock, scope: str) -> None:
-    QuotaStore(connection).block(scope, clock.now() + _BLOCK_LENGTH, "quota", clock.now())
+    quotas = QuotaStore(connection)
+    now = clock.now()
+    if scope in {_GEMINI, _AGENT_WIDE}:
+        quotas.record(
+            _GEMINI,
+            QuotaWindow(f"{_GEMINI_GROUP} 5h", 99.5, _RESET, now, scope=_GEMINI),
+        )
+    if scope in {_CLAUDE_GPT, _AGENT_WIDE}:
+        quotas.record(
+            _CLAUDE_GPT,
+            QuotaWindow(f"{_CLAUDE_GROUP} 5h", 99.5, _RESET, now, scope=_CLAUDE_GPT),
+        )
+    quotas.block(scope, now + _BLOCK_LENGTH, "quota", now)
 
 
 @pytest.mark.parametrize(
@@ -214,3 +231,37 @@ def test_a_rung_resolves_to_the_quota_scope_of_its_model_group(
     _, scopes = _reconciler(connection, clock, tmp_path)
 
     assert scopes.of(Rung(agent="agy", model=model)) == scope
+
+
+def test_a_refusal_on_one_group_does_not_overwrite_another_blocked_groups_refusal_reading(
+    connection: Connection, tmp_path: Path
+) -> None:
+    clock = FakeClock(_START)
+    reconciler, _ = _reconciler(connection, clock, tmp_path)
+    quotas = QuotaStore(connection)
+    claude_refusal_time = clock.now()
+    _block(connection, clock, _CLAUDE_GPT)
+
+    clock.advance(10)
+    gemini_refusal_time = clock.now()
+    both_groups = (
+        QuotaWindow(f"{_GEMINI_GROUP} 5h", 99.5, _RESET, gemini_refusal_time, scope=_GEMINI),
+        QuotaWindow(f"{_CLAUDE_GROUP} 5h", 99.5, _RESET, gemini_refusal_time, scope=_CLAUDE_GPT),
+    )
+    reconciler.observe(_AGENT_WIDE, both_groups)
+    reconciler.record_refusal(_GEMINI, both_groups)
+    quotas.block(_GEMINI, gemini_refusal_time + _BLOCK_LENGTH, "quota", gemini_refusal_time)
+
+    [claude_stored] = quotas.windows_for(_CLAUDE_GPT)
+    assert claude_stored.observed_at == claude_refusal_time
+
+    clock.advance(60)
+    reconciler.observe(
+        _AGENT_WIDE,
+        (
+            QuotaWindow(f"{_GEMINI_GROUP} 5h", 99.5, _RESET, clock.now(), scope=_GEMINI),
+            QuotaWindow(f"{_CLAUDE_GROUP} 5h", 10.0, _RESET, clock.now(), scope=_CLAUDE_GPT),
+        ),
+    )
+    assert quotas.block_for(_CLAUDE_GPT) is None
+    assert quotas.block_for(_GEMINI) is not None

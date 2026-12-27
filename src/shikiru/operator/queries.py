@@ -47,6 +47,7 @@ from shikiru.domain.escalation import RESOLUTION_CONSEQUENCES, EscalationStatus
 from shikiru.domain.escalation_evidence import parse_escalation_packet
 from shikiru.domain.events import Event, EventKind
 from shikiru.domain.faults import FAULT_EVENT_KINDS, FaultStreak, open_fault_streaks
+from shikiru.domain.quota_blocks import with_active_blocks
 from shikiru.domain.quota_waits import current_turn_quota_wait
 from shikiru.domain.reports import (
     FACTS_FILENAME,
@@ -765,6 +766,14 @@ class OperatorQueries:
 
     def usage_and_quotas(self) -> tuple[list[UsageView], dict[str, list[QuotaWindow]]]:
         """Return shared usage totals and provider-reported quota windows."""
+        usage, raw = self.recorded_usage_and_quotas()
+        blocks = self._reader.active_agent_blocks(self._clock.now())
+        return usage, {
+            agent: with_active_blocks(agent, windows, blocks) for agent, windows in raw.items()
+        }
+
+    def recorded_usage_and_quotas(self) -> tuple[list[UsageView], dict[str, list[QuotaWindow]]]:
+        """Return shared usage totals and stored quota windows without active-block overrides."""
         runs = self._reader.list_all_runs()
         agents = sorted({run.agent for run in runs} | set(self._reader.list_quota_agents()))
         return aggregate_usage(runs), self._reader.list_quotas(agents)

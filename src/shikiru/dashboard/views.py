@@ -88,6 +88,7 @@ from shikiru.domain.levels import (
     usage_level,
 )
 from shikiru.domain.motion import MotionStampKind, QuotaMotionState
+from shikiru.domain.quota_blocks import with_active_blocks
 from shikiru.domain.quota_waits import (
     QUOTA_NOT_REPORTED,
     current_turn_quota_wait,
@@ -1588,7 +1589,8 @@ class StateDashboardViews:
         )
 
     def _quota_evidence(self, agent: str, until: datetime, now: datetime) -> QuotaEvidenceView:
-        windows = self._state.list_quotas((agent,)).get(agent, [])
+        raw = self._state.list_quotas((agent,)).get(agent, [])
+        windows = with_active_blocks(agent, raw, self._state.active_agent_blocks(now))
         return QuotaEvidenceView(
             agent=agent,
             readings=tuple(
@@ -1764,17 +1766,22 @@ class StateDashboardViews:
             return [_agent_usage(item, quotas=()) for item in usage]
         project_usage = self._project_usage_cache
         if project_usage is None:
-            project_usage = self._queries.usage_and_quotas()
+            project_usage = self._queries.recorded_usage_and_quotas()
             self._project_usage_cache = project_usage
         usage, stored_quotas = project_usage
         readings = self._agent_limits.readings()
-        quotas = {
+        merged_quotas = {
             **stored_quotas,
             **{
                 name: _merge_quotas(stored_quotas.get(name, ()), windows)
                 for name, windows in readings.items()
                 if windows is not None
             },
+        }
+        active_blocks = self._state.active_agent_blocks(now)
+        quotas = {
+            name: with_active_blocks(name, windows, active_blocks)
+            for name, windows in merged_quotas.items()
         }
         unavailable = {name for name, windows in readings.items() if windows is None}
         by_agent = {item.agent: item for item in usage}

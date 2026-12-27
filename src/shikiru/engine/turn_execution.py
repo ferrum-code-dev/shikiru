@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from shikiru.agents.contracts import Rung, Usage
+    from shikiru.agents.contracts import QuotaWindow, Rung, Usage
     from shikiru.domain.recovery import TurnResult
     from shikiru.domain.reports import ReportKind
     from shikiru.domain.tasks import Role
@@ -28,3 +28,4 @@ class TurnExecution:
     usage_after: Usage
     kind: ReportKind
     quota_wait_exhausted: bool = False
+    quota_windows: tuple[QuotaWindow, ...] = ()

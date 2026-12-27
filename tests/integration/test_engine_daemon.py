@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from fake_agent.turns import FAKE_PROCESS_CAPTURE_FILENAME, FAKE_PROCESS_CAPTURE_MARKER
 
-from shikiru.agents.contracts import FailureKind, Rung, role_dir
+from shikiru.agents.contracts import FailureKind, QuotaWindow, Rung, role_dir
 from shikiru.bootstrap import build_engine
 from shikiru.config.loader import validate_project_config_text
 from shikiru.config.settings import (
@@ -833,7 +833,12 @@ async def test_a_pending_quota_probe_neither_delays_commands_nor_an_independent_
     tasks = TaskStore(connection, clock)
     queue = CommandQueue(connection, clock)
     quotas = QuotaStore(connection)
-    quotas.block("fake", clock.now() + timedelta(days=3), "quota", clock.now())
+    block_until = clock.now() + timedelta(days=3)
+    quotas.record(
+        "fake",
+        QuotaWindow("7d", 100.0, block_until - timedelta(seconds=60), clock.now()),
+    )
+    quotas.block("fake", block_until, "quota", clock.now())
     blocked = seed_task(connection, clock, title="behind the block")
     free = Rung(agent="fake2", model="fake-1", effort=None)
     independent = seed_task(connection, clock, title="independent", leader=free, implementer=free)
@@ -875,7 +880,7 @@ async def test_a_pending_quota_probe_neither_delays_commands_nor_an_independent_
         assert writer is not None
         reading = {
             "observed_at": clock.now().isoformat(),
-            "windows": [{"name": "weekly", "used_pct": 0, "resets_at": None}],
+            "windows": [{"name": "7d", "used_pct": 0, "resets_at": None}],
         }
         os.write(writer, json.dumps(reading).encode())
         os.close(writer)

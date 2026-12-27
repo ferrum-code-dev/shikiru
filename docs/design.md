@@ -142,9 +142,10 @@ and GPT models). A rung whose model is in no known family, such as the `default`
 agent-wide scope `agy`. A block on a group leaves the other group's rungs eligible; a block on `agy`,
 which a persisted block from before groups also is, holds every group; and a rung on `agy` is held
 by any group block, so it is never a fallback while a group of that agent is blocked. Each
-reading's windows are stored under their group's scope. A block on a group is released only by a
-reading observed after it that covers that group's windows with none exhausted; a block on `agy` is
-released only when every group reports fresh, healthy windows. One probe reads an agent's blocked
+reading's windows are stored under their group's scope. A block on a group is released early only
+by a reading observed after it that shows lower usage on the causing window than the refusal
+reading and no exhausted window in that group; a block on `agy` requires every group to report
+fresh, non-exhausted windows and lower usage on every causing window. One probe reads an agent's blocked
 scopes together, so several blocks cost one `agy usage --json` read. The Antigravity CLI plugin
 reports its usage windows after each successful or quota-failed turn, as other agents do. A failed
 or timed-out usage read is recorded as an evidence fault and never fails the turn. The status
@@ -163,10 +164,21 @@ part of the scheduling tick: a tick starts at most one probe per blocked agent, 
 acknowledgement waits for it. The probe's reading is consumed when it completes, and the next tick
 sees the outcome. A probe whose block has since been replaced is cancelled and its reading dropped;
 shutdown cancels every probe in flight. An Operator retry forces one revalidation. A block records
-when it was set; it is released only by readings observed after that instant, and no earlier than
-the stored sample of the same window, that show no exhausted window and cover every window the
-block was exhausted on, whose reset is unknown or still ahead (`domain.quota_blocks`). A missing
-reset is not proof that a window expired. Older samples, other quota buckets, null or missing
+when it was set; before its deadline it is released early only when a reading observed after the
+block, and newer than the refusal reading, shows strictly lower usage for the window(s) that caused
+the block than the reading taken at the refusal, with no exhausted window in the fresh reading
+(`domain.quota_blocks`). Causing windows are identified by matching the refusal reset time
+(`until - QUOTA_MARGIN`, within tolerance) and being observed at or before the block (within
+tolerance); older stored readings and post-block probes are never used as refusal baselines.
+Without a refusal reading, or when the causing window cannot be identified, the block stays until
+its deadline. A drop in another window never releases the block. While a block stays active, a
+later non-releasing reading avoids overwriting an existing stored refusal reading of the causing
+window (which therefore survives an engine restart), and is recorded otherwise (including when no
+refusal reading is stored, so stale rows update and missing rows appear for the 100% display). A
+repeated refusal during an active block replaces the refusal baseline with the new refusal's
+reading. While a block is active, `shikiru
+status` and the dashboard display the causing window as 100% used without persisting that 100%
+value. Older samples, other quota buckets, null or missing
 windows and the mere passing of an interval never release a block. A block's deadline and set time
 are written in one transaction, and migrating a database repairs rows left half-written by earlier
 versions: a deadline without a set time gets the upgrade time, so only a newer reading releases it,

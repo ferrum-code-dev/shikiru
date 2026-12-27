@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
     from pathlib import Path
 
-    from shikiru.agents.contracts import Agent, Rung
+    from shikiru.agents.contracts import Agent, QuotaWindow, Rung
     from shikiru.clock import Clock
     from shikiru.config.settings import Settings
     from shikiru.domain.tasks import Role, Task
@@ -142,6 +142,7 @@ class TurnMonitor:
         turn_dir: Path,
         run_dir: Path,
         report_submitted: Callable[[], bool],
+        on_quota: Callable[[tuple[QuotaWindow, ...]], None] | None = None,
     ) -> TurnEnded | TurnFailed | Stalled | ProtocolError:
         """Consume `turn` through its terminal signal, or stop it when it stalls.
 
@@ -179,6 +180,7 @@ class TurnMonitor:
                         rung=rung,
                         run_id=run_id,
                         tool_running=tool_running,
+                        on_quota=on_quota,
                     )
                     tool_running, pending_signal = drained.tool_running, drained.pending_signal
                     return await self._stalled(task, role)
@@ -203,6 +205,7 @@ class TurnMonitor:
                         run_id=run_id,
                         run_dir=run_dir,
                         tool_running=tool_running,
+                        on_quota=on_quota,
                     )
                     if terminal is not None:
                         return terminal
@@ -220,6 +223,7 @@ class TurnMonitor:
                         rung=rung,
                         run_id=run_id,
                         tool_running=tool_running,
+                        on_quota=on_quota,
                     )
         except StopAsyncIteration:
             return ProtocolError()
@@ -237,6 +241,7 @@ class TurnMonitor:
                     rung=rung,
                     run_id=run_id,
                     tool_running=tool_running,
+                    on_quota=on_quota,
                 )
             )
             pending_signal = drained.pending_signal
@@ -271,6 +276,7 @@ class TurnMonitor:
         rung: Rung,
         run_id: int,
         tool_running: bool,
+        on_quota: Callable[[tuple[QuotaWindow, ...]], None] | None = None,
     ) -> TurnEnded | TurnFailed | Stalled:
         await turn.stop()
         drained = await self._drain_stopped_turn(
@@ -284,6 +290,7 @@ class TurnMonitor:
             rung=rung,
             run_id=run_id,
             tool_running=tool_running,
+            on_quota=on_quota,
         )
         if drained.timed_out:
             return await self._stalled(task, role)
@@ -306,6 +313,7 @@ class TurnMonitor:
         rung: Rung,
         run_id: int,
         tool_running: bool,
+        on_quota: Callable[[tuple[QuotaWindow, ...]], None] | None = None,
     ) -> _Drained:
         try:
             async with asyncio.timeout(self._settings.orchestration.shutdown_seconds):  # noqa: TID251 # keep: product deadline
@@ -324,6 +332,7 @@ class TurnMonitor:
                         run_id=run_id,
                         run_dir=run_dir,
                         tool_running=tool_running,
+                        on_quota=on_quota,
                     )
                     if terminal is not None:
                         return _Drained(tool_running, pending_signal, terminal, timed_out=False)
@@ -345,6 +354,7 @@ class TurnMonitor:
         run_id: int,
         run_dir: Path,
         tool_running: bool,
+        on_quota: Callable[[tuple[QuotaWindow, ...]], None] | None = None,
     ) -> tuple[bool, TurnEnded | TurnFailed | None]:
         if isinstance(signal, SessionStarted):
             self._sessions.record_session_started(
@@ -372,14 +382,24 @@ class TurnMonitor:
         elif isinstance(signal, TurnFailed):
             return tool_running, signal
         else:
-            await self._record_auxiliary_signal(signal, agent=agent, task=task, role=role)
+            await self._record_auxiliary_signal(
+                signal, agent=agent, task=task, role=role, on_quota=on_quota
+            )
         return tool_running, None
 
     async def _record_auxiliary_signal(
-        self, signal: AgentSignal, *, agent: Agent, task: Task, role: Role
+        self,
+        signal: AgentSignal,
+        *,
+        agent: Agent,
+        task: Task,
+        role: Role,
+        on_quota: Callable[[tuple[QuotaWindow, ...]], None] | None = None,
     ) -> None:
         if isinstance(signal, QuotaReported):
             self._quotas.observe(agent.name, signal.windows)
+            if on_quota is not None:
+                on_quota(signal.windows)
         elif isinstance(signal, Compacted):
             self._events.append(
                 EventKind.COMPACTED,

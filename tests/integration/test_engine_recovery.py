@@ -283,6 +283,10 @@ async def test_a_quota_wait_ends_early_when_a_newer_reading_shows_the_quota_is_a
         }
     )
     reset = TASK_CREATED_AT + timedelta(hours=2)
+    QuotaStore(engine_env.connection).record(
+        FAKE_RUNG.agent,
+        QuotaWindow("5h", 99.5, reset, TASK_CREATED_AT),
+    )
     flow_task, task_id = await _start_flow(
         engine_env,
         tmux_server,
