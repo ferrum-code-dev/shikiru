@@ -158,7 +158,9 @@ class TurnRecovery:
             and execution.result.kind is FailureKind.QUOTA
             and execution.quota_windows
         ):
-            self._reconciler.record_refusal(execution.rung.agent, execution.quota_windows)
+            self._reconciler.record_refusal(
+                self._scopes.of(execution.rung), execution.quota_windows
+            )
         execution = self._with_known_reset(execution)
         result = execution.result
         if isinstance(result, Failed) and result.kind is FailureKind.AUTH:

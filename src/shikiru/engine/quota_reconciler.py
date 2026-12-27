@@ -121,9 +121,12 @@ class QuotaReconciler:
                 ):
                     self._quotas.record(scope, window)
 
-    def record_refusal(self, agent: str, windows: Sequence[QuotaWindow]) -> None:
-        """Record `windows` captured at a quota refusal as the new stored baseline."""
+    def record_refusal(self, refused_scope: str, windows: Sequence[QuotaWindow]) -> None:
+        """Record `windows` captured at a quota refusal for scopes covered by `refused_scope`."""
+        agent = agent_of(refused_scope)
         for scope, scope_windows in _partition(agent, windows).items():
+            if not covers(refused_scope, scope):
+                continue
             for window in scope_windows:
                 self._quotas.record(scope, window)
 
