@@ -8,9 +8,8 @@ from textual.widgets import Button, Input, Select, Static
 
 import shikiru.agents.registry as registry_module
 import shikiru.dashboard.wizard as wizard_module
-from shikiru.agents.contracts import Rung
 from shikiru.config.loader import load_default_orchestration, load_settings
-from shikiru.dashboard.ladder_editor import LadderConfiguration, LadderEditor
+from shikiru.dashboard.ladder_editor import LadderEditor
 from shikiru.domain.tasks import Role
 from shikiru.process import SubprocessRunner
 from tests.support.waiting import UI_WAIT_SECONDS, wait_until
@@ -413,36 +412,3 @@ async def test_ladder_text_typed_before_its_change_event_survives_a_scope_switch
         await pilot.pause()
 
         assert input_value(pilot, "#ladder-input") == BASE_RUNG_TEXT
-
-
-async def test_existing_levels_load_normal_as_base_and_round_trip(
-    tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
-    await git_project(tmp_path)
-    private_doctor_runtime(monkeypatch, tmp_path)
-    monkeypatch.setattr(registry_module, "entry_points", no_entry_points)
-    app = await app_with_agents(tmp_path, {"fake": create_fake_agent})
-    base = (Rung(agent="fake", model="smoke"),)
-    high = (Rung(agent="fake", model="strong"),)
-    configuration = LadderConfiguration(
-        ladders={"leader": base, "implementer": base, "helper": base},
-        levels={"low": base, "normal": base, "high": high},
-    )
-
-    async with app.run_test(size=WIZARD_SIZE) as pilot:
-        await click_next(pilot, "#wizard-page-1")
-        editor = app.query_one("#ladder-editor", LadderEditor)
-        editor.load_configuration(configuration)
-        editor.set_scope(Role.IMPLEMENTER)
-        await wait_until(
-            lambda: input_value(pilot, "#ladder-input") == "fake:smoke", timeout=UI_WAIT_SECONDS
-        )
-        editor.set_scope(Role.IMPLEMENTER, "normal")
-        await wait_until(lambda: input_value(pilot, "#ladder-input") == "", timeout=UI_WAIT_SECONDS)
-        editor.set_scope(Role.IMPLEMENTER, "low")
-        await wait_until(lambda: input_value(pilot, "#ladder-input") == "", timeout=UI_WAIT_SECONDS)
-        editor.set_scope(Role.IMPLEMENTER, "high")
-        await wait_until(
-            lambda: input_value(pilot, "#ladder-input") == "fake:strong", timeout=UI_WAIT_SECONDS
-        )
-        assert editor.configuration().levels == configuration.levels

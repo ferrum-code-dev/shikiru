@@ -145,7 +145,6 @@ class ProjectDetectors:
         trackers: Sequence[str],
         caches: Sequence[str],
         ladders: Mapping[str, Sequence[Rung]],
-        complexity: Mapping[ComplexityName, Sequence[Rung]] | None = None,
         levels: Mapping[ComplexityName, Sequence[Rung]] | None = None,
         orchestration: OrchestrationChoices,
         agent_options: Mapping[str, Mapping[str, object]] | None = None,
@@ -159,7 +158,6 @@ class ProjectDetectors:
             trackers=trackers,
             caches=caches,
             ladders=ladders,
-            complexity=complexity,
             levels=levels,
             orchestration=orchestration,
             agent_options=agent_options,
@@ -253,7 +251,6 @@ def render_config(
     trackers: Sequence[str] | None = None,
     caches: Sequence[str] | None = None,
     ladders: Mapping[str, Sequence[Rung]] | None = None,
-    complexity: Mapping[ComplexityName, Sequence[Rung]] | None = None,
     levels: Mapping[ComplexityName, Sequence[Rung]] | None = None,
     orchestration: OrchestrationChoices | None = None,
     agent_options: Mapping[str, Mapping[str, object]] | None = None,
@@ -287,11 +284,9 @@ def render_config(
         if ladders is not None
         else {role: (Rung(agent=agent, model=RUNTIME_DEFAULT_MODEL),) for role in ROLE_NAMES}
     )
-    level_overrides: dict[ComplexityName, Sequence[Rung]] = dict(complexity or {})
-    level_overrides.update(levels or {})
     implementer_base = selected_ladders[IMPLEMENTER_ROLE]
     selected_levels = {
-        name: level_overrides.get(name) or implementer_base for name in COMPLEXITY_NAMES
+        name: (levels or {}).get(name) or implementer_base for name in COMPLEXITY_NAMES
     }
     for role in ROLE_NAMES:
         if role == IMPLEMENTER_ROLE:

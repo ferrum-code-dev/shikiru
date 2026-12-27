@@ -8,7 +8,7 @@ from textual import on
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Label, Select, Static
 
-from shikiru.agents.contracts import Rung, assess_model_choice, short_rung_text
+from shikiru.agents.contracts import Rung, assess_model_choice
 from shikiru.dashboard.row_list import RowCells, RowList
 from shikiru.domain.ladder_text import LadderTextError, parse_ladder_text
 from shikiru.domain.tasks import Role
@@ -238,28 +238,6 @@ class LadderEditor(Vertical):
         self._selected_scope = SCOPE_KEYS.index(key)
         if self.is_mounted:
             self._clear_form()
-            self._refresh_scope()
-
-    def load_configuration(self, configuration: LadderConfiguration) -> None:
-        """Load role ladders and levels into the editable fields."""
-        base = configuration.levels["normal"]
-        drafts: dict[tuple[str, ComplexityName | None], str] = {}
-        for role, level in SCOPE_KEYS:
-            if role == Role.IMPLEMENTER.value:
-                rungs = base if level is None else configuration.levels[level]
-                if level is not None and rungs == base:
-                    rungs = ()
-            else:
-                rungs = configuration.ladders[role]
-            entries = [short_rung_text(rung) for rung in rungs]
-            if any(entry is None for entry in entries):
-                message = "ladder contains a rung that cannot be edited as text"
-                raise ConfigError(message)
-            drafts[(role, level)] = LADDER_SEPARATOR.join(entry for entry in entries if entry)
-        self._drafts = drafts
-        self._draft_cursors = {key: len(value) for key, value in drafts.items()}
-        self._validation_errors.clear()
-        if self.is_mounted:
             self._refresh_scope()
 
     def configuration(self) -> LadderConfiguration:

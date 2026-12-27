@@ -111,7 +111,6 @@ class LegacyImplementerLadderSuggestion(BaseModel):
     kind: Literal["legacy_implementer_ladder"] = "legacy_implementer_ladder"
     keys: list[str]
     ignored: bool
-    uses_levels: bool
 
 
 DoctorSuggestion = Annotated[
@@ -397,7 +396,6 @@ def _legacy_implementer_suggestion(settings: Settings) -> LegacyImplementerLadde
     return LegacyImplementerLadderSuggestion(
         keys=keys,
         ignored=implementer.uses_levels,
-        uses_levels=implementer.uses_levels,
     )
 
 

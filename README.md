@@ -186,7 +186,7 @@ Details: [views](docs/design.md#operator-intervention-and-views) and [dashboard 
 
 A **rung** is one agent, model and effort choice; a **ladder** is an ordered list of rungs.
 Shikiru moves down under its recovery policy, even to another provider.
-Leader and Implementer have their own ladders; Implementer also has `low`, `normal` and `high` complexity ladders.
+Leader has a ladder. Implementer has `low`, `normal` and `high` named levels in `[roles.implementer.levels]`.
 
 A rung is `"agent:model"`, `"agent:model:effort"` or a table `{ agent, model, effort }`.
 

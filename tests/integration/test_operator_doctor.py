@@ -62,7 +62,7 @@ ladder = [{agent = "fake", model = "default"}]
 """
 
 _LEGACY_LADDER_SUGGESTION = LegacyImplementerLadderSuggestion(
-    keys=["roles.implementer.ladder"], ignored=False, uses_levels=False
+    keys=["roles.implementer.ladder"], ignored=False
 )
 
 
@@ -894,7 +894,6 @@ async def test_doctor_warns_legacy_implementer_ladder_is_ignored_when_levels_are
             "kind": "legacy_implementer_ladder",
             "keys": ["roles.implementer.ladder", "roles.implementer.complexity"],
             "ignored": True,
-            "uses_levels": True,
         }
     ]
     assert human_code == 0

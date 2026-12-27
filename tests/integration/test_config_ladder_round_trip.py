@@ -119,7 +119,7 @@ def test_default_render_writes_all_levels_from_the_detected_rung(tmp_path: Path)
     assert settings.roles.implementer.levels.high == [default_rung]
 
 
-def test_complexity_overrides_still_fill_missing_levels_from_base(tmp_path: Path) -> None:
+def test_partial_levels_fill_missing_levels_from_base(tmp_path: Path) -> None:
     config_text = render_config(
         _PROJECT,
         ladders={
@@ -127,7 +127,7 @@ def test_complexity_overrides_still_fill_missing_levels_from_base(tmp_path: Path
             "implementer": _IMPLEMENTER_LADDER,
             "helper": _HELPER_LADDER,
         },
-        complexity={"low": _HIGH_LEVEL},
+        levels={"low": _HIGH_LEVEL},
     )
 
     settings = _load_rendered(tmp_path, config_text)
