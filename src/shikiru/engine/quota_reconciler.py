@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING
 
 from shikiru.agents.contracts import quota_probe_for, quota_scoping_for
 from shikiru.domain.events import EventKind
-from shikiru.domain.quota_blocks import block_released
-from shikiru.domain.quota_scopes import agent_of
+from shikiru.domain.quota_blocks import block_released, is_refusal_reading, matches_block_reset
+from shikiru.domain.quota_scopes import agent_of, covers
 from shikiru.domain.quota_waits import QuotaAction, ScheduledQuotaAction
 from shikiru.engine.quota_probe_threads import QuotaProbeThreads
 
@@ -95,17 +95,31 @@ class QuotaReconciler:
         """Record `windows` of `agent` by scope, first releasing each block they prove obsolete."""
         now = self._clock.now()
         partitions = _partition(agent, windows)
+        remaining_blocks: list[AgentBlock] = []
         for block in self._active_blocks_of(agent, now):
-            if self._released(agent, block.scope, block.blocked_at, partitions, now):
+            if self._released(agent, block, partitions):
                 self._quotas.clear_block(block.scope)
                 self._events.append(
                     EventKind.QUOTA_CLEARED,
                     message=f"{block.scope} quota block cleared",
                     data={"agent": agent, "scope": block.scope, "reason": QUOTA_RELEASE_REASON},
                 )
+            else:
+                remaining_blocks.append(block)
+        stored_by_scope = (
+            {
+                scope: {window.name: window for window in self._quotas.windows_for(scope)}
+                for scope in partitions
+            }
+            if remaining_blocks
+            else {}
+        )
         for scope, scope_windows in partitions.items():
             for window in scope_windows:
-                self._quotas.record(scope, window)
+                if not self._protects_causing_window(
+                    scope, window, remaining_blocks, stored_by_scope
+                ):
+                    self._quotas.record(scope, window)
 
     def _active_blocks_of(self, agent: str, now: datetime) -> list[AgentBlock]:
         return [
@@ -115,24 +129,48 @@ class QuotaReconciler:
     def _released(
         self,
         agent: str,
-        scope: str,
-        blocked_at: datetime,
+        block: AgentBlock,
         partitions: Mapping[str, Sequence[QuotaWindow]],
-        now: datetime,
     ) -> bool:
-        """Return whether the readings prove the block on `scope` obsolete.
+        """Return whether the readings prove `block` obsolete.
 
         A block on the agent's whole quota needs fresh evidence for every group scope the agent
-        reports, and its exhausted windows are those of all scopes of the agent. Any other block
+        reports, and its causing window(s) come from all scopes of the agent. Any other block
         needs fresh evidence for its own scope only.
         """
-        required = self._required_scopes(agent, scope)
-        if any(not _fresh(partitions.get(needed, ()), blocked_at) for needed in required):
+        required = self._required_scopes(agent, block.scope)
+        if any(not _fresh(partitions.get(needed, ()), block.blocked_at) for needed in required):
             return False
-        covered = (agent, *required) if scope == agent else (scope,)
+        covered = (agent, *required) if block.scope == agent else (block.scope,)
         stored = [window for name in covered for window in self._quotas.windows_for(name)]
         reading = [window for name in covered for window in partitions.get(name, ())]
-        return block_released(blocked_at=blocked_at, stored=stored, reading=reading, now=now)
+        return block_released(
+            blocked_at=block.blocked_at,
+            until=block.until,
+            stored=stored,
+            reading=reading,
+        )
+
+    def _protects_causing_window(
+        self,
+        scope: str,
+        window: QuotaWindow,
+        blocks: Sequence[AgentBlock],
+        stored_by_scope: Mapping[str, Mapping[str, QuotaWindow]],
+    ) -> bool:
+        for block in blocks:
+            if not covers(block.scope, scope):
+                continue
+            if matches_block_reset(window, block.until):
+                return True
+            stored = stored_by_scope.get(scope, {}).get(window.name)
+            if (
+                stored is not None
+                and matches_block_reset(stored, block.until)
+                and is_refusal_reading(stored, block.blocked_at)
+            ):
+                return True
+        return False
 
     def _required_scopes(self, agent: str, scope: str) -> tuple[str, ...]:
         if scope != agent:

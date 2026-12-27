@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from shikiru.agents.contracts import Rung
+from shikiru.agents.contracts import QuotaWindow, Rung
 from shikiru.agents.registry import AgentRegistry
 from shikiru.config.loader import load_settings
 from shikiru.engine.agents import AgentPool
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 _START = datetime(2026, 12, 13, tzinfo=UTC)
 _BLOCK_LENGTH = timedelta(days=3)
+_RESET = _START + _BLOCK_LENGTH - timedelta(seconds=60)
 _AGY_PROJECT = "\n[agents.agy]\n"
 _GEMINI = "agy:gemini"
 _CLAUDE_GPT = "agy:claude-gpt"
@@ -39,12 +40,16 @@ _GEMINI_GROUP = "Gemini Models"
 _CLAUDE_GROUP = "Claude and GPT models"
 
 
-def _usage(remaining: Mapping[str, float | None]) -> str:
+def _usage(remaining: Mapping[str, float | None], *, reset_time: datetime | None = _RESET) -> str:
     groups = [
         {
             "name": name,
             "buckets": [
-                {"window": window, "remaining_fraction": fraction, "reset_time": None}
+                {
+                    "window": window,
+                    "remaining_fraction": fraction,
+                    "reset_time": None if reset_time is None else reset_time.isoformat(),
+                }
                 for window in ("weekly", "5h")
             ],
         }
@@ -73,7 +78,19 @@ def _reconciler(
 
 
 def _block(connection: Connection, clock: FakeClock, scope: str) -> None:
-    QuotaStore(connection).block(scope, clock.now() + _BLOCK_LENGTH, "quota", clock.now())
+    quotas = QuotaStore(connection)
+    now = clock.now()
+    if scope in {_GEMINI, _AGENT_WIDE}:
+        quotas.record(
+            _GEMINI,
+            QuotaWindow(f"{_GEMINI_GROUP} 5h", 99.5, _RESET, now, scope=_GEMINI),
+        )
+    if scope in {_CLAUDE_GPT, _AGENT_WIDE}:
+        quotas.record(
+            _CLAUDE_GPT,
+            QuotaWindow(f"{_CLAUDE_GROUP} 5h", 99.5, _RESET, now, scope=_CLAUDE_GPT),
+        )
+    quotas.block(scope, now + _BLOCK_LENGTH, "quota", now)
 
 
 @pytest.mark.parametrize(
