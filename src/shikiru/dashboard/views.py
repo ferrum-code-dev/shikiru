@@ -80,7 +80,7 @@ from shikiru.domain.decisions import derive_decisions
 from shikiru.domain.engine_uptime import project_engine_uptime
 from shikiru.domain.escalation_evidence import parse_escalation_packet
 from shikiru.domain.events import EventKind
-from shikiru.domain.ladder import move_up, pick_rung
+from shikiru.domain.ladder import pick_rung, promote_implementer
 from shikiru.domain.levels import (
     effective_used_pct,
     free_space_level,
@@ -110,9 +110,9 @@ from shikiru.domain.runs import RunStatus, has_positive_token_evidence
 from shikiru.domain.scheduling import (
     WaitReason,
     dispatch_sort_key,
+    earliest_quota_blocking_scope,
     occupied_slot_ids,
     quota_blocked_scopes,
-    quota_blocking_scope,
     quota_wait_reroutes,
     running_quota_wait_moves,
     task_scopes,
@@ -799,9 +799,11 @@ class StateDashboardViews:
         if task.status is not Status.QUEUED or task.wait_reason != WaitReason.QUOTA.value:
             return None
         blocks = {block.scope: block for block in self._active_blocks(now)}
-        scope = quota_blocking_scope(
-            task_scopes(task, self._settings.current(), self._quota_scope_of),
+        scope = earliest_quota_blocking_scope(
+            task,
+            self._settings.current(),
             {name: block.until for name, block in blocks.items()},
+            self._quota_scope_of,
         )
         return None if scope is None else blocks[scope]
 
@@ -1279,7 +1281,7 @@ class StateDashboardViews:
             escalation_remaining=escalation_remaining(
                 task.counters.rejections_on_rung,
                 self._settings.current().roles.implementer.escalate_after,
-                can_escalate=move_up(task, Role.IMPLEMENTER, self._settings.current()) is not None,
+                can_escalate=promote_implementer(task, self._settings.current()) is not None,
             ),
             verdict_counts=(verdict_counts(latest_verdict) if latest_verdict is not None else None),
             last_words=task_frame.last_words,

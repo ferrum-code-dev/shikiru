@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING
 from shikiru.domain.events import EventKind
 from shikiru.domain.ladder import (
     REJECTIONS_FIELD,
-    move_up,
     pick_rung,
+    promote_implementer,
     reset_for_integration_attempt,
     reset_for_new_iteration,
 )
@@ -76,6 +76,8 @@ class Transition:
     set_overrides: dict[Role, Rung] = field(default_factory=dict)
     cleared_overrides: dict[Role, Rung] = field(default_factory=dict)
     complexity: ComplexityName | None = None
+    implementer_level: ComplexityName | None = None
+    implementer_excluded_rungs: list[Rung] | None = None
     mode: Mode | None = None
     title: str | None = None
     status_reason: StatusReason | None = None
@@ -109,6 +111,20 @@ class Transition:
                 if role not in repinned and index != self.base.rung_index.get(role)
             }
         )
+        implementer_level = (
+            None
+            if Role.IMPLEMENTER in repinned
+            and self.implementer_level is not None
+            and self.complexity is None
+            else self.implementer_level
+        )
+        implementer_excluded_rungs = (
+            None
+            if Role.IMPLEMENTER in repinned
+            and self.implementer_excluded_rungs is not None
+            and self.complexity is None
+            else self.implementer_excluded_rungs
+        )
         return dataclasses.replace(
             self,
             iteration=self.iteration
@@ -116,6 +132,8 @@ class Transition:
             else current.iteration,
             counters=current.counters.model_copy(update=changed),
             rung_index=rung_index,
+            implementer_level=implementer_level,
+            implementer_excluded_rungs=implementer_excluded_rungs,
         )
 
     @staticmethod
@@ -202,7 +220,13 @@ def _from_triage(task: Task, outcome: TriageReport, settings: Settings) -> Trans
         base = Transition.stay(task, step=Step.PLAN)
     complexity = _triaged_complexity(task, outcome)
     implementer = settings.roles.implementer
-    if complexity is not None and implementer.ladder_for(complexity) != implementer.ladder_for(
+    implementer_level: ComplexityName | None = None
+    if implementer.uses_levels:
+        level = outcome.complexity if task.complexity is None else task.complexity
+        if task.implementer_level is None:
+            implementer_level = level
+        base = dataclasses.replace(base, rung_index={**base.rung_index, Role.IMPLEMENTER: 0})
+    elif complexity is not None and implementer.ladder_for(complexity) != implementer.ladder_for(
         task.complexity or DEFAULT_COMPLEXITY
     ):
         index = 0
@@ -220,6 +244,7 @@ def _from_triage(task: Task, outcome: TriageReport, settings: Settings) -> Trans
     return dataclasses.replace(
         base,
         complexity=complexity,
+        implementer_level=implementer_level,
         mode=outcome.mode,
         title=outcome.title,
     )
@@ -260,13 +285,17 @@ def _changes_requested(task: Task, settings: Settings) -> Transition:
     rejections = task.counters.rejections_on_rung + 1
     rung_index = dict(task.rung_index)
     cleared_overrides: dict[Role, Rung] = {}
+    implementer_level: ComplexityName | None = None
+    implementer_excluded_rungs: list[Rung] | None = None
     counters = task.counters.model_copy(update={"rejections_on_rung": rejections})
     if rejections >= settings.roles.implementer.escalate_after:
-        move = move_up(task, Role.IMPLEMENTER, settings)
+        move = promote_implementer(task, settings)
         if move is not None:
             rung_index = move.rung_index
             cleared_overrides = move.cleared_overrides
             counters = move.counters
+            implementer_level = move.implementer_level
+            implementer_excluded_rungs = move.implementer_excluded_rungs
     counters = reset_for_new_iteration(counters)
     return Transition(
         base=task,
@@ -276,6 +305,8 @@ def _changes_requested(task: Task, settings: Settings) -> Transition:
         counters=counters,
         rung_index=rung_index,
         cleared_overrides=cleared_overrides,
+        implementer_level=implementer_level,
+        implementer_excluded_rungs=implementer_excluded_rungs,
     )
 
 

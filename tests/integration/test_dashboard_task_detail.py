@@ -827,6 +827,8 @@ async def test_legacy_usage_keeps_known_values_and_marks_default_zeros_unknown(
     connection.execute("ALTER TABLE runs DROP COLUMN usage_reported")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_mode")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_source")
+    connection.execute("ALTER TABLE tasks DROP COLUMN implementer_level")
+    connection.execute("ALTER TABLE tasks DROP COLUMN implementer_excluded_rungs")
     connection.execute("PRAGMA user_version = 7")
     migrated_connection = database.connect_and_migrate()
     migrated_connection.close()

@@ -12,7 +12,7 @@ from shikiru.domain.tasks import EscalationReason
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from shikiru.agents.contracts import QuotaWindow
+    from shikiru.agents.contracts import QuotaWindow, Rung
     from shikiru.domain.reports import Report
 
 MAX_STALL_RECOVERIES_PER_TURN = 2
@@ -61,6 +61,7 @@ class TurnCounters:
     other_retries: int = 0
     auth_failed_agents: frozenset[str] = frozenset()
     unavailable_agents: frozenset[str] = frozenset()
+    unavailable_rungs: frozenset[Rung] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ class RecoveryPolicy:
     unavailable_max_seconds: float
     unavailable_max_retries: int
     quota_wait_exhausted: bool = False
+    quota_wait_until: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -151,7 +153,10 @@ def _quota_action(resets_at: datetime | None, policy: RecoveryPolicy) -> Action:
         return WaitForQuota(until=until)
     if policy.has_next_rung_different_agent:
         return NextRung(different_agent=True)
-    return RequeueForQuota(until=until)
+    requeue_until = (
+        min(until, policy.quota_wait_until) if policy.quota_wait_until is not None else until
+    )
+    return RequeueForQuota(until=requeue_until)
 
 
 def _decide_unavailable(counters: TurnCounters, policy: RecoveryPolicy) -> Action:
@@ -165,6 +170,8 @@ def _decide_unavailable(counters: TurnCounters, policy: RecoveryPolicy) -> Actio
         return Backoff(delay=timedelta(seconds=min(delay, policy.unavailable_max_seconds)))
     if policy.has_next_rung:
         return NextRung(different_agent=False)
+    if policy.quota_wait_until is not None:
+        return RequeueForQuota(until=policy.quota_wait_until)
     return Escalate(EscalationReason.LADDER_EXHAUSTED)
 
 
@@ -177,11 +184,12 @@ def _decide_failure(result: Failed, counters: TurnCounters, policy: RecoveryPoli
     elif result.kind is FailureKind.UNAVAILABLE:
         action = _decide_unavailable(counters, policy)
     elif result.kind is FailureKind.AUTH:
-        action = (
-            NextRung(different_agent=True)
-            if policy.has_next_rung_different_agent
-            else Escalate(EscalationReason.AGENT_AUTH)
-        )
+        if policy.has_next_rung_different_agent:
+            action = NextRung(different_agent=True)
+        elif policy.quota_wait_until is not None:
+            action = RequeueForQuota(until=policy.quota_wait_until)
+        else:
+            action = Escalate(EscalationReason.AGENT_AUTH)
     elif result.kind is FailureKind.OTHER and counters.other_retries < OTHER_RETRIES_PER_TURN:
         action = RetryTurn()
     else:

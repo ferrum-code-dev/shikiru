@@ -57,6 +57,7 @@ _HOLDS_ADAPTER: TypeAdapter[frozenset[Hold]] = TypeAdapter(frozenset[Hold])
 _COUNTERS_ADAPTER: TypeAdapter[Counters] = TypeAdapter(Counters)
 _RUNG_INDEX_ADAPTER: TypeAdapter[dict[Role, int]] = TypeAdapter(dict[Role, int])
 _OVERRIDES_ADAPTER: TypeAdapter[dict[Role, Rung]] = TypeAdapter(dict[Role, Rung])
+_EXCLUDED_RUNGS_ADAPTER: TypeAdapter[list[Rung]] = TypeAdapter(list[Rung])
 _PANES_ADAPTER: TypeAdapter[dict[Role, str]] = TypeAdapter(dict[Role, str])
 _REPO_ADAPTER: TypeAdapter[RepoState] = TypeAdapter(RepoState)
 _BROWSER_CATEGORY_ACTIVE = "active"
@@ -117,7 +118,7 @@ class TaskRelationships:
 
 _TASK_COLUMNS = (
     "id, seq, parent_id, origin, title, request, mode, complexity, complexity_explicit, "
-    "priority, status, step, "
+    "implementer_level, implementer_excluded_rungs, priority, status, step, "
     "status_reason, holds, iteration, counters, rung_index, overrides, repo, slot, window_id, "
     "panes, wait_reason, requeued_at, summary, created_at, started_at, finished_at"
 )
@@ -133,6 +134,10 @@ def _row_to_task(row: sqlite3.Row, depends_on: Sequence[str]) -> Task:
         request=row["request"],
         mode=Mode(row["mode"]) if row["mode"] is not None else None,
         complexity=row["complexity"] if row["complexity_explicit"] else None,
+        implementer_level=row["implementer_level"],
+        implementer_excluded_rungs=load_json(
+            _EXCLUDED_RUNGS_ADAPTER, row["implementer_excluded_rungs"]
+        ),
         priority=row["priority"],
         depends_on=list(depends_on),
         status=Status(row["status"]),
@@ -200,6 +205,18 @@ def fetch_tasks(
             tuple(status.value for status in statuses),
         ).fetchall()
     return _rows_to_tasks(connection, rows)
+
+
+def fetch_task_ids(connection: sqlite3.Connection, *, statuses: Sequence[Status]) -> list[str]:
+    """Read task ids matching `statuses` ordered by `seq`, using columns present in every schema."""
+    if not statuses:
+        return []
+    placeholders = ", ".join("?" for _ in statuses)
+    rows = connection.execute(
+        f"SELECT id FROM tasks WHERE status IN ({placeholders}) ORDER BY seq",
+        tuple(status.value for status in statuses),
+    ).fetchall()
+    return [row["id"] for row in rows]
 
 
 def fetch_task_browser_page(
@@ -708,8 +725,8 @@ class TaskStore:
             """
             INSERT INTO tasks (
               id, seq, parent_id, origin, title, request, mode, complexity,
-              complexity_explicit, priority, status, overrides, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              complexity_explicit, implementer_level, priority, status, overrides, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -721,6 +738,7 @@ class TaskStore:
                 mode.value if mode is not None else None,
                 complexity or DEFAULT_COMPLEXITY,
                 complexity is not None,
+                complexity,
                 priority,
                 Status.QUEUED.value,
                 dump_json(_OVERRIDES_ADAPTER, overrides),
@@ -810,6 +828,8 @@ class TaskStore:
               counters = ?, rung_index = ?, overrides = ?,
               complexity = COALESCE(?, complexity),
               complexity_explicit = complexity_explicit OR ? IS NOT NULL,
+              implementer_level = COALESCE(?, implementer_level),
+              implementer_excluded_rungs = COALESCE(?, implementer_excluded_rungs),
               mode = COALESCE(?, mode), title = COALESCE(?, title),
               started_at = CASE WHEN ? = ? AND started_at IS NULL THEN ? ELSE started_at END,
               finished_at = CASE WHEN ? IN (?, ?) AND finished_at IS NULL
@@ -827,6 +847,12 @@ class TaskStore:
                 dump_json(_OVERRIDES_ADAPTER, overrides),
                 transition.complexity,
                 transition.complexity,
+                transition.implementer_level,
+                (
+                    dump_json(_EXCLUDED_RUNGS_ADAPTER, transition.implementer_excluded_rungs)
+                    if transition.implementer_excluded_rungs is not None
+                    else None
+                ),
                 transition.mode.value if transition.mode is not None else None,
                 transition.title,
                 status,

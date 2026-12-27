@@ -15,14 +15,13 @@ from shikiru.operator.lifecycle import ProjectLifecycle, RestartRefusedError
 from shikiru.paths import engine_lock_path, state_db_path
 from shikiru.process import SubprocessRunner
 from shikiru.store.commands import CommandQueue
-from shikiru.store.database import Database
+from shikiru.store.database import Database, format_timestamp
 from shikiru.tmux.client import Tmux
 from shikiru.tmux.session import SessionView
 from tests.support.clock import FakeClock
 from tests.support.config import write_minimal_project
 from tests.support.factories import TASK_CREATED_AT
 from tests.support.schema import KNOWN_SCHEMA_VERSION, database_at_schema, user_version
-from tests.support.store import seed_task
 from tests.support.waiting import MEDIUM_WAIT_SECONDS, wait_until, wait_until_advancing
 
 if TYPE_CHECKING:
@@ -35,7 +34,10 @@ pytestmark = pytest.mark.asyncio
 
 OLDER_SCHEMA_VERSION = KNOWN_SCHEMA_VERSION - 1
 ADVANCE_SECONDS = 0.25
-RUNNING_TASK_UPDATE = "UPDATE tasks SET status = ? WHERE id = ?"
+OLDER_RUNNING_TASK_INSERT = (
+    "INSERT INTO tasks (id, seq, origin, title, request, status, created_at) "
+    "VALUES ('T-1', 1, 'operator', 'Older task', 'Older task', ?, ?)"
+)
 
 
 class OlderEngine:
@@ -72,8 +74,11 @@ def _older_project(root: Path, clock: FakeClock, *, with_running_task: bool) -> 
     if with_running_task:
         connection = Database(state_db_path(root), running_engine=True).connect()
         try:
-            task = seed_task(connection, clock)
-            connection.execute(RUNNING_TASK_UPDATE, (Status.RUNNING, task.id))
+            connection.execute(
+                OLDER_RUNNING_TASK_INSERT,
+                (Status.RUNNING.value, format_timestamp(clock.now())),
+            )
+            connection.commit()
         finally:
             connection.close()
     return OlderEngine(root, clock)

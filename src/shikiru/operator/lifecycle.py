@@ -243,10 +243,9 @@ class ProjectLifecycle:
     def _running_task_ids(self, root: Path, settings: Settings) -> list[str]:
         services = self._restart_operator_factory(root, settings)
         try:
-            tasks = services.queries.list_tasks(statuses=RESTART_BLOCKING_STATUSES)
+            return services.queries.list_task_ids(statuses=RESTART_BLOCKING_STATUSES)
         finally:
             services.close()
-        return [task.id for task in tasks]
 
     async def _wait_for_engine(
         self,

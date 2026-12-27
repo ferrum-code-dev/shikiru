@@ -2038,6 +2038,8 @@ async def test_legacy_quota_rows_give_way_to_canonical_observations_in_project_v
         ("claude", "five_hour", 36.0),
     ):
         quotas.record(agent, QuotaWindow(legacy_window, used_pct, None, _START))
+    connection.execute("ALTER TABLE tasks DROP COLUMN implementer_level")
+    connection.execute("ALTER TABLE tasks DROP COLUMN implementer_excluded_rungs")
     connection.execute("PRAGMA user_version = 9")
     connection.commit()
 

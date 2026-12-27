@@ -7,10 +7,15 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from shikiru.agents.contracts import FailureKind
+from shikiru.agents.contracts import FailureKind, Rung
 from shikiru.clock import to_local
 from shikiru.domain.events import EventKind
-from shikiru.domain.ladder import move_up, pick_rung
+from shikiru.domain.ladder import (
+    move_up,
+    pick_rung,
+    select_candidate,
+    uses_first_free_selection,
+)
 from shikiru.domain.quota_scopes import agent_of
 from shikiru.domain.quota_waits import quota_wait_notification
 from shikiru.domain.recovery import (
@@ -52,6 +57,7 @@ if TYPE_CHECKING:
 
 QUOTA_BLOCK_REASON = "quota"
 _QUOTA_WAIT_EXHAUSTED_MESSAGE = "quota wait exceeded"
+_STEP_START_REASON = "step_start"
 _CONTINUE = NextTurn(continue_turn=True)
 
 
@@ -92,6 +98,52 @@ class TurnRecovery:
         self._writer = writer
         self._settings = settings
 
+    async def select_step_rung(self, task: Task, step: Step, role: Role) -> tuple[Task, bool]:
+        """Select the first free candidate at step start, or requeue if all are quota-blocked."""
+        if not uses_first_free_selection(role, self._settings) or role in task.overrides:
+            return task, False
+        now = self._clock.now()
+        deadlines = self._active_deadlines(now)
+        wait_limit = now + timedelta(seconds=self._settings.orchestration.timeouts.max_quota_wait)
+        selection = select_candidate(
+            task,
+            role,
+            self._settings,
+            deadlines,
+            wait_limit,
+            respect_override=True,
+            scope_of=self._scopes.of,
+        )
+        if selection.index is None:
+            if selection.earliest_quota_until is not None:
+                step_result = await self._requeue_for_quota(
+                    task,
+                    step,
+                    role,
+                    selection.earliest_quota_until,
+                    scope=selection.earliest_quota_scope,
+                )
+                return step_result.task, True
+            return task, False
+        if selection.index == task.rung_index.get(role, 0):
+            return task, False
+        old_rung = pick_rung(task, role, self._settings)
+        transition = dataclasses.replace(
+            Transition.stay(task, step=step, status=task.status),
+            rung_index={**task.rung_index, role: selection.index},
+        )
+        updated = await self._writer.apply(task, transition, None)
+        new_rung = pick_rung(updated, role, self._settings)
+        emit_rung_changed(
+            self._events,
+            task,
+            role,
+            old_rung,
+            new_rung,
+            data={"reason": _STEP_START_REASON},
+        )
+        return updated, False
+
     async def recover(
         self,
         task: Task,
@@ -114,7 +166,9 @@ class TurnRecovery:
             >= self._settings.orchestration.retries.unavailable_max_retries
         ):
             counters = dataclasses.replace(
-                counters, unavailable_agents=counters.unavailable_agents | {execution.rung.agent}
+                counters,
+                unavailable_agents=counters.unavailable_agents | {execution.rung.agent},
+                unavailable_rungs=counters.unavailable_rungs | {execution.rung},
             )
         emit_turn_failed(
             self._events,
@@ -127,19 +181,20 @@ class TurnRecovery:
             role=execution.role,
         )
         is_quota = isinstance(result, Failed) and result.kind is FailureKind.QUOTA
+        if isinstance(result, Failed) and result.kind is FailureKind.QUOTA:
+            self._block_quota(task, role, result.resets_at)
         action = decide(
             result,
             counters,
             self._policy(
                 task,
                 role,
+                execution.rung,
                 counters,
                 quota_wait_exhausted=execution.quota_wait_exhausted,
-                respect_override=is_quota,
+                is_quota=is_quota,
             ),
         )
-        if isinstance(result, Failed) and result.kind is FailureKind.QUOTA:
-            self._block_quota(task, role, result.resets_at)
         return await self._apply(
             task, step, role, execution=execution, counters=counters, action=action
         )
@@ -158,11 +213,46 @@ class TurnRecovery:
         self,
         task: Task,
         role: Role,
+        current_rung: Rung,
         counters: TurnCounters,
         *,
         quota_wait_exhausted: bool,
-        respect_override: bool = False,
+        is_quota: bool = False,
     ) -> RecoveryPolicy:
+        retries = self._settings.orchestration.retries
+        now = self._clock.now()
+        max_quota_wait = timedelta(seconds=self._settings.orchestration.timeouts.max_quota_wait)
+        if uses_first_free_selection(role, self._settings):
+            deadlines = self._active_deadlines(now)
+            wait_limit = now + max_quota_wait
+            excluded_scopes: frozenset[str] = (
+                frozenset({self._scopes.of(current_rung)}) if is_quota else frozenset()
+            )
+            selection = select_candidate(
+                task,
+                role,
+                self._settings,
+                deadlines,
+                wait_limit,
+                excluded_agents=counters.auth_failed_agents,
+                excluded_rungs=counters.unavailable_rungs,
+                excluded_scopes=excluded_scopes,
+                respect_override=is_quota,
+                scope_of=self._scopes.of,
+            )
+            has_free = selection.index is not None
+            return RecoveryPolicy(
+                now=now,
+                max_quota_wait=max_quota_wait,
+                has_next_rung=has_free,
+                has_next_rung_different_agent=has_free,
+                unavailable_initial_seconds=retries.unavailable_initial_seconds,
+                unavailable_multiplier=retries.unavailable_multiplier,
+                unavailable_max_seconds=retries.unavailable_max_seconds,
+                unavailable_max_retries=retries.unavailable_max_retries,
+                quota_wait_exhausted=quota_wait_exhausted,
+                quota_wait_until=selection.earliest_quota_until,
+            )
         current = move_up(
             task,
             role,
@@ -179,13 +269,12 @@ class TurnRecovery:
             self._settings,
             different_agent=True,
             blocked_scopes=blocked,
-            respect_override=respect_override,
+            respect_override=is_quota,
             scope_of=self._scopes.of,
         )
-        retries = self._settings.orchestration.retries
         return RecoveryPolicy(
-            now=self._clock.now(),
-            max_quota_wait=timedelta(seconds=self._settings.orchestration.timeouts.max_quota_wait),
+            now=now,
+            max_quota_wait=max_quota_wait,
             has_next_rung=current is not None,
             has_next_rung_different_agent=different is not None,
             unavailable_initial_seconds=retries.unavailable_initial_seconds,
@@ -207,10 +296,19 @@ class TurnRecovery:
     ) -> RecoveryStep:
         if isinstance(action, NextRung):
             return await self._next_rung(
-                task, step, role, execution.result, action=action, counters=counters
+                task,
+                step,
+                role,
+                execution.result,
+                current_rung=execution.rung,
+                action=action,
+                counters=counters,
             )
         if isinstance(action, RequeueForQuota):
-            return await self._requeue_for_quota(task, step, role, action.until)
+            scope = self._earliest_quota_scope(
+                task, role, counters, execution.rung, execution.result
+            )
+            return await self._requeue_for_quota(task, step, role, action.until, scope=scope)
         if isinstance(action, Escalate):
             return RecoveryStep(task, TurnCounters(), escalation=action.reason)
         return await self._retry(task, role, execution, counters, action)
@@ -249,9 +347,14 @@ class TurnRecovery:
         role: Role,
         result: TurnResult,
         *,
+        current_rung: Rung,
         action: NextRung,
         counters: TurnCounters,
     ) -> RecoveryStep:
+        if uses_first_free_selection(role, self._settings):
+            return await self._next_candidate_rung(
+                task, step, role, result, current_rung=current_rung, counters=counters
+            )
         blocked = counters.auth_failed_agents
         if action.different_agent:
             blocked |= self._blocked_scopes()
@@ -266,6 +369,7 @@ class TurnRecovery:
                 TurnCounters(
                     auth_failed_agents=counters.auth_failed_agents,
                     unavailable_agents=counters.unavailable_agents,
+                    unavailable_rungs=counters.unavailable_rungs,
                 ),
                 next_turn=NextTurn(handoff=action.different_agent),
             )
@@ -279,29 +383,178 @@ class TurnRecovery:
         )
         return RecoveryStep(task, TurnCounters(), escalation=reason)
 
+    async def _next_candidate_rung(
+        self,
+        task: Task,
+        step: Step,
+        role: Role,
+        result: TurnResult,
+        *,
+        current_rung: Rung,
+        counters: TurnCounters,
+    ) -> RecoveryStep:
+        moved = await self._move_candidate(
+            task, step, role, current_rung=current_rung, result=result, counters=counters
+        )
+        if moved is not None:
+            updated, agent_changed = moved
+            return RecoveryStep(
+                updated,
+                TurnCounters(
+                    auth_failed_agents=counters.auth_failed_agents,
+                    unavailable_agents=counters.unavailable_agents,
+                    unavailable_rungs=counters.unavailable_rungs,
+                ),
+                next_turn=NextTurn(handoff=agent_changed),
+            )
+        now = self._clock.now()
+        is_quota = isinstance(result, Failed) and result.kind is FailureKind.QUOTA
+        selection = select_candidate(
+            task,
+            role,
+            self._settings,
+            self._active_deadlines(now),
+            now + timedelta(seconds=self._settings.orchestration.timeouts.max_quota_wait),
+            excluded_agents=counters.auth_failed_agents,
+            excluded_rungs=counters.unavailable_rungs,
+            excluded_scopes=(
+                frozenset({self._scopes.of(current_rung)}) if is_quota else frozenset()
+            ),
+            respect_override=is_quota,
+            scope_of=self._scopes.of,
+        )
+        if selection.earliest_quota_until is not None:
+            return await self._requeue_for_quota(
+                task,
+                step,
+                role,
+                selection.earliest_quota_until,
+                scope=selection.earliest_quota_scope,
+            )
+        if isinstance(result, Failed) and result.kind is FailureKind.QUOTA:
+            until = quota_block_until(result.resets_at, now)
+            return await self._requeue_for_quota(task, step, role, until)
+        reason = (
+            EscalationReason.AGENT_AUTH
+            if isinstance(result, Failed) and result.kind is FailureKind.AUTH
+            else EscalationReason.LADDER_EXHAUSTED
+        )
+        return RecoveryStep(task, TurnCounters(), escalation=reason)
+
     async def _requeue_for_quota(
-        self, task: Task, step: Step, role: Role, until: datetime
+        self,
+        task: Task,
+        step: Step,
+        role: Role,
+        until: datetime,
+        *,
+        scope: str | None = None,
     ) -> RecoveryStep:
         previous_status = task.status
         self._tasks.set_slot(task.id, None)
         self._tasks.set_wait_reason(task.id, WaitReason.QUOTA)
         transition = Transition.stay(task, step=step, status=Status.QUEUED)
         updated = await self._writer.apply(task, transition, None)
-        rung = pick_rung(updated, role, self._settings)
-        scope = self._scopes.of(rung)
+        resolved_scope = (
+            scope
+            if scope is not None
+            else self._scopes.of(pick_rung(updated, role, self._settings))
+        )
         now = self._clock.now()
         self._events.append(
             EventKind.QUOTA_WAIT,
             task_id=task.id,
             message=quota_wait_notification(task.id, to_local(until), to_local(now)),
             data={
-                "agent": agent_of(scope),
-                "scope": scope,
+                "agent": agent_of(resolved_scope),
+                "scope": resolved_scope,
                 "until": until.isoformat(),
                 "previous_status": previous_status.value,
             },
         )
         return RecoveryStep(updated, TurnCounters(), requeued=True)
+
+    async def _move_candidate(
+        self,
+        task: Task,
+        step: Step,
+        role: Role,
+        *,
+        current_rung: Rung,
+        result: TurnResult,
+        counters: TurnCounters,
+    ) -> tuple[Task, bool] | None:
+        is_quota = isinstance(result, Failed) and result.kind is FailureKind.QUOTA
+        now = self._clock.now()
+        deadlines = self._active_deadlines(now)
+        wait_limit = now + timedelta(seconds=self._settings.orchestration.timeouts.max_quota_wait)
+        excluded_scopes: frozenset[str] = (
+            frozenset({self._scopes.of(current_rung)}) if is_quota else frozenset()
+        )
+        selection = select_candidate(
+            task,
+            role,
+            self._settings,
+            deadlines,
+            wait_limit,
+            excluded_agents=counters.auth_failed_agents,
+            excluded_rungs=counters.unavailable_rungs,
+            excluded_scopes=excluded_scopes,
+            respect_override=is_quota,
+            scope_of=self._scopes.of,
+        )
+        if selection.index is None:
+            return None
+        old_rung = pick_rung(task, role, self._settings)
+        cleared = {role: task.overrides[role]} if role in task.overrides and not is_quota else {}
+        transition = dataclasses.replace(
+            Transition.stay(task, step=step, status=task.status),
+            rung_index={**task.rung_index, role: selection.index},
+            cleared_overrides=cleared,
+        )
+        updated = await self._writer.apply(task, transition, None)
+        new_rung = pick_rung(updated, role, self._settings)
+        agent_changed = new_rung.agent != old_rung.agent
+        emit_rung_changed(
+            self._events,
+            task,
+            role,
+            old_rung,
+            new_rung,
+            data={"different_agent": agent_changed, "result": type(result).__name__},
+        )
+        return updated, agent_changed
+
+    def _earliest_quota_scope(
+        self,
+        task: Task,
+        role: Role,
+        counters: TurnCounters,
+        current_rung: Rung,
+        result: TurnResult,
+    ) -> str | None:
+        if not uses_first_free_selection(role, self._settings):
+            return None
+        now = self._clock.now()
+        is_quota = isinstance(result, Failed) and result.kind is FailureKind.QUOTA
+        selection = select_candidate(
+            task,
+            role,
+            self._settings,
+            self._active_deadlines(now),
+            now + timedelta(seconds=self._settings.orchestration.timeouts.max_quota_wait),
+            excluded_agents=counters.auth_failed_agents,
+            excluded_rungs=counters.unavailable_rungs,
+            excluded_scopes=(
+                frozenset({self._scopes.of(current_rung)}) if is_quota else frozenset()
+            ),
+            respect_override=is_quota,
+            scope_of=self._scopes.of,
+        )
+        return selection.earliest_quota_scope
+
+    def _active_deadlines(self, now: datetime) -> dict[str, datetime]:
+        return {block.scope: block.until for block in self._quota.active_blocks(now)}
 
     async def _move_rung(
         self,
