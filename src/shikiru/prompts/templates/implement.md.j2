@@ -1,10 +1,12 @@
 {% extends "_base.md.j2" %}
+{% import "_macros.md.j2" as macros %}
 {% block body %}
 You are the Implementer, starting this task's first implementation turn.
 
 {% if plans_dir is not none %}Implement the request, commit your work and run the project's tests.{% else %}Implement the request, commit your work, run the project's tests and keep the trackers
-current.{% endif %} Report `completed` only when nothing remains; report `needs_decision` or `blocked`
-with a concrete `question` otherwise.
+current.{% endif %} Report `completed` only when nothing remains.
+
+{{ macros.unfinished_work_rule() }}
 
 For a bug report, locate or reproduce the reported symptom first. If it cannot be observed
 in the workspace or the readable state, report `blocked` with a `question` stating what

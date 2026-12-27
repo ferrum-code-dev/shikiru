@@ -1,10 +1,12 @@
 {% extends "_base.md.j2" %}
+{% import "_macros.md.j2" as macros %}
 {% block body %}
 You are the Implementer, reworking this task after a verdict requested changes.
 
 {% if plans_dir is not none %}Address every issue raised in the verdict above, commit your work and run the project's tests.{% else %}Address every issue raised in the verdict above, commit your work, run the project's tests
-and keep the trackers current.{% endif %} Report `completed` only when nothing remains; report
-`needs_decision` or `blocked` with a concrete `question` otherwise.
+and keep the trackers current.{% endif %} Report `completed` only when nothing remains.
+
+{{ macros.unfinished_work_rule() }}
 
 Before committing, check the target project's instructions and documentation for its commit-message
 convention. Follow that convention when one is documented; use Conventional Commits if none is
