@@ -211,7 +211,10 @@ async def test_the_agent_is_selectable_for_every_ladder_and_the_written_config_u
     rung = Rung(agent=setup.name, model=RUNTIME_DEFAULT_MODEL)
     assert settings.roles.leader.ladder == [rung]
     assert settings.roles.helper.ladder == [rung]
-    assert settings.roles.implementer.ladder == [rung]
+    assert settings.roles.implementer.levels is not None
+    assert settings.roles.implementer.levels.low == [rung]
+    assert settings.roles.implementer.levels.normal == [rung]
+    assert settings.roles.implementer.levels.high == [rung]
     assert result.doctor_report is not None
     agent_checks = [check for check in result.doctor_report.checks if setup.name in check.name]
     assert agent_checks

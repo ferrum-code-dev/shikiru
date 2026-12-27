@@ -27,7 +27,7 @@ _LEADER_LADDER = [
     Rung(agent="claude", model="opus"),
 ]
 _IMPLEMENTER_LADDER = [Rung(agent="claude", model="llama3:8b", effort="high")]
-_HIGH_COMPLEXITY_LADDER = [Rung(agent="codex", model="sol")]
+_HIGH_LEVEL = [Rung(agent="codex", model="sol")]
 _HELPER_LADDER = [Rung(agent="claude", model="haiku", effort="low")]
 
 
@@ -46,15 +46,20 @@ def test_written_ladders_load_back_as_the_same_rungs(tmp_path: Path) -> None:
             "implementer": _IMPLEMENTER_LADDER,
             "helper": _HELPER_LADDER,
         },
-        complexity={"high": _HIGH_COMPLEXITY_LADDER},
+        levels={"high": _HIGH_LEVEL},
     )
 
     settings = _load_rendered(tmp_path, config_text)
 
     assert 'ladder = ["codex:gpt-6.1-sol:high", "claude:opus"]' in config_text
+    assert "[roles.implementer.levels]" in config_text
+    assert 'high = ["codex:sol"]' in config_text
     assert settings.roles.leader.ladder == _LEADER_LADDER
-    assert settings.roles.implementer.ladder == _IMPLEMENTER_LADDER
-    assert settings.roles.implementer.complexity["high"].ladder == _HIGH_COMPLEXITY_LADDER
+    assert settings.roles.implementer.uses_levels
+    assert settings.roles.implementer.levels is not None
+    assert settings.roles.implementer.levels.low == _IMPLEMENTER_LADDER
+    assert settings.roles.implementer.levels.normal == _IMPLEMENTER_LADDER
+    assert settings.roles.implementer.levels.high == _HIGH_LEVEL
     assert settings.roles.helper.ladder == _HELPER_LADDER
 
 
@@ -99,3 +104,35 @@ def test_agent_options_with_awkward_text_load_back_unchanged(tmp_path: Path) -> 
     settings = _load_rendered(tmp_path, config_text)
 
     assert settings.agents["claude"].options == options["claude"]
+
+
+def test_default_render_writes_all_levels_from_the_detected_rung(tmp_path: Path) -> None:
+    config_text = render_config(_PROJECT)
+
+    settings = _load_rendered(tmp_path, config_text)
+
+    assert "[roles.implementer.levels]" in config_text
+    assert settings.roles.implementer.levels is not None
+    default_rung = Rung(agent="claude", model="default")
+    assert settings.roles.implementer.levels.low == [default_rung]
+    assert settings.roles.implementer.levels.normal == [default_rung]
+    assert settings.roles.implementer.levels.high == [default_rung]
+
+
+def test_complexity_overrides_still_fill_missing_levels_from_base(tmp_path: Path) -> None:
+    config_text = render_config(
+        _PROJECT,
+        ladders={
+            "leader": _LEADER_LADDER,
+            "implementer": _IMPLEMENTER_LADDER,
+            "helper": _HELPER_LADDER,
+        },
+        complexity={"low": _HIGH_LEVEL},
+    )
+
+    settings = _load_rendered(tmp_path, config_text)
+
+    assert settings.roles.implementer.levels is not None
+    assert settings.roles.implementer.levels.low == _HIGH_LEVEL
+    assert settings.roles.implementer.levels.normal == _IMPLEMENTER_LADDER
+    assert settings.roles.implementer.levels.high == _IMPLEMENTER_LADDER

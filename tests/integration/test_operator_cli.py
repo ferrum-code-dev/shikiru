@@ -149,6 +149,34 @@ async def test_cli_human_init_submit_status_and_already_stopped(tmp_path: Path) 
     assert "\x1b[" not in stdout
 
 
+async def test_init_writes_implementer_levels_and_never_rewrites_existing_config(
+    tmp_path: Path,
+) -> None:
+    await _git_project(tmp_path)
+
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+
+    assert code == 0
+    assert stderr == ""
+    config_path = tmp_path / ".shikiru" / "config.toml"
+    config_text = config_path.read_text(encoding="utf-8")
+    assert "[roles.implementer.levels]" in config_text
+    settings = load_settings(tmp_path)
+    assert settings.roles.implementer.uses_levels
+    assert settings.roles.implementer.levels is not None
+    assert settings.roles.implementer.levels.low
+    assert settings.roles.implementer.levels.normal == settings.roles.implementer.levels.low
+    assert settings.roles.implementer.levels.high == settings.roles.implementer.levels.low
+
+    marked_text = f"{config_text}\n# operator marker\n"
+    config_path.write_text(marked_text, encoding="utf-8")
+    code, _, stderr = await _cli(tmp_path, "init", "--yes")
+
+    assert code == 0
+    assert stderr == ""
+    assert config_path.read_text(encoding="utf-8") == marked_text
+
+
 @pytest.mark.parametrize("outcome", ["pending", "applied", "rejected"])
 async def test_human_submit_reports_the_engine_acknowledgement_and_allocated_identity(
     tmp_path: Path,

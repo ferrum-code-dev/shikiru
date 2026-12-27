@@ -77,7 +77,7 @@ LADDER_ACTION_CSS = """
 @dataclass(frozen=True, slots=True)
 class LadderConfiguration:
     ladders: Mapping[str, tuple[Rung, ...]]
-    complexity: Mapping[ComplexityName, tuple[Rung, ...]]
+    levels: Mapping[ComplexityName, tuple[Rung, ...]]
 
 
 class LadderEditor(Vertical):
@@ -255,7 +255,11 @@ class LadderEditor(Vertical):
                 ladders[role] = rungs
             else:
                 complexity[context] = rungs
-        return LadderConfiguration(ladders, complexity)
+        base = ladders[Role.IMPLEMENTER.value]
+        levels: dict[ComplexityName, tuple[Rung, ...]] = {
+            name: complexity.get(name, base) for name in COMPLEXITY_VALUES
+        }
+        return LadderConfiguration(ladders, levels)
 
     def show_validation_error(self, message: str) -> None:
         """Show the submitted scope error beside its editable ladder field."""

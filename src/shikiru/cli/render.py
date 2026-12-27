@@ -58,6 +58,7 @@ from shikiru.operator.doctor import (
     PLUGINS_CHECK_NAME,
     PROBE_CHECK_PREFIX,
     IneffectiveCacheSuggestion,
+    LegacyImplementerLadderSuggestion,
     MissingCacheSuggestion,
 )
 from shikiru.operator.queries import TaskNotFoundError
@@ -174,6 +175,9 @@ DOCTOR_MISSING_CACHE_HINT = (
     f"Add them to caches in {PROJECT_CONFIG_RELATIVE_PATH} to reuse them in task worktrees."
 )
 DOCTOR_INEFFECTIVE_CACHE_LABEL = "Cache entry has no effect"
+DOCTOR_LEGACY_IMPLEMENTER_LABEL = "Legacy Implementer ladder or complexity"
+DOCTOR_LEGACY_IMPLEMENTER_IGNORED = "ignored because roles.implementer.levels is configured"
+DOCTOR_LEGACY_IMPLEMENTER_MIGRATE = "legacy settings; migrate to roles.implementer.levels"
 CACHE_EFFECT_LABELS = {
     CacheEntryEffect.MATCHES_NOTHING: "matches nothing right now",
     CacheEntryEffect.NOT_GIT_IGNORED: "not Git-ignored",
@@ -669,6 +673,18 @@ def _doctor_suggestion_rows(
                         DOCTOR_SUGGESTION_NOTICE_MARKER,
                         f'{DOCTOR_INEFFECTIVE_CACHE_LABEL}: "{entry}" '
                         f"({CACHE_EFFECT_LABELS[reason]})",
+                    )
+                )
+            case LegacyImplementerLadderSuggestion(keys=keys, ignored=ignored):
+                detail = (
+                    DOCTOR_LEGACY_IMPLEMENTER_IGNORED
+                    if ignored
+                    else (DOCTOR_LEGACY_IMPLEMENTER_MIGRATE)
+                )
+                rows.append(
+                    _suggestion_text(
+                        DOCTOR_SUGGESTION_NOTICE_MARKER,
+                        f"{DOCTOR_LEGACY_IMPLEMENTER_LABEL}: {', '.join(keys)} ({detail})",
                     )
                 )
     wrapped: list[RenderableType] = [

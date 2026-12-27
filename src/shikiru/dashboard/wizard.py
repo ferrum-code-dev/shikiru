@@ -1002,7 +1002,7 @@ class InitWizardApp(App[InitWizardResult | None]):
                 trackers=trackers,
                 caches=caches,
                 ladders=ladders.ladders,
-                complexity=ladders.complexity,
+                levels=ladders.levels,
                 orchestration=orchestration,
                 agent_options=agent_options,
             )

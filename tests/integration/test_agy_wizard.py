@@ -77,12 +77,16 @@ async def test_a_unified_model_and_effort_rung_is_written_and_reloaded(
         await wait_for_finish_then_exit(pilot)
 
     config_text = (tmp_path / _CONFIG_DIRECTORY / _CONFIG_FILENAME).read_text(encoding="utf-8")
-    assert config_text.count(f'"{_AGY_LOW_TEXT}"') == len(typed)
+    assert config_text.count(f'"{_AGY_LOW_TEXT}"') == len(typed) - 1
     settings = load_settings(tmp_path)
     low_rung = Rung(agent=_AGY, model=_MODEL, effort=_EFFORT)
+    default_rung = Rung(agent=_AGY, model=RUNTIME_DEFAULT_MODEL)
     assert settings.roles.leader.ladder == [low_rung]
     assert settings.roles.helper.ladder == [low_rung]
-    assert settings.roles.implementer.ladder == [low_rung]
+    assert settings.roles.implementer.levels is not None
+    assert settings.roles.implementer.levels.low == [default_rung]
+    assert settings.roles.implementer.levels.normal == [default_rung]
+    assert settings.roles.implementer.levels.high == [default_rung]
 
 
 async def test_a_failing_models_command_shows_the_catalog_error(

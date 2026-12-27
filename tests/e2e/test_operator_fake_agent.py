@@ -37,7 +37,11 @@ FAKE_OVERRIDES = (
     "--set",
     'roles.leader.ladder=[{agent="fake",model="fake-1"}]',
     "--set",
-    'roles.implementer.ladder=[{agent="fake",model="fake-1"}]',
+    'roles.implementer.levels.low=[{agent="fake",model="fake-1"}]',
+    "--set",
+    'roles.implementer.levels.normal=[{agent="fake",model="fake-1"}]',
+    "--set",
+    'roles.implementer.levels.high=[{agent="fake",model="fake-1"}]',
     "--set",
     'roles.helper.ladder=[{agent="fake",model="fake-1"}]',
 )
