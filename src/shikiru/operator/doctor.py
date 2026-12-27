@@ -70,6 +70,8 @@ DATABASE_CHECK_NAME = "db"
 DATABASE_NOT_CREATED_DETAIL = "not created until the engine starts"
 ENGINE_OUTPUT_CHECK_NAME = "engine-output"
 PROBE_CHECK_PREFIX = "probe"
+IMPLEMENTER_LADDER_KEY = "roles.implementer.ladder"
+IMPLEMENTER_COMPLEXITY_KEY = "roles.implementer.complexity"
 
 
 class DoctorCheck(BaseModel):
@@ -101,8 +103,19 @@ class IneffectiveCacheSuggestion(BaseModel):
     reason: CacheEntryEffect
 
 
+class LegacyImplementerLadderSuggestion(BaseModel):
+    """Legacy Implementer `ladder` or `complexity` settings, ignored when levels are configured."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["legacy_implementer_ladder"] = "legacy_implementer_ladder"
+    keys: list[str]
+    ignored: bool
+
+
 DoctorSuggestion = Annotated[
-    MissingCacheSuggestion | IneffectiveCacheSuggestion, Field(discriminator="kind")
+    MissingCacheSuggestion | IneffectiveCacheSuggestion | LegacyImplementerLadderSuggestion,
+    Field(discriminator="kind"),
 ]
 
 
@@ -185,8 +198,11 @@ class Doctor:
         if probe:
             checks.extend(await self._probe_checks(settings))
         suggestions: list[DoctorSuggestion] = []
+        legacy_implementer = _legacy_implementer_suggestion(settings)
+        if legacy_implementer is not None:
+            suggestions.append(legacy_implementer)
         if repository_check.ok and cow_supported:
-            suggestions = await self._cache_suggestions(settings)
+            suggestions.extend(await self._cache_suggestions(settings))
         return DoctorReport.from_checks(checks, suggestions)
 
     async def _probe_checks(self, settings: Settings) -> list[DoctorCheck]:
@@ -366,6 +382,21 @@ class Doctor:
                 DoctorCheck(name=_plugin_check_name(name), ok=plugin_ok, detail=plugin_detail)
             )
         return checks
+
+
+def _legacy_implementer_suggestion(settings: Settings) -> LegacyImplementerLadderSuggestion | None:
+    implementer = settings.roles.implementer
+    keys: list[str] = []
+    if implementer.ladder:
+        keys.append(IMPLEMENTER_LADDER_KEY)
+    if implementer.complexity:
+        keys.append(IMPLEMENTER_COMPLEXITY_KEY)
+    if not keys:
+        return None
+    return LegacyImplementerLadderSuggestion(
+        keys=keys,
+        ignored=implementer.uses_levels,
+    )
 
 
 def _process_detail(result: ProcessResult) -> str:

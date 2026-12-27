@@ -272,8 +272,14 @@ async def test_corrected_complexity_draft_is_written_and_resolved(
         await click_button(pilot, "#wizard-finish")
 
     settings = load_settings(tmp_path)
-    assert settings.roles.implementer.complexity.keys() == {"high"}
-    assert settings.roles.implementer.complexity["high"].ladder == [
+    assert settings.roles.implementer.levels is not None
+    assert settings.roles.implementer.levels.low == [
+        Rung(agent="fake", model="smoke", effort="low"),
+    ]
+    assert settings.roles.implementer.levels.normal == [
+        Rung(agent="fake", model="smoke", effort="low"),
+    ]
+    assert settings.roles.implementer.levels.high == [
         Rung(agent="fake", model="strong", effort="high"),
     ]
     assert pick_rung(make_task(complexity="normal"), Role.IMPLEMENTER, settings) == Rung(

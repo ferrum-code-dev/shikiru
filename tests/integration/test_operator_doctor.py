@@ -22,6 +22,7 @@ from shikiru.operator.doctor import (
     DoctorCheck,
     DoctorReport,
     IneffectiveCacheSuggestion,
+    LegacyImplementerLadderSuggestion,
     MissingCacheSuggestion,
 )
 from shikiru.operator.plugin_checks import PluginChecks
@@ -59,6 +60,10 @@ ladder = [{agent = "fake", model = "default"}]
 [roles.helper]
 ladder = [{agent = "fake", model = "default"}]
 """
+
+_LEGACY_LADDER_SUGGESTION = LegacyImplementerLadderSuggestion(
+    keys=["roles.implementer.ladder"], ignored=False
+)
 
 
 async def _project(tmp_path: Path, config: str = FAKE_CONFIG) -> Path:
@@ -689,8 +694,8 @@ async def test_doctor_suggests_nothing_when_every_detected_cache_is_configured(
 
     report = await _suggestion_report(tmp_path)
 
-    assert report.suggestions == []
-    assert "Suggestions" not in "\n".join(_rendered(report))
+    assert report.suggestions == [_LEGACY_LADDER_SUGGESTION]
+    assert "Detected cache not in config" not in "\n".join(_rendered(report))
 
 
 @pytest.mark.parametrize(
@@ -731,7 +736,10 @@ async def test_doctor_flags_a_cache_entry_that_has_no_effect(
 
     report = await _suggestion_report(tmp_path)
 
-    assert report.suggestions == [IneffectiveCacheSuggestion(entry=entry, reason=reason)]
+    assert report.suggestions == [
+        _LEGACY_LADDER_SUGGESTION,
+        IneffectiveCacheSuggestion(entry=entry, reason=reason),
+    ]
     assert report.ok is True
 
 
@@ -761,7 +769,7 @@ async def test_doctor_omits_cache_suggestions_when_copy_on_write_is_unsupported(
 
     checks = {check.name: check for check in report.checks}
     assert checks["cow"].detail == CACHE_COW_UNSUPPORTED_WARNING
-    assert report.suggestions == []
+    assert report.suggestions == [_LEGACY_LADDER_SUGGESTION]
     assert report.ok is True
 
 
@@ -777,7 +785,7 @@ async def test_doctor_suggestions_leave_checks_status_and_summary_unchanged(
     without_suggestions = await _suggestion_report(tmp_path)
 
     assert with_suggestions.suggestions != []
-    assert without_suggestions.suggestions == []
+    assert without_suggestions.suggestions == [_LEGACY_LADDER_SUGGESTION]
     assert [check.name for check in with_suggestions.checks] == [
         check.name for check in without_suggestions.checks
     ]
@@ -816,3 +824,105 @@ async def test_rendered_suggestions_use_distinct_markers_without_color() -> None
     assert any(line.startswith('  ! Cache entry has no effect: "dist/"') for line in lines)
     assert any(line.startswith('  ! Cache entry has no effect: ".next"') for line in lines)
     assert lines[-1].startswith("✔ Doctor passed")
+
+
+LEVELS_WITH_LEGACY_CONFIG = """
+[project]
+name = "doctor-project"
+
+[agents.fake]
+
+[roles.leader]
+ladder = [{agent = "fake", model = "default"}]
+
+[roles.implementer]
+escalate_after = 2
+ladder = [{agent = "fake", model = "default"}]
+
+[roles.implementer.levels]
+low = ["fake:default"]
+normal = ["fake:default"]
+high = ["fake:strong:high"]
+
+[roles.implementer.complexity.high]
+ladder = [{agent = "fake", model = "strong", effort = "high"}]
+
+[roles.helper]
+ladder = [{agent = "fake", model = "default"}]
+"""
+
+LEVELS_ONLY_CONFIG = """
+[project]
+name = "doctor-project"
+
+[agents.fake]
+
+[roles.leader]
+ladder = [{agent = "fake", model = "default"}]
+
+[roles.implementer]
+escalate_after = 2
+
+[roles.implementer.levels]
+low = ["fake:default"]
+normal = ["fake:default"]
+high = ["fake:default"]
+
+[roles.helper]
+ladder = [{agent = "fake", model = "default"}]
+"""
+
+
+async def test_doctor_warns_legacy_implementer_ladder_is_ignored_when_levels_are_configured(
+    tmp_path: Path,
+) -> None:
+    root = await _project(tmp_path, LEVELS_WITH_LEGACY_CONFIG)
+
+    code, stdout, stderr = await _cli(root, "--json", "doctor")
+    human_code, human_stdout, human_stderr = await _cli(root, "doctor")
+
+    report = json.loads(stdout)
+    assert code == 0
+    assert stderr == ""
+    assert report["ok"] is True
+    assert [
+        suggestion
+        for suggestion in report["suggestions"]
+        if suggestion["kind"] == "legacy_implementer_ladder"
+    ] == [
+        {
+            "kind": "legacy_implementer_ladder",
+            "keys": ["roles.implementer.ladder", "roles.implementer.complexity"],
+            "ignored": True,
+        }
+    ]
+    assert human_code == 0
+    assert human_stderr == ""
+    compact_human = "".join(human_stdout.split())
+    assert "ignoredbecause" in compact_human
+    assert "roles.implementer.levels" in compact_human
+
+
+async def test_doctor_warns_legacy_implementer_ladder_without_levels(tmp_path: Path) -> None:
+    root = await _project(tmp_path)
+
+    report = await _suggestion_report(root)
+
+    assert report.ok is True
+    assert _LEGACY_LADDER_SUGGESTION in report.suggestions
+    compact_rendered = "".join("\n".join(_rendered(report)).split())
+    assert "legacysettings" in compact_rendered
+    assert "migratetoroles.implementer.levels" in compact_rendered
+
+
+async def test_doctor_does_not_warn_for_levels_only_implementer(tmp_path: Path) -> None:
+    root = await _project(tmp_path, LEVELS_ONLY_CONFIG)
+
+    report = await _suggestion_report(root)
+
+    assert report.ok is True
+    assert not [
+        suggestion
+        for suggestion in report.suggestions
+        if isinstance(suggestion, LegacyImplementerLadderSuggestion)
+    ]

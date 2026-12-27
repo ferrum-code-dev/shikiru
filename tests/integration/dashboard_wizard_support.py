@@ -631,11 +631,17 @@ def assert_written_ladders(tmp_path: Path, result: InitWizardResult) -> None:
         Rung(agent="fake-copy", model="strong", effort="high"),
         Rung(agent="fake", model="default"),
     ]
-    assert settings.roles.implementer.ladder == [
+    assert settings.roles.implementer.levels is not None
+    assert settings.roles.implementer.levels.low == [
+        Rung(agent="fake", model="compact-visible", effort="high"),
+    ]
+    assert settings.roles.implementer.levels.normal == [
         Rung(agent="fake-copy", model="smoke", effort="low"),
         Rung(agent="fake", model="strong", effort="high"),
     ]
-    assert settings.roles.implementer.complexity.keys() == {"low", "high"}
+    assert settings.roles.implementer.levels.high == [
+        Rung(agent="fake-copy", model="strong", effort="high"),
+    ]
     assert pick_rung(make_task(complexity="low"), Role.IMPLEMENTER, settings) == Rung(
         agent="fake", model="compact-visible", effort="high"
     )
