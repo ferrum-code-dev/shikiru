@@ -397,7 +397,7 @@ wait_for_exit ''
 WIZARD_CONFIG="$WIZARD_PROJECT/.shikiru/config.toml"
 [[ -f "$WIZARD_CONFIG" ]]
 grep -Fq 'ladder = ["fake:smoke"]' "$WIZARD_CONFIG"
-grep -Fq 'ladder = ["fake:strong"]' "$WIZARD_CONFIG"
+grep -Fq 'normal = ["fake:strong"]' "$WIZARD_CONFIG"
 record "$PACKAGE_PYTHON" - "$WORK_PROJECT" <<'PY'
 import sys
 from pathlib import Path
@@ -406,7 +406,8 @@ from shikiru.config.loader import load_settings
 
 settings = load_settings(Path(sys.argv[1]))
 assert settings.roles.leader.ladder[0].model == "smoke"
-assert settings.roles.implementer.ladder[0].model == "strong"
+assert settings.roles.implementer.levels is not None
+assert settings.roles.implementer.levels.normal[0].model == "strong"
 assert settings.roles.helper.ladder[0].model == "smoke"
 PY
 
@@ -431,8 +432,8 @@ from pathlib import Path
 
 path = Path(sys.argv[1])
 contents = path.read_text()
-if contents.count('"fake:default"') != 3:
-    raise SystemExit("init --yes did not generate all three editable model placeholders")
+if contents.count('"fake:default"') != 5:
+    raise SystemExit("init --yes did not generate all five editable model placeholders")
 path.write_text(contents.replace('"fake:default"', '"fake:smoke"'))
 PY
 DOCTOR_PATH="$RUN_ROOT/doctor.json"
