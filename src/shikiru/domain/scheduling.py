@@ -7,7 +7,13 @@ from enum import StrEnum, auto
 from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING
 
-from shikiru.domain.ladder import move_up, pick_rung
+from shikiru.domain.ladder import (
+    candidate_rungs,
+    move_up,
+    pick_rung,
+    select_candidate,
+    uses_first_free_selection,
+)
 from shikiru.domain.quota_scopes import agent_scope, covering_scope, is_blocked
 from shikiru.domain.steps import task_acting_role
 from shikiru.domain.tasks import Role, Status
@@ -112,6 +118,34 @@ def quota_blocking_scope(scopes: TaskScopes, blocked_until: Mapping[str, datetim
     return max(blocked, key=blocked_until.__getitem__, default=None)
 
 
+def earliest_quota_blocking_scope(
+    task: Task,
+    settings: Settings,
+    blocked_until: Mapping[str, datetime],
+    scope_of: Callable[[Rung], str] = agent_scope,
+) -> str | None:
+    """Return the wake scope for a quota-blocked task across its eligible candidates.
+
+    For a role using first-free selection without a manual pin, the task wakes as soon as any
+    candidate's scope resets, so that role's wake scope is the earliest-resetting candidate.
+    When both roles are blocked, the later of the two wake scopes gates dispatch; Leader wins ties.
+    """
+    role_scopes: list[str] = []
+    for role in (Role.LEADER, Role.IMPLEMENTER):
+        if uses_first_free_selection(role, settings) and role not in task.overrides:
+            candidates = candidate_rungs(task, role, settings)
+            covering = [covering_scope(scope_of(rung), blocked_until) for rung in candidates]
+            if all(scope is not None for scope in covering):
+                blocked = [scope for scope in covering if scope is not None]
+                if blocked:
+                    role_scopes.append(min(blocked, key=blocked_until.__getitem__))
+                continue
+        blocking = covering_scope(scope_of(pick_rung(task, role, settings)), blocked_until)
+        if blocking is not None:
+            role_scopes.append(blocking)
+    return max(role_scopes, key=blocked_until.__getitem__, default=None)
+
+
 def quota_wait_reroutes(
     task: Task,
     settings: Settings,
@@ -121,13 +155,25 @@ def quota_wait_reroutes(
 ) -> bool:
     """Return whether the scheduler moves `task` to another scope: its block outlasts `wait_limit`.
 
-    A role moves when the block on its scope outlasts `wait_limit` and a rung in another quota
-    scope, not blocked, exists: a higher one first, else one below. This is the rule the
-    scheduler applies to queued tasks.
+    A role moves when the block on its scope outlasts `wait_limit` and a free candidate exists.
+    This is the rule the scheduler applies to queued tasks.
     """
     for role in (Role.LEADER, Role.IMPLEMENTER):
         blocking = covering_scope(scope_of(pick_rung(task, role, settings)), blocked_until)
         if blocking is None or blocked_until[blocking] <= wait_limit:
+            continue
+        if uses_first_free_selection(role, settings):
+            selection = select_candidate(
+                task,
+                role,
+                settings,
+                blocked_until,
+                wait_limit,
+                respect_override=True,
+                scope_of=scope_of,
+            )
+            if selection.index is not None and selection.index != task.rung_index.get(role, 0):
+                return True
             continue
         moved = move_up(
             task,
@@ -155,14 +201,29 @@ def running_quota_wait_moves(
     """Return whether a running turn's quota wait moves `task` to another scope when it gives up.
 
     The engine fixes the wait's deadline at `budget_ends` when the wait starts. It gives up only
-    if the block still outlasts that deadline, and then moves the acting role to a different scope
-    when one exists that `blocked_scopes` does not hold for, the rule the engine's recovery applies.
+    if the block still outlasts that deadline, and then moves the acting role to another free
+    candidate when one exists, the rule the engine's recovery applies.
     """
     if block_until <= budget_ends:
         return False
+    role = task_acting_role(task)
+    if uses_first_free_selection(role, settings):
+        current_scope = scope_of(pick_rung(task, role, settings))
+        blocked_until = dict.fromkeys(blocked_scopes, block_until)
+        selection = select_candidate(
+            task,
+            role,
+            settings,
+            blocked_until,
+            budget_ends,
+            excluded_scopes=frozenset({current_scope}),
+            respect_override=True,
+            scope_of=scope_of,
+        )
+        return selection.index is not None
     moved = move_up(
         task,
-        task_acting_role(task),
+        role,
         settings,
         different_agent=True,
         blocked_scopes=blocked_scopes,

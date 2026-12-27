@@ -138,6 +138,7 @@ class Task(DomainModel):
     request: str
     mode: Mode | None = None
     complexity: ComplexityName | None = None
+    implementer_level: ComplexityName | None = None
     priority: int = 0
     depends_on: list[str] = Field(default_factory=list)
     status: Status

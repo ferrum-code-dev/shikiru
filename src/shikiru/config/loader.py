@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
 _PACKAGED_DEFAULTS_SOURCE = "defaults.toml"
 _SET_OVERRIDE_SOURCE = "--set"
+_IMPLEMENTER_LADDER_KEY = "roles.implementer.ladder"
+_IMPLEMENTER_COMPLEXITY_KEY = "roles.implementer.complexity"
 _BARE_WORD = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 
@@ -36,11 +38,14 @@ def load_settings(project_dir: Path, overrides: Sequence[str] = ()) -> Settings:
         project_data = _parse_toml(project_file, PROJECT_CONFIG_RELATIVE_PATH)
         merged = _deep_merge(merged, project_data)
         _record_sources(sources, project_data, PROJECT_CONFIG_RELATIVE_PATH)
+    set_keys: list[str] = []
     for override in overrides:
         key_path, value = _parse_set_override(override)
         fragment = _nest(key_path, value)
         merged = _deep_merge(merged, fragment)
         sources[key_path] = _SET_OVERRIDE_SOURCE
+        set_keys.append(key_path)
+    _reject_legacy_implementer_overrides(merged, set_keys)
     try:
         return Settings.model_validate(merged)
     except ValidationError as error:
@@ -146,6 +151,29 @@ def _parse_set_override(text: str) -> tuple[str, Any]:
 def _invalid_set_override(key_path: str, error: ConfigError) -> ConfigError:
     message = f"{_SET_OVERRIDE_SOURCE}: {key_path}: {error}"
     return ConfigError(message)
+
+
+def _reject_legacy_implementer_overrides(merged: dict[str, Any], set_keys: Sequence[str]) -> None:
+    roles = merged.get("roles")
+    if not isinstance(roles, dict):
+        return
+    implementer = cast("dict[str, Any]", roles).get("implementer")
+    if (
+        not isinstance(implementer, dict)
+        or cast("dict[str, Any]", implementer).get("levels") is None
+    ):
+        return
+    complexity_prefix = f"{_IMPLEMENTER_COMPLEXITY_KEY}."
+    for key_path in set_keys:
+        if key_path in (
+            _IMPLEMENTER_LADDER_KEY,
+            _IMPLEMENTER_COMPLEXITY_KEY,
+        ) or key_path.startswith(complexity_prefix):
+            message = (
+                f"{_SET_OVERRIDE_SOURCE}: {key_path}: cannot override legacy implementer "
+                "ladder or complexity when roles.implementer.levels is configured"
+            )
+            raise ConfigError(message)
 
 
 def _parse_set_value(raw_value: str) -> Any:

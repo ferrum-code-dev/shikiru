@@ -117,10 +117,28 @@ class TaskRelationships:
 
 _TASK_COLUMNS = (
     "id, seq, parent_id, origin, title, request, mode, complexity, complexity_explicit, "
-    "priority, status, step, "
+    "implementer_level, priority, status, step, "
     "status_reason, holds, iteration, counters, rung_index, overrides, repo, slot, window_id, "
     "panes, wait_reason, requeued_at, summary, created_at, started_at, finished_at"
 )
+_LEGACY_TASK_COLUMNS = (
+    "id, seq, parent_id, origin, title, request, mode, complexity, complexity_explicit, "
+    "NULL AS implementer_level, priority, status, step, "
+    "status_reason, holds, iteration, counters, rung_index, overrides, repo, slot, window_id, "
+    "panes, wait_reason, requeued_at, summary, created_at, started_at, finished_at"
+)
+_IMPLEMENTER_LEVEL_COLUMN = "implementer_level"
+
+
+def _has_implementer_level(connection: sqlite3.Connection) -> bool:
+    return any(
+        row[1] == _IMPLEMENTER_LEVEL_COLUMN
+        for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+    )
+
+
+def _task_columns(connection: sqlite3.Connection) -> str:
+    return _TASK_COLUMNS if _has_implementer_level(connection) else _LEGACY_TASK_COLUMNS
 
 
 def _row_to_task(row: sqlite3.Row, depends_on: Sequence[str]) -> Task:
@@ -133,6 +151,7 @@ def _row_to_task(row: sqlite3.Row, depends_on: Sequence[str]) -> Task:
         request=row["request"],
         mode=Mode(row["mode"]) if row["mode"] is not None else None,
         complexity=row["complexity"] if row["complexity_explicit"] else None,
+        implementer_level=row["implementer_level"],
         priority=row["priority"],
         depends_on=list(depends_on),
         status=Status(row["status"]),
@@ -179,9 +198,8 @@ def _rows_to_tasks(connection: sqlite3.Connection, rows: Sequence[sqlite3.Row]) 
 
 def fetch_task(connection: sqlite3.Connection, task_id: str) -> Task | None:
     """Read one task by id, or `None` if it doesn't exist."""
-    row = connection.execute(
-        f"SELECT {_TASK_COLUMNS} FROM tasks WHERE id = ?", (task_id,)
-    ).fetchone()
+    columns = _task_columns(connection)
+    row = connection.execute(f"SELECT {columns} FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if row is None:
         return None
     return _row_to_task(row, _fetch_depends_on(connection, [task_id])[task_id])
@@ -191,12 +209,13 @@ def fetch_tasks(
     connection: sqlite3.Connection, *, statuses: Sequence[Status] | None = None
 ) -> list[Task]:
     """Read every task, optionally restricted to `statuses`, ordered by `seq`."""
+    columns = _task_columns(connection)
     if statuses is None:
-        rows = connection.execute(f"SELECT {_TASK_COLUMNS} FROM tasks ORDER BY seq").fetchall()
+        rows = connection.execute(f"SELECT {columns} FROM tasks ORDER BY seq").fetchall()
     else:
         placeholders = ", ".join("?" for _ in statuses)
         rows = connection.execute(
-            f"SELECT {_TASK_COLUMNS} FROM tasks WHERE status IN ({placeholders}) ORDER BY seq",
+            f"SELECT {columns} FROM tasks WHERE status IN ({placeholders}) ORDER BY seq",
             tuple(status.value for status in statuses),
         ).fetchall()
     return _rows_to_tasks(connection, rows)
@@ -704,29 +723,55 @@ class TaskStore:
         depends_on: Sequence[str],
         overrides: dict[Role, Rung],
     ) -> None:
-        self._connection.execute(
-            """
-            INSERT INTO tasks (
-              id, seq, parent_id, origin, title, request, mode, complexity,
-              complexity_explicit, priority, status, overrides, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                task_id,
-                seq,
-                parent_id,
-                origin.value,
-                title,
-                request,
-                mode.value if mode is not None else None,
-                complexity or DEFAULT_COMPLEXITY,
-                complexity is not None,
-                priority,
-                Status.QUEUED.value,
-                dump_json(_OVERRIDES_ADAPTER, overrides),
-                format_timestamp(self._clock.now()),
-            ),
-        )
+        if _has_implementer_level(self._connection):
+            self._connection.execute(
+                """
+                INSERT INTO tasks (
+                  id, seq, parent_id, origin, title, request, mode, complexity,
+                  complexity_explicit, implementer_level, priority, status, overrides, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    seq,
+                    parent_id,
+                    origin.value,
+                    title,
+                    request,
+                    mode.value if mode is not None else None,
+                    complexity or DEFAULT_COMPLEXITY,
+                    complexity is not None,
+                    complexity,
+                    priority,
+                    Status.QUEUED.value,
+                    dump_json(_OVERRIDES_ADAPTER, overrides),
+                    format_timestamp(self._clock.now()),
+                ),
+            )
+        else:
+            self._connection.execute(
+                """
+                INSERT INTO tasks (
+                  id, seq, parent_id, origin, title, request, mode, complexity,
+                  complexity_explicit, priority, status, overrides, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    seq,
+                    parent_id,
+                    origin.value,
+                    title,
+                    request,
+                    mode.value if mode is not None else None,
+                    complexity or DEFAULT_COMPLEXITY,
+                    complexity is not None,
+                    priority,
+                    Status.QUEUED.value,
+                    dump_json(_OVERRIDES_ADAPTER, overrides),
+                    format_timestamp(self._clock.now()),
+                ),
+            )
         self._connection.executemany(
             "INSERT INTO task_deps (task_id, depends_on) VALUES (?, ?)",
             [(task_id, dep) for dep in depends_on],
@@ -810,6 +855,7 @@ class TaskStore:
               counters = ?, rung_index = ?, overrides = ?,
               complexity = COALESCE(?, complexity),
               complexity_explicit = complexity_explicit OR ? IS NOT NULL,
+              implementer_level = COALESCE(?, implementer_level),
               mode = COALESCE(?, mode), title = COALESCE(?, title),
               started_at = CASE WHEN ? = ? AND started_at IS NULL THEN ? ELSE started_at END,
               finished_at = CASE WHEN ? IN (?, ?) AND finished_at IS NULL
@@ -827,6 +873,7 @@ class TaskStore:
                 dump_json(_OVERRIDES_ADAPTER, overrides),
                 transition.complexity,
                 transition.complexity,
+                transition.implementer_level,
                 transition.mode.value if transition.mode is not None else None,
                 transition.title,
                 status,

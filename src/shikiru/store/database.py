@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3  # noqa: TID251
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -31,6 +32,12 @@ _BACKUP_SUFFIX = ".db"
 _BEGIN = "BEGIN"
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
 _READ_VERSION = "PRAGMA user_version"
+_ADD_COLUMN_PATTERN = re.compile(
+    r"^\s*ALTER\s+TABLE\s+(?P<table>\w+)\s+ADD\s+COLUMN\s+(?P<column>\w+)\b",
+    re.IGNORECASE,
+)
+_TABLE_GROUP = "table"
+_COLUMN_GROUP = "column"
 TEST_STATE_ROOTS_ENV_VAR = "SHIKIRU_TEST_STATE_ROOTS"
 _OUTSIDE_TEST_ROOTS_MESSAGE = (
     "a test may open only state databases under its temporary directories: {path}"
@@ -278,8 +285,20 @@ def _migrate(connection: sqlite3.Connection, path: Path) -> None:
             if number <= _schema_version(connection):
                 continue
             for statement in _statements(sql):
+                if _column_already_exists(connection, statement):
+                    continue
                 connection.execute(statement)
             connection.execute(f"PRAGMA user_version = {number}")
+
+
+def _column_already_exists(connection: sqlite3.Connection, statement: str) -> bool:
+    match = _ADD_COLUMN_PATTERN.match(statement)
+    if match is None:
+        return False
+    table = match.group(_TABLE_GROUP)
+    column = match.group(_COLUMN_GROUP)
+    existing = {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+    return column in existing
 
 
 def _backups_dir(path: Path) -> Path:

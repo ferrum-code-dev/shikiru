@@ -1,6 +1,6 @@
 # Quota waits and implementer levels
 
-Status: Part A implemented; Part B pending. [design.md](../design.md) describes the current behaviour.
+Status: Part A and Part B core (config, persistence, selection, recovery) implemented; Part B tooling (`doctor`, `init`, wizard, ladder editor) pending. [design.md](../design.md) describes the current behaviour.
 
 ## Problem
 

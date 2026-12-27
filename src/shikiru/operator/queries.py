@@ -62,9 +62,8 @@ from shikiru.domain.runs import Run, RunStatus, has_positive_token_evidence
 from shikiru.domain.scheduling import (
     WaitReason,
     dispatch_sort_key,
+    earliest_quota_blocking_scope,
     occupied_slot_ids,
-    quota_blocking_scope,
-    task_scopes,
 )
 from shikiru.domain.status_tasks import select_human_status_tasks
 from shikiru.domain.steps import TURN_LIFECYCLE_KINDS, acting_role
@@ -812,8 +811,8 @@ class OperatorQueries:
             return None, None
         if task.status is Status.QUEUED and task.wait_reason == WaitReason.QUOTA.value:
             deadlines = {name: block.until for name, block in active_blocks.items()}
-            scope = quota_blocking_scope(
-                task_scopes(task, self._settings, self._quota_scope_of), deadlines
+            scope = earliest_quota_blocking_scope(
+                task, self._settings, deadlines, self._quota_scope_of
             )
             return (scope, active_blocks[scope].until) if scope is not None else (None, None)
         if task.status in (Status.RUNNING, Status.INTEGRATING) and task.step is not None:

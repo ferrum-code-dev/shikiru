@@ -11,7 +11,13 @@ from typing import TYPE_CHECKING
 from shikiru.clock import to_local
 from shikiru.domain.events import EventKind
 from shikiru.domain.faults import next_backoff
-from shikiru.domain.ladder import move_up, pick_rung
+from shikiru.domain.ladder import (
+    candidate_rungs,
+    move_up,
+    pick_rung,
+    select_candidate,
+    uses_first_free_selection,
+)
 from shikiru.domain.quota_scopes import agent_of, covering_scope, covers
 from shikiru.domain.quota_waits import quota_wait_notification
 from shikiru.domain.scheduling import (
@@ -19,9 +25,9 @@ from shikiru.domain.scheduling import (
     ReadySchedule,
     SchedulingGates,
     WaitReason,
+    earliest_quota_blocking_scope,
     occupied_slot_ids,
     pick_ready,
-    quota_blocking_scope,
     task_scopes,
 )
 from shikiru.domain.steps import Transition
@@ -141,18 +147,24 @@ class Scheduler:
                 task
                 for task in tasks
                 if task.status is Status.QUEUED
-                and any(
-                    covers(block.scope, scope)
-                    for scope in dataclasses.astuple(
-                        task_scopes(task, self._settings, self._scopes.of)
-                    )
-                )
+                and any(covers(block.scope, scope) for scope in self._refresh_scopes(task))
             ]
             if queued:
                 requeues = [task.requeued_at for task in queued if task.requeued_at is not None]
                 demands[block.scope] = max(requeues, default=None)
         for scope, demanded_at in demands.items():
             self._reconciler.request_refresh(scope, demanded_at=demanded_at)
+
+    def _refresh_scopes(self, task: Task) -> list[str]:
+        scopes: list[str] = []
+        for role in (Role.LEADER, Role.IMPLEMENTER):
+            if uses_first_free_selection(role, self._settings) and role not in task.overrides:
+                scopes.extend(
+                    self._scopes.of(rung) for rung in candidate_rungs(task, role, self._settings)
+                )
+            else:
+                scopes.append(self._scopes.of(pick_rung(task, role, self._settings)))
+        return scopes
 
     def _advance_quota_blocked(self, tasks: list[Task], schedule: ReadySchedule) -> bool:
         now = self._clock.now()
@@ -172,23 +184,40 @@ class Scheduler:
                     continue
                 if self._reconciler.awaiting_demanded_probe(blocks[blocking]):
                     continue
-                move = move_up(
-                    task,
-                    role,
-                    self._settings,
-                    different_agent=True,
-                    blocked_scopes=blocked_scopes,
-                    respect_override=True,
-                    scope_of=self._scopes.of,
-                )
-                if move is None:
-                    continue
-                transition = dataclasses.replace(
-                    Transition.stay(task, step=task.step, status=task.status),
-                    counters=move.counters,
-                    rung_index=move.rung_index,
-                    cleared_overrides=move.cleared_overrides,
-                )
+                if uses_first_free_selection(role, self._settings):
+                    selection = select_candidate(
+                        task,
+                        role,
+                        self._settings,
+                        deadlines,
+                        wait_limit,
+                        respect_override=True,
+                        scope_of=self._scopes.of,
+                    )
+                    if selection.index is None or selection.index == task.rung_index.get(role, 0):
+                        continue
+                    transition = dataclasses.replace(
+                        Transition.stay(task, step=task.step, status=task.status),
+                        rung_index={**task.rung_index, role: selection.index},
+                    )
+                else:
+                    move = move_up(
+                        task,
+                        role,
+                        self._settings,
+                        different_agent=True,
+                        blocked_scopes=blocked_scopes,
+                        respect_override=True,
+                        scope_of=self._scopes.of,
+                    )
+                    if move is None:
+                        continue
+                    transition = dataclasses.replace(
+                        Transition.stay(task, step=task.step, status=task.status),
+                        counters=move.counters,
+                        rung_index=move.rung_index,
+                        cleared_overrides=move.cleared_overrides,
+                    )
                 self._tasks.apply_transition(task.id, transition)
                 task = self._tasks.require(task.id)
                 new_rung = pick_rung(task, role, self._settings)
@@ -246,7 +275,7 @@ class Scheduler:
         )
         if latest and latest[0].kind is EventKind.QUOTA_WAIT:
             return
-        scope = quota_blocking_scope(task_scopes(task, self._settings, self._scopes.of), deadlines)
+        scope = earliest_quota_blocking_scope(task, self._settings, deadlines, self._scopes.of)
         if scope is None:
             return
         until = deadlines[scope]

@@ -16,6 +16,7 @@ from shikiru.errors import InvariantError
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from shikiru.agents.contracts import Rung
     from shikiru.domain.feedback import FeedbackInput
     from shikiru.domain.recovery import TurnCounters
     from shikiru.domain.reports import Report, ReportKind
@@ -40,6 +41,8 @@ class TurnOverrides:
     kind: ReportKind | None = None
     conflict_context: str | None = None
     feedback: FeedbackInput | None = None
+    skip_rung: Rung | None = None
+    min_index: int = 0
 
 
 NO_OVERRIDES = TurnOverrides()
@@ -112,8 +115,8 @@ class TurnLoop:
         overrides: TurnOverrides = NO_OVERRIDES,
     ) -> TurnLoopResult:
         """Run `step`'s turn and its recoveries until a report, a hold or an escalation."""
-        current = self._tasks.require(task.id)
-        if current.held:
+        current, stopped = await self._prepare_step(task.id, step, overrides)
+        if stopped:
             return TurnsStopped(current, counters)
         current_step = step
         execution = await self._execute(current, current_step, overrides, ORDINARY_TURN)
@@ -146,6 +149,23 @@ class TurnLoop:
                 return TurnsStopped(current, counters)
             execution = await self._execute(current, current_step, overrides, recovery.next_turn)
         return TurnsStopped(self._tasks.require(current.id), counters)
+
+    async def _prepare_step(
+        self, task_id: str, step: Step, overrides: TurnOverrides
+    ) -> tuple[Task, bool]:
+        current = self._tasks.require(task_id)
+        if current.held:
+            return current, True
+        if current.id in self._resumed:
+            return current, False
+        role = _acting_role(step, overrides.role)
+        return await self._recovery.select_step_rung(
+            current,
+            step,
+            role,
+            skip_rung=overrides.skip_rung,
+            min_index=overrides.min_index,
+        )
 
     async def _execute(
         self, task: Task, step: Step, overrides: TurnOverrides, next_turn: NextTurn

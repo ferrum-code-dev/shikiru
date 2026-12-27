@@ -11,6 +11,7 @@ from shikiru.agents.contracts import Rung, parse_rung
 from shikiru.errors import ConfigError
 
 ComplexityName = Literal["low", "normal", "high"]
+LEVEL_ORDER: Final[tuple[ComplexityName, ...]] = ("low", "normal", "high")
 MERGE_INTEGRATION = "merge"
 SQUASH_INTEGRATION = "squash"
 PULL_REQUEST_INTEGRATION = "pr"
@@ -192,16 +193,66 @@ class RoleConfig(ConfigModel):
     ladder: list[ConfiguredRung]
 
 
-class ImplementerConfig(RoleConfig):
-    """`[roles.implementer]`: a base ladder plus escalation and per-complexity overrides."""
+class ImplementerLevelsConfig(ConfigModel):
+    """`[roles.implementer.levels]`: required non-empty pools for `low`, `normal` and `high`."""
 
+    low: list[ConfiguredRung] = Field(min_length=1)
+    normal: list[ConfiguredRung] = Field(min_length=1)
+    high: list[ConfiguredRung] = Field(min_length=1)
+
+    def rungs_for(self, level: ComplexityName) -> list[Rung]:
+        """Return the configured rungs of `level` in preference order."""
+        return list(getattr(self, level))
+
+    def all_rungs(self) -> list[Rung]:
+        """Return every configured rung across `low`, `normal` and `high` in level order."""
+        return [*self.low, *self.normal, *self.high]
+
+
+class ImplementerConfig(ConfigModel):
+    """`[roles.implementer]`: named levels, or a legacy base ladder with complexity overrides."""
+
+    ladder: list[ConfiguredRung] = Field(default_factory=list)
+    levels: ImplementerLevelsConfig | None = None
     escalate_after: int
     complexity: dict[ComplexityName, ComplexityLadder] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def _ladder_required_without_levels(self) -> ImplementerConfig:
+        if self.levels is None and not self.ladder:
+            message = "roles.implementer.ladder must be non-empty when levels is not configured"
+            raise ValueError(message)
+        return self
+
+    @property
+    def uses_levels(self) -> bool:
+        """Whether named implementer levels are configured."""
+        return self.levels is not None
+
+    def level_rungs(self, level: ComplexityName) -> list[Rung]:
+        """Return the rungs of `level` when `levels` is configured."""
+        if self.levels is None:
+            message = "roles.implementer.levels is not configured"
+            raise ValueError(message)
+        return self.levels.rungs_for(level)
+
+    def candidate_rungs(self, level: ComplexityName) -> list[Rung]:
+        """Return the rungs of `level` followed by every higher level, never a lower one."""
+        if self.levels is None:
+            message = "roles.implementer.levels is not configured"
+            raise ValueError(message)
+        start = LEVEL_ORDER.index(level)
+        rungs: list[Rung] = []
+        for candidate_level in LEVEL_ORDER[start:]:
+            rungs.extend(self.levels.rungs_for(candidate_level))
+        return rungs
+
     def ladder_for(self, complexity: ComplexityName) -> list[Rung]:
-        """Resolve the ladder for `complexity`, falling back to the base ladder."""
+        """Resolve the ladder for `complexity`, using `levels` when configured."""
+        if self.levels is not None:
+            return self.candidate_rungs(complexity)
         override = self.complexity.get(complexity)
-        return override.ladder if override is not None else self.ladder
+        return override.ladder if override is not None else list(self.ladder or ())
 
 
 class RolesConfig(ConfigModel):
@@ -376,9 +427,16 @@ class Settings(ConfigModel):
     retention: RetentionConfig
 
     def ladder_rungs(self) -> list[Rung]:
-        """Return every configured rung: leader, implementer, complexity overrides, helper."""
-        rungs = [*self.roles.leader.ladder, *self.roles.implementer.ladder]
-        for override in self.roles.implementer.complexity.values():
+        """Return every active configured rung across leader, implementer and helper."""
+        implementer = self.roles.implementer
+        if implementer.levels is not None:
+            return [
+                *self.roles.leader.ladder,
+                *implementer.levels.all_rungs(),
+                *self.roles.helper.ladder,
+            ]
+        rungs = [*self.roles.leader.ladder, *(implementer.ladder or ())]
+        for override in implementer.complexity.values():
             rungs.extend(override.ladder)
         rungs.extend(self.roles.helper.ladder)
         return rungs
