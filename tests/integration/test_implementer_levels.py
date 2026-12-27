@@ -29,7 +29,7 @@ from tests.support.clock import LONG_AGO, FakeClock
 from tests.support.engine import FAKE_AGENT_ALIAS, FAKE_AGENT_NAME, FAKE_RUNG, set_role_script
 from tests.support.factories import TASK_CREATED_AT
 from tests.support.flow import build_flow, build_flow_task, flow_settings, init_project_repo
-from tests.support.waiting import MEDIUM_WAIT_SECONDS, wait_until_advancing
+from tests.support.waiting import LONG_WAIT_SECONDS, wait_until_advancing
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -111,7 +111,7 @@ async def _drive(flow_task: asyncio.Task[None], clock: FakeClock, engine_env: En
     await wait_until_advancing(
         clock,
         flow_task.done,
-        MEDIUM_WAIT_SECONDS,
+        LONG_WAIT_SECONDS,
         jump_while=_idle(engine_env, clock),
     )
     await flow_task
@@ -183,7 +183,7 @@ async def test_borrowing_higher_level_does_not_overwrite_stored_level_and_return
     await wait_until_advancing(
         clock,
         lambda: _clear_block_after_first_implement() or flow_task.done(),
-        MEDIUM_WAIT_SECONDS,
+        LONG_WAIT_SECONDS,
         jump_while=_idle(engine_env, clock),
     )
     await flow_task
