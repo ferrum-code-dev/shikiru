@@ -63,3 +63,10 @@ question and options for the Operator, exactly one of them `recommended`.
 Set `needs_input` on an option that asks the Operator to provide something (a file, a result, access,
 a value): choosing it lets the Operator type the details.
 {%- endmacro %}
+
+{% macro unfinished_work_rule() -%}
+Work that is large or unfinished is not a reason to stop: continue until it is done. Report
+`needs_decision` when someone else must make a choice, and `blocked` when you need something that
+you cannot get yourself, such as access, a file or a log. In both cases, ask a concrete `question`.
+Never ask whether you or another turn can continue.
+{%- endmacro %}

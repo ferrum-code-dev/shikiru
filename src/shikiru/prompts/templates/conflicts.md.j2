@@ -12,8 +12,9 @@ The latest conflict or verification guidance is:
 {{ macros.facts_section(facts) }}
 
 Resolve the conflict, keeping the intent of both sides, then commit. Report `completed` only
-when the rebase can proceed cleanly; report `needs_decision` or `blocked` with a concrete
-`question` otherwise.
+when the rebase can proceed cleanly.
+
+{{ macros.unfinished_work_rule() }}
 
 Before committing, check the target project's instructions and documentation for its commit-message
 convention. Follow that convention when one is documented; use Conventional Commits if none is

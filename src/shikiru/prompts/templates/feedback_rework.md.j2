@@ -34,6 +34,7 @@ trailer `Task: {{ task_id }}` on its own line.
 {% if mode == "plan" %}
 This is a planning task: stay within planning and documentation changes.
 {% endif %}
-Report `completed` only when nothing remains; report `needs_decision` or `blocked` with a concrete
-`question` otherwise.
+Report `completed` only when nothing remains.
+
+{{ macros.unfinished_work_rule() }}
 {% endblock %}
