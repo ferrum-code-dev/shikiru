@@ -5,20 +5,32 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from shikiru.agents.contracts import QuotaWindow
+from shikiru.agents.contracts import FailureKind, QuotaWindow, Rung, Usage
 from shikiru.domain.quota_scopes import agent_scope
-from shikiru.domain.recovery import QUOTA_MARGIN
+from shikiru.domain.recovery import QUOTA_MARGIN, Failed, TurnCounters
+from shikiru.domain.reports import ReportKind
+from shikiru.domain.tasks import Role, Step
 from shikiru.engine.agents import AgentPool
+from shikiru.engine.quota_scopes import QuotaScopes
+from shikiru.engine.recovery import TurnRecovery
+from shikiru.engine.turn_execution import TurnExecution
 from shikiru.operator.queries import OperatorQueries
 from shikiru.process import SubprocessRunner
 from shikiru.store.database import Database
 from shikiru.store.events import EventLog
 from shikiru.store.quotas import QuotaStore
 from shikiru.store.reader import StateReader
+from shikiru.store.tasks import TaskStore
 from tests.support.clock import FakeClock
 from tests.support.dashboard import StubServices, state_views
-from tests.support.engine import build_reconciler, build_registry, fake_engine_settings
+from tests.support.engine import (
+    build_reconciler,
+    build_registry,
+    build_writer,
+    fake_engine_settings,
+)
 from tests.support.factories import TASK_CREATED_AT
+from tests.support.store import seed_task
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -229,3 +241,138 @@ def test_active_block_displays_causing_window_as_full_in_status_and_dashboard(
     finally:
         reader.close()
         connection.close()
+
+
+def test_no_refusal_reading_block_records_later_readings_for_stale_and_missing_rows(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "state.db"
+    clock = FakeClock(TASK_CREATED_AT)
+    reset = clock.now() + _BLOCK_LENGTH
+    settings = fake_engine_settings()
+
+    database = Database(db_path)
+    connection = database.connect_and_migrate()
+    reader = StateReader(database, clock)
+    try:
+        quotas = QuotaStore(connection)
+        reconciler = _reconciler(connection, clock)
+
+        quotas.record(_AGENT, QuotaWindow("7d", 60.0, reset, clock.now() - timedelta(hours=1)))
+        quotas.block(_AGENT, reset + QUOTA_MARGIN, "quota", clock.now())
+        clock.advance(60)
+        reconciler.observe(_AGENT, [QuotaWindow("7d", 97.0, reset, clock.now())])
+        assert quotas.block_for(_AGENT) is not None
+        assert [window.used_pct for window in quotas.windows_for(_AGENT)] == [97.0]
+
+        quotas.clear_block(_AGENT)
+        connection.execute("DELETE FROM quotas")
+        quotas.block(_AGENT, reset + QUOTA_MARGIN, "quota", clock.now())
+        clock.advance(60)
+        reconciler.observe(_AGENT, [QuotaWindow("7d", 97.0, reset, clock.now())])
+        connection.commit()
+        assert quotas.block_for(_AGENT) is not None
+        assert [window.used_pct for window in quotas.windows_for(_AGENT)] == [97.0]
+
+        queries = OperatorQueries(
+            reader,
+            project="demo",
+            project_root=tmp_path,
+            engine_up=lambda: True,
+            max_parallel=2,
+            pr_check_max_attempts=3,
+            clock=clock,
+            settings=settings,
+            quota_scope_of=agent_scope,
+        )
+        assert {window.name: window.used_pct for window in queries.status().quotas[_AGENT]} == {
+            "7d": 100.0
+        }
+    finally:
+        reader.close()
+        connection.close()
+
+
+async def test_repeated_refusal_during_active_block_updates_refusal_baseline(
+    connection: Connection,
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(TASK_CREATED_AT)
+    settings = fake_engine_settings()
+    pool = AgentPool(build_registry().create, SubprocessRunner(), settings, clock)
+    quotas = QuotaStore(connection)
+    events = EventLog(connection, clock)
+    reconciler = build_reconciler(
+        quotas=quotas,
+        agents=pool,
+        events=events,
+        clock=clock,
+        settings=settings,
+    )
+    recovery = TurnRecovery(
+        tasks=TaskStore(connection, clock),
+        events=events,
+        quota=quotas,
+        reconciler=reconciler,
+        scopes=QuotaScopes(pool),
+        clock=clock,
+        writer=build_writer(connection, clock, tmp_path),
+        settings=settings,
+    )
+    first_task = seed_task(connection, clock, title="first refusal")
+    second_task = seed_task(connection, clock, title="second refusal")
+    rung = Rung(agent=_AGENT, model="fake-1", effort=None)
+    no_usage = Usage(0, 0, 0, 0, None, "unknown", None)
+    turn_dir = tmp_path / "turn"
+    turn_dir.mkdir()
+    reset = clock.now() + _FIVE_HOUR_LENGTH
+
+    first_reading = (QuotaWindow("5h", 99.0, reset, clock.now()),)
+    reconciler.observe(_AGENT, first_reading)
+    await recovery.recover(
+        first_task,
+        Step.IMPLEMENT,
+        Role.IMPLEMENTER,
+        TurnExecution(
+            result=Failed(kind=FailureKind.QUOTA, resets_at=reset, message="quota exhausted"),
+            task_id=first_task.id,
+            role=Role.IMPLEMENTER,
+            turn_dir=turn_dir,
+            rung=rung,
+            run_id=1,
+            usage_before=no_usage,
+            usage_after=no_usage,
+            kind=ReportKind.IMPLEMENTATION,
+            quota_windows=first_reading,
+        ),
+        TurnCounters(),
+    )
+    assert quotas.block_for(_AGENT) is not None
+
+    clock.advance(300)
+    second_reading = (QuotaWindow("5h", 99.0, reset, clock.now()),)
+    reconciler.observe(_AGENT, second_reading)
+    await recovery.recover(
+        second_task,
+        Step.IMPLEMENT,
+        Role.IMPLEMENTER,
+        TurnExecution(
+            result=Failed(kind=FailureKind.QUOTA, resets_at=reset, message="quota exhausted"),
+            task_id=second_task.id,
+            role=Role.IMPLEMENTER,
+            turn_dir=turn_dir,
+            rung=rung,
+            run_id=2,
+            usage_before=no_usage,
+            usage_after=no_usage,
+            kind=ReportKind.IMPLEMENTATION,
+            quota_windows=second_reading,
+        ),
+        TurnCounters(),
+    )
+    assert quotas.block_for(_AGENT) is not None
+    assert [window.observed_at for window in quotas.windows_for(_AGENT)] == [clock.now()]
+
+    clock.advance(60)
+    reconciler.observe(_AGENT, [QuotaWindow("5h", 10.0, reset, clock.now())])
+    assert quotas.block_for(_AGENT) is None

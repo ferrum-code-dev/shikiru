@@ -41,8 +41,8 @@ def matches_block_reset(window: QuotaWindow, until: datetime) -> bool:
 
 
 def is_refusal_reading(window: QuotaWindow, blocked_at: datetime) -> bool:
-    """Return whether `window` was observed at the refusal that set the block at `blocked_at`."""
-    return abs(blocked_at - window.observed_at) <= REFUSAL_READING_TOLERANCE
+    """Return whether `window` was observed at or before the refusal that set `blocked_at`."""
+    return timedelta(0) <= blocked_at - window.observed_at <= REFUSAL_READING_TOLERANCE
 
 
 def causing_windows(

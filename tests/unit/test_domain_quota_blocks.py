@@ -111,6 +111,13 @@ def _window(
         ),
         pytest.param(
             _UNTIL_WEEKLY,
+            [QuotaWindow("7d", 99.0, _WEEKLY_RESET, _BLOCKED_AT + timedelta(seconds=10))],
+            [_window("7d", 0.0, _WEEKLY_RESET)],
+            False,
+            id="stored-reading-after-block-keeps-block",
+        ),
+        pytest.param(
+            _UNTIL_WEEKLY,
             [QuotaWindow("7d", 100.0, None, _BLOCKED_AT)],
             [_window("7d", 0.0, None)],
             False,

@@ -168,11 +168,15 @@ when it was set; before its deadline it is released early only when a reading ob
 block, and newer than the refusal reading, shows strictly lower usage for the window(s) that caused
 the block than the reading taken at the refusal, with no exhausted window in the fresh reading
 (`domain.quota_blocks`). Causing windows are identified by matching the refusal reset time
-(`until - QUOTA_MARGIN`, within tolerance) and being observed at the refusal; older stored readings
-are never used. Without a refusal reading, or when the causing window cannot be identified, the
-block stays until its deadline. A drop in another window never releases the block, and while a
-block stays active a later non-releasing reading does not overwrite the causing window's stored
-refusal reading (which therefore survives an engine restart). While a block is active, `shikiru
+(`until - QUOTA_MARGIN`, within tolerance) and being observed at or before the block (within
+tolerance); older stored readings and post-block probes are never used as refusal baselines.
+Without a refusal reading, or when the causing window cannot be identified, the block stays until
+its deadline. A drop in another window never releases the block. While a block stays active, a
+later non-releasing reading avoids overwriting an existing stored refusal reading of the causing
+window (which therefore survives an engine restart), and is recorded otherwise (including when no
+refusal reading is stored, so stale rows update and missing rows appear for the 100% display). A
+repeated refusal during an active block replaces the refusal baseline with the new refusal's
+reading. While a block is active, `shikiru
 status` and the dashboard display the causing window as 100% used without persisting that 100%
 value. Older samples, other quota buckets, null or missing
 windows and the mere passing of an interval never release a block. A block's deadline and set time

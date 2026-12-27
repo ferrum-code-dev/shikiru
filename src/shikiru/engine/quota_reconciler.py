@@ -121,6 +121,12 @@ class QuotaReconciler:
                 ):
                     self._quotas.record(scope, window)
 
+    def record_refusal(self, agent: str, windows: Sequence[QuotaWindow]) -> None:
+        """Record `windows` captured at a quota refusal as the new stored baseline."""
+        for scope, scope_windows in _partition(agent, windows).items():
+            for window in scope_windows:
+                self._quotas.record(scope, window)
+
     def _active_blocks_of(self, agent: str, now: datetime) -> list[AgentBlock]:
         return [
             block for block in self._quotas.active_blocks(now) if agent_of(block.scope) == agent
@@ -158,19 +164,15 @@ class QuotaReconciler:
         blocks: Sequence[AgentBlock],
         stored_by_scope: Mapping[str, Mapping[str, QuotaWindow]],
     ) -> bool:
-        for block in blocks:
-            if not covers(block.scope, scope):
-                continue
-            if matches_block_reset(window, block.until):
-                return True
-            stored = stored_by_scope.get(scope, {}).get(window.name)
-            if (
-                stored is not None
-                and matches_block_reset(stored, block.until)
-                and is_refusal_reading(stored, block.blocked_at)
-            ):
-                return True
-        return False
+        stored = stored_by_scope.get(scope, {}).get(window.name)
+        if stored is None:
+            return False
+        return any(
+            covers(block.scope, scope)
+            and matches_block_reset(stored, block.until)
+            and is_refusal_reading(stored, block.blocked_at)
+            for block in blocks
+        )
 
     def _required_scopes(self, agent: str, scope: str) -> tuple[str, ...]:
         if scope != agent:
