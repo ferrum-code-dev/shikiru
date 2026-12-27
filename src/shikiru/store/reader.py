@@ -36,6 +36,7 @@ from shikiru.store.tasks import (
     fetch_task,
     fetch_task_browser_page,
     fetch_task_browser_pages,
+    fetch_task_ids,
     fetch_task_relationships,
     fetch_tasks,
 )
@@ -86,6 +87,14 @@ class StateReader:
         """See `shikiru.store.tasks.fetch_tasks`."""
         try:
             return fetch_tasks(self._connection, statuses=statuses)
+        except (sqlite3.Error, TypeError) as error:
+            message = f"could not query read-only database {self._database_path}: {error}"
+            raise DatabaseError(message) from error
+
+    def list_task_ids(self, *, statuses: Sequence[Status]) -> list[str]:
+        """See `shikiru.store.tasks.fetch_task_ids`."""
+        try:
+            return fetch_task_ids(self._connection, statuses=statuses)
         except (sqlite3.Error, TypeError) as error:
             message = f"could not query read-only database {self._database_path}: {error}"
             raise DatabaseError(message) from error

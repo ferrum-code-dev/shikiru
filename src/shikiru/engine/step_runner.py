@@ -5,16 +5,9 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from shikiru.config.settings import LEVEL_ORDER
-from shikiru.domain.ladder import effective_level, pick_rung
+from shikiru.domain.ladder import pick_rung
 from shikiru.domain.recovery import ProtocolError, TurnCounters
-from shikiru.domain.reports import (
-    DECISION_CHANGES_REQUESTED,
-    ConsultAnswer,
-    FeedbackAnalysis,
-    ImplementationReport,
-    Verdict,
-)
+from shikiru.domain.reports import ConsultAnswer, FeedbackAnalysis, ImplementationReport, Verdict
 from shikiru.domain.steps import Transition, next_step
 from shikiru.domain.tasks import EscalationReason, Role, Status, Step
 from shikiru.engine.events import emit_rung_changed, emit_turn_failed
@@ -22,7 +15,6 @@ from shikiru.engine.turn_loop import TurnOverrides, TurnsStopped
 from shikiru.errors import InvariantError, UsageError
 
 if TYPE_CHECKING:
-    from shikiru.agents.contracts import Rung
     from shikiru.config.settings import Settings
     from shikiru.domain.feedback import FeedbackInput
     from shikiru.domain.reports import Report, ReportKind
@@ -64,7 +56,6 @@ class StepRunner:
         self._events = events
         self._escalation_store = escalation_store
         self._settings = settings
-        self._promoted_skip: dict[str, tuple[int, Rung, int]] = {}
 
     async def run_step(
         self,
@@ -83,21 +74,8 @@ class StepRunner:
             if step is Step.CONSULT and task.counters.consults == 0
             else None
         )
-        skip_rung: Rung | None = None
-        min_index = 0
-        if step is Step.IMPLEMENT:
-            promoted = self._promoted_skip.pop(task.id, None)
-            if promoted is not None and promoted[0] == task.iteration:
-                _, skip_rung, min_index = promoted
         result = await self._loop.run(
-            task,
-            step,
-            counters,
-            TurnOverrides(
-                conflict_context=conflict_context,
-                skip_rung=skip_rung,
-                min_index=min_index,
-            ),
+            task, step, counters, TurnOverrides(conflict_context=conflict_context)
         )
         if isinstance(result, TurnsStopped):
             return result.task, result.counters, True
@@ -169,19 +147,6 @@ class StepRunner:
             return escalated, True
         updated = await self._writer.apply(task, transition, outcome)
         if isinstance(outcome, Verdict):
-            if (
-                outcome.decision == DECISION_CHANGES_REQUESTED
-                and self._settings.roles.implementer.uses_levels
-                and transition.implementer_level is not None
-            ):
-                old_rung = pick_rung(task, Role.IMPLEMENTER, self._settings)
-                min_index = (
-                    updated.rung_index.get(Role.IMPLEMENTER, 0)
-                    if transition.implementer_level == LEVEL_ORDER[-1]
-                    and effective_level(task) == LEVEL_ORDER[-1]
-                    else 0
-                )
-                self._promoted_skip[task.id] = (updated.iteration, old_rung, min_index)
             self._emit_rung_moves(task, updated, outcome.decision)
         return updated, False
 

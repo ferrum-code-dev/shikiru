@@ -16,7 +16,6 @@ from shikiru.errors import InvariantError
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from shikiru.agents.contracts import Rung
     from shikiru.domain.feedback import FeedbackInput
     from shikiru.domain.recovery import TurnCounters
     from shikiru.domain.reports import Report, ReportKind
@@ -41,8 +40,6 @@ class TurnOverrides:
     kind: ReportKind | None = None
     conflict_context: str | None = None
     feedback: FeedbackInput | None = None
-    skip_rung: Rung | None = None
-    min_index: int = 0
 
 
 NO_OVERRIDES = TurnOverrides()
@@ -159,13 +156,7 @@ class TurnLoop:
         if current.id in self._resumed:
             return current, False
         role = _acting_role(step, overrides.role)
-        return await self._recovery.select_step_rung(
-            current,
-            step,
-            role,
-            skip_rung=overrides.skip_rung,
-            min_index=overrides.min_index,
-        )
+        return await self._recovery.select_step_rung(current, step, role)
 
     async def _execute(
         self, task: Task, step: Step, overrides: TurnOverrides, next_turn: NextTurn

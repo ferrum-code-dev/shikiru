@@ -139,6 +139,7 @@ class Task(DomainModel):
     mode: Mode | None = None
     complexity: ComplexityName | None = None
     implementer_level: ComplexityName | None = None
+    implementer_excluded_rungs: list[Rung] = Field(default_factory=list)
     priority: int = 0
     depends_on: list[str] = Field(default_factory=list)
     status: Status

@@ -427,6 +427,7 @@ def test_triage_initializes_implementer_level_and_changes_requested_promotes_it(
 
     assert rework.implementer_level == "normal"
     assert rework.rung_index[Role.IMPLEMENTER] == 1
+    assert rework.implementer_excluded_rungs == [_LOW_1]
     assert rework.counters.rejections_on_rung == 0
 
 
@@ -435,3 +436,45 @@ def test_effective_level_falls_back_to_complexity_when_implementer_level_is_unse
 
     assert effective_level(legacy_running) == "high"
     assert pick_rung(legacy_running, Role.IMPLEMENTER, _levels_settings()) == _HIGH_1
+
+
+def test_persisted_exclusions_replace_on_level_up_append_within_high_and_filter_selection() -> None:
+    settings = _levels_settings(
+        low=[_LOW_1],
+        normal=[_LOW_1, _NORMAL_2],
+        high=[_NORMAL_2, _HIGH_1, _HIGH_2],
+    )
+    normal_task = make_task(
+        complexity="low",
+        implementer_level="normal",
+        implementer_excluded_rungs=[_LOW_1],
+        rung_index={Role.IMPLEMENTER: 1},
+    )
+    assert select_candidate(normal_task, Role.IMPLEMENTER, settings, {}, _WAIT_LIMIT).index == 1
+
+    promoted_to_high = promote_implementer(normal_task, settings)
+    assert promoted_to_high is not None
+    assert promoted_to_high.implementer_level == "high"
+    assert promoted_to_high.implementer_excluded_rungs == [_NORMAL_2]
+    assert promoted_to_high.rung_index[Role.IMPLEMENTER] == 1
+
+    high_task = make_task(
+        complexity="low",
+        implementer_level="high",
+        implementer_excluded_rungs=[_NORMAL_2],
+        rung_index={Role.IMPLEMENTER: 1},
+    )
+    promoted_within_high = promote_implementer(high_task, settings)
+    assert promoted_within_high is not None
+    assert promoted_within_high.implementer_level == "high"
+    assert promoted_within_high.implementer_excluded_rungs == [_NORMAL_2, _HIGH_1]
+    assert promoted_within_high.rung_index[Role.IMPLEMENTER] == 2
+
+    final_high = make_task(
+        complexity="low",
+        implementer_level="high",
+        implementer_excluded_rungs=[_NORMAL_2, _HIGH_1],
+        rung_index={Role.IMPLEMENTER: 2},
+    )
+    assert select_candidate(final_high, Role.IMPLEMENTER, settings, {}, _WAIT_LIMIT).index == 2
+    assert promote_implementer(final_high, settings) is None

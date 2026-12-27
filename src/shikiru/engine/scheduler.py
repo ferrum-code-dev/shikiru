@@ -14,6 +14,7 @@ from shikiru.domain.faults import next_backoff
 from shikiru.domain.ladder import (
     candidate_rungs,
     move_up,
+    persisted_excluded_rungs,
     pick_rung,
     select_candidate,
     uses_first_free_selection,
@@ -159,8 +160,11 @@ class Scheduler:
         scopes: list[str] = []
         for role in (Role.LEADER, Role.IMPLEMENTER):
             if uses_first_free_selection(role, self._settings) and role not in task.overrides:
+                excluded = persisted_excluded_rungs(task, role, self._settings)
                 scopes.extend(
-                    self._scopes.of(rung) for rung in candidate_rungs(task, role, self._settings)
+                    self._scopes.of(rung)
+                    for rung in candidate_rungs(task, role, self._settings)
+                    if rung not in excluded
                 )
             else:
                 scopes.append(self._scopes.of(pick_rung(task, role, self._settings)))

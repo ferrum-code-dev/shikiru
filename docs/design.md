@@ -204,8 +204,9 @@ triggers one compaction and retry.
 Recovery is explicit and bounded by failure type: unavailable providers receive backoff/retries,
 quota failures wait for reset within `max_quota_wait`, move to an unblocked different-provider rung
 (a later one first, else an earlier one), or queue with `wait_reason = quota` releasing the slot
-when none exists (see [quota-waits-and-levels.md](design/quota-waits-and-levels.md) for the Part A
-quota wait design and pending Part B levels design), and stalls
+when none exists (see [quota-waits-and-levels.md](design/quota-waits-and-levels.md) for the
+implemented Part A quota waits and Part B core named Implementer levels, and the pending Part B
+tooling), and stalls
 receive limited continuation attempts. A quota failure's reset comes from, in order, the provider's
 explicit reset value, its date text (`try again at Nov 4th, 2026 7:52 AM`, read in the host's local
 zone because the provider prints local time; with no zone to establish it stays unknown), then the

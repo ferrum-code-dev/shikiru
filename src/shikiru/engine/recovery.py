@@ -98,32 +98,19 @@ class TurnRecovery:
         self._writer = writer
         self._settings = settings
 
-    async def select_step_rung(
-        self,
-        task: Task,
-        step: Step,
-        role: Role,
-        *,
-        skip_rung: Rung | None = None,
-        min_index: int = 0,
-    ) -> tuple[Task, bool]:
+    async def select_step_rung(self, task: Task, step: Step, role: Role) -> tuple[Task, bool]:
         """Select the first free candidate at step start, or requeue if all are quota-blocked."""
         if not uses_first_free_selection(role, self._settings) or role in task.overrides:
             return task, False
         now = self._clock.now()
         deadlines = self._active_deadlines(now)
         wait_limit = now + timedelta(seconds=self._settings.orchestration.timeouts.max_quota_wait)
-        excluded_rungs: frozenset[Rung] = (
-            frozenset({skip_rung}) if skip_rung is not None else frozenset()
-        )
         selection = select_candidate(
             task,
             role,
             self._settings,
             deadlines,
             wait_limit,
-            excluded_rungs=excluded_rungs,
-            min_index=min_index,
             respect_override=True,
             scope_of=self._scopes.of,
         )

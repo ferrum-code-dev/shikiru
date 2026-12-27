@@ -24,6 +24,13 @@ def effective_level(task: Task) -> ComplexityName:
     return task.implementer_level or task.complexity or DEFAULT_COMPLEXITY
 
 
+def persisted_excluded_rungs(task: Task, role: Role, settings: Settings) -> frozenset[Rung]:
+    """Return the rungs persisted as excluded for `role` on `task`."""
+    if role is Role.IMPLEMENTER and settings.roles.implementer.uses_levels:
+        return frozenset(task.implementer_excluded_rungs)
+    return frozenset()
+
+
 def uses_first_free_selection(role: Role, settings: Settings) -> bool:
     """Return whether `role` uses first-free candidate selection under `settings`."""
     return settings.roles.implementer.uses_levels and role in (Role.LEADER, Role.IMPLEMENTER)
@@ -73,6 +80,7 @@ class RungMove:
     cleared_overrides: dict[Role, Rung]
     counters: Counters
     implementer_level: ComplexityName | None = None
+    implementer_excluded_rungs: list[Rung] | None = None
 
 
 @dataclass(frozen=True)
@@ -120,11 +128,12 @@ def select_candidate(
         return CandidateSelection(index=task.rung_index.get(role, 0))
 
     candidates = candidate_rungs(task, role, settings)
+    all_excluded_rungs = excluded_rungs | persisted_excluded_rungs(task, role, settings)
     earliest_scope: str | None = None
     earliest_until: datetime | None = None
     for index in range(min_index, len(candidates)):
         rung = candidates[index]
-        if rung.agent in excluded_agents or rung in excluded_rungs:
+        if rung.agent in excluded_agents or rung in all_excluded_rungs:
             continue
         scope = scope_of(rung)
         blocking = covering_scope(scope, blocked_until)
@@ -174,19 +183,23 @@ def promote_implementer(task: Task, settings: Settings) -> RungMove | None:
                     cleared_overrides=cleared,
                     counters=counters,
                     implementer_level=next_level,
+                    implementer_excluded_rungs=[current_rung],
                 )
         return None
     pool = implementer.level_rungs(LEVEL_ORDER[-1])
+    next_excluded = list(dict.fromkeys([*task.implementer_excluded_rungs, current_rung]))
+    excluded_set = frozenset(next_excluded)
     start = (
         0 if Role.IMPLEMENTER in task.overrides else task.rung_index.get(Role.IMPLEMENTER, 0) + 1
     )
     for index in range(start, len(pool)):
-        if pool[index] != current_rung:
+        if pool[index] not in excluded_set:
             return RungMove(
                 rung_index={**task.rung_index, Role.IMPLEMENTER: index},
                 cleared_overrides=cleared,
                 counters=counters,
                 implementer_level=LEVEL_ORDER[-1],
+                implementer_excluded_rungs=next_excluded,
             )
     return None
 

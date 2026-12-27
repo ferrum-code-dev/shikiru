@@ -11,6 +11,7 @@ from shikiru.agents.contracts import Rung
 from shikiru.agents.registry import AgentRegistry
 from shikiru.config.settings import (
     AgentConfig,
+    ComplexityName,
     ImplementerConfig,
     ImplementerLevelsConfig,
     RolesConfig,
@@ -19,6 +20,7 @@ from shikiru.config.settings import (
 from shikiru.domain.events import EventKind
 from shikiru.domain.ladder import effective_level, pick_rung
 from shikiru.domain.scheduling import WaitReason
+from shikiru.domain.steps import Transition
 from shikiru.domain.tasks import EscalationReason, Mode, Role, Status, Step
 from shikiru.store.escalations import fetch_open_escalations
 from shikiru.store.events import EventLog
@@ -294,3 +296,131 @@ async def test_exhaustion_waits_on_mixed_quota_and_auth_and_escalates_on_auth_on
         assert final.status is Status.ESCALATED
         [escalation] = fetch_open_escalations(engine_env.connection)
         assert escalation.reason is EscalationReason.AGENT_AUTH
+
+
+@pytest.mark.parametrize(
+    ("complexity", "expected_level"),
+    [
+        pytest.param("high", "high", id="high-pool"),
+        pytest.param("low", "normal", id="low-to-normal"),
+    ],
+)
+async def test_second_rework_after_promotion_keeps_excluded_rung_out_of_selection(
+    engine_env: EngineEnv,
+    tmux_server: TmuxServer,
+    complexity: ComplexityName,
+    expected_level: ComplexityName,
+) -> None:
+    clock = FakeClock(TASK_CREATED_AT)
+    settings = _levels_flow_settings(
+        low=[_NORMAL_RUNG],
+        normal=[_NORMAL_RUNG, _HIGH_RUNG],
+        high=[_NORMAL_RUNG, _HIGH_RUNG],
+        escalate_after=2,
+    )
+    await init_project_repo(engine_env.project_root)
+    task = await build_flow_task(
+        engine_env,
+        title="sticky promotion",
+        mode=Mode.IMPLEMENT,
+        complexity=complexity,
+    )
+    await set_role_script(
+        tmux_server,
+        Role.IMPLEMENTER,
+        [{"kind": "accept"}, {"kind": "accept"}, {"kind": "accept"}, {"kind": "accept"}],
+    )
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [
+            {"kind": "changes_requested"},
+            {"kind": "changes_requested"},
+            {"kind": "changes_requested"},
+            {"kind": "accept"},
+        ],
+    )
+    flow = build_flow(engine_env, settings, clock=clock, registry=_registry())
+
+    flow_task = asyncio.create_task(flow.flow.run(task.id))
+    await _drive(flow_task, clock, engine_env)
+
+    final = engine_env.tasks.require(task.id)
+    assert final.implementer_level == expected_level
+    assert final.implementer_excluded_rungs == [_NORMAL_RUNG]
+    events = EventLog(engine_env.connection, clock)
+    impl_turns = [
+        (event.data["agent"], event.data["model"])
+        for event in events.since(0, task_id=task.id, kinds=[EventKind.TURN_STARTED])
+        if event.data.get("role") == Role.IMPLEMENTER.value
+    ]
+    assert impl_turns == [
+        (_NORMAL_RUNG.agent, _NORMAL_RUNG.model),
+        (_NORMAL_RUNG.agent, _NORMAL_RUNG.model),
+        (_HIGH_RUNG.agent, _HIGH_RUNG.model),
+        (_HIGH_RUNG.agent, _HIGH_RUNG.model),
+    ]
+
+
+async def test_promotion_exclusion_survives_quota_requeue_before_next_step(
+    engine_env: EngineEnv, tmux_server: TmuxServer
+) -> None:
+    clock = FakeClock(TASK_CREATED_AT)
+    settings = _levels_flow_settings(
+        low=[_NORMAL_RUNG],
+        normal=[_NORMAL_RUNG, _HIGH_RUNG],
+        high=[_HIGH_RUNG],
+        escalate_after=1,
+    )
+    await init_project_repo(engine_env.project_root)
+    task = await build_flow_task(
+        engine_env,
+        title="requeue after promotion",
+        mode=Mode.IMPLEMENT,
+        complexity="low",
+    )
+    await set_role_script(
+        tmux_server,
+        Role.IMPLEMENTER,
+        [{"kind": "accept"}, {"kind": "accept"}],
+    )
+    await set_role_script(
+        tmux_server,
+        Role.LEADER,
+        [{"kind": "changes_requested"}, {"kind": "accept"}],
+    )
+    QuotaStore(engine_env.connection).block(
+        _HIGH_RUNG.agent, clock.now() + timedelta(hours=2), "quota", LONG_AGO
+    )
+    flow = build_flow(engine_env, settings, clock=clock, registry=_registry())
+
+    first_run = asyncio.create_task(flow.flow.run(task.id))
+    await _drive(first_run, clock, engine_env)
+
+    requeued = engine_env.tasks.require(task.id)
+    assert requeued.status is Status.QUEUED
+    assert requeued.wait_reason == WaitReason.QUOTA.value
+    assert requeued.implementer_level == "normal"
+    assert requeued.implementer_excluded_rungs == [_NORMAL_RUNG]
+
+    QuotaStore(engine_env.connection).clear_block(_HIGH_RUNG.agent)
+    engine_env.tasks.set_wait_reason(task.id, None)
+    engine_env.tasks.apply_transition(
+        task.id, Transition.stay(requeued, step=requeued.step, status=Status.RUNNING)
+    )
+    second_run = asyncio.create_task(flow.flow.run(task.id))
+    await _drive(second_run, clock, engine_env)
+
+    final = engine_env.tasks.require(task.id)
+    assert final.implementer_level == "normal"
+    assert final.implementer_excluded_rungs == [_NORMAL_RUNG]
+    events = EventLog(engine_env.connection, clock)
+    impl_turns = [
+        (event.data["agent"], event.data["model"])
+        for event in events.since(0, task_id=task.id, kinds=[EventKind.TURN_STARTED])
+        if event.data.get("role") == Role.IMPLEMENTER.value
+    ]
+    assert impl_turns == [
+        (_NORMAL_RUNG.agent, _NORMAL_RUNG.model),
+        (_HIGH_RUNG.agent, _HIGH_RUNG.model),
+    ]

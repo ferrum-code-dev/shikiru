@@ -77,6 +77,7 @@ class Transition:
     cleared_overrides: dict[Role, Rung] = field(default_factory=dict)
     complexity: ComplexityName | None = None
     implementer_level: ComplexityName | None = None
+    implementer_excluded_rungs: list[Rung] | None = None
     mode: Mode | None = None
     title: str | None = None
     status_reason: StatusReason | None = None
@@ -117,6 +118,13 @@ class Transition:
             and self.complexity is None
             else self.implementer_level
         )
+        implementer_excluded_rungs = (
+            None
+            if Role.IMPLEMENTER in repinned
+            and self.implementer_excluded_rungs is not None
+            and self.complexity is None
+            else self.implementer_excluded_rungs
+        )
         return dataclasses.replace(
             self,
             iteration=self.iteration
@@ -125,6 +133,7 @@ class Transition:
             counters=current.counters.model_copy(update=changed),
             rung_index=rung_index,
             implementer_level=implementer_level,
+            implementer_excluded_rungs=implementer_excluded_rungs,
         )
 
     @staticmethod
@@ -277,6 +286,7 @@ def _changes_requested(task: Task, settings: Settings) -> Transition:
     rung_index = dict(task.rung_index)
     cleared_overrides: dict[Role, Rung] = {}
     implementer_level: ComplexityName | None = None
+    implementer_excluded_rungs: list[Rung] | None = None
     counters = task.counters.model_copy(update={"rejections_on_rung": rejections})
     if rejections >= settings.roles.implementer.escalate_after:
         move = promote_implementer(task, settings)
@@ -285,6 +295,7 @@ def _changes_requested(task: Task, settings: Settings) -> Transition:
             cleared_overrides = move.cleared_overrides
             counters = move.counters
             implementer_level = move.implementer_level
+            implementer_excluded_rungs = move.implementer_excluded_rungs
     counters = reset_for_new_iteration(counters)
     return Transition(
         base=task,
@@ -295,6 +306,7 @@ def _changes_requested(task: Task, settings: Settings) -> Transition:
         rung_index=rung_index,
         cleared_overrides=cleared_overrides,
         implementer_level=implementer_level,
+        implementer_excluded_rungs=implementer_excluded_rungs,
     )
 
 

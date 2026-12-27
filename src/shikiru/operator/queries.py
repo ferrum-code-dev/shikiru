@@ -797,6 +797,10 @@ class OperatorQueries:
             self._task_summary(task, blocks) for task in self._reader.list_tasks(statuses=statuses)
         ]
 
+    def list_task_ids(self, *, statuses: Sequence[Status]) -> list[str]:
+        """Return task ids matching `statuses`, safe on an older unmigrated schema."""
+        return self._reader.list_task_ids(statuses=statuses)
+
     def _active_blocks(self, now: datetime) -> dict[str, AgentBlock]:
         return {block.scope: block for block in self._reader.active_agent_blocks(now)}
 

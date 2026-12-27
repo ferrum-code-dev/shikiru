@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from shikiru.domain.ladder import (
     candidate_rungs,
     move_up,
+    persisted_excluded_rungs,
     pick_rung,
     select_candidate,
     uses_first_free_selection,
@@ -133,9 +134,12 @@ def earliest_quota_blocking_scope(
     role_scopes: list[str] = []
     for role in (Role.LEADER, Role.IMPLEMENTER):
         if uses_first_free_selection(role, settings) and role not in task.overrides:
-            candidates = candidate_rungs(task, role, settings)
+            excluded = persisted_excluded_rungs(task, role, settings)
+            candidates = [
+                rung for rung in candidate_rungs(task, role, settings) if rung not in excluded
+            ]
             covering = [covering_scope(scope_of(rung), blocked_until) for rung in candidates]
-            if all(scope is not None for scope in covering):
+            if candidates and all(scope is not None for scope in covering):
                 blocked = [scope for scope in covering if scope is not None]
                 if blocked:
                     role_scopes.append(min(blocked, key=blocked_until.__getitem__))

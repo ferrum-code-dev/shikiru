@@ -118,6 +118,8 @@ def test_migrating_legacy_runs_preserves_unknown_usage_provenance(database: Data
     connection.execute("ALTER TABLE runs DROP COLUMN usage_reported")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_mode")
     connection.execute("ALTER TABLE runs DROP COLUMN billing_source")
+    connection.execute("ALTER TABLE tasks DROP COLUMN implementer_level")
+    connection.execute("ALTER TABLE tasks DROP COLUMN implementer_excluded_rungs")
     connection.execute("PRAGMA user_version = 7")
     connection.close()
 
