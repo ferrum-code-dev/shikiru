@@ -189,7 +189,11 @@ A rung with a reset within `max_quota_wait` is eligible. Borrowing does not chan
 and the chosen rung stays in use for the step until recovery moves it. The Leader uses first-free
 selection from its ordered ladder in this mode. A low task can therefore use a high-level agent's
 quota. After `escalate_after` rejections, rework promotes the Implementer one level and skips the
-current agent/model/effort; at `high`, it advances to a distinct later rung in that pool. If no
+current agent/model/effort; at `high`, it advances to a distinct later rung in that pool. Promotion
+stores rejected rungs on the task in `implementer_excluded_rungs`. A move to a higher level keeps
+only the rung rejected at that move; a move within `high` appends the rejected rung to the stored
+list. Later step starts, fallbacks and wakes skip those rungs, so promotion holds across steps, quota
+requeues and engine restarts. If no
 candidate is available because of quota, including quota mixed with authentication or outage
 failures, the task waits. Authentication or outage alone follows its escalation policy.
 
@@ -584,8 +588,8 @@ legacy Implementer `ladder` and `complexity` entries in the file are ignored, an
 of those entries are rejected. Doctor warns about legacy entries, including when they are ignored.
 Existing configurations are not rewritten automatically. When a project adopts levels, a running task
 without a stored level starts at its complexity; earlier rework promotions are lost once. `init`,
-the wizard and the dashboard ladder editor write levels. The wizard requires Base and fills each
-blank Low, Normal or High from Base; the editor displays Normal as Base.
+the wizard and its ladder step write levels. The wizard requires Base and fills each blank Low,
+Normal or High from Base.
 
 `init` and the wizard write a rung as a string only when parsing that string gives back the same rung; a model or effort containing `:`, or an
 empty effort, is written as a table. The wizard configures repository,
