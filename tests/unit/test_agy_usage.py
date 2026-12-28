@@ -43,6 +43,26 @@ def test_fixture_reports_one_window_per_group_bucket_with_used_percent_and_optio
     assert {window.observed_at for window in windows} == {_OBSERVED}
 
 
+def test_out_of_range_fraction_drops_its_group_and_keeps_the_healthy_group() -> None:
+    windows = parse_usage_windows(
+        _report(
+            groups=[
+                _group(
+                    "Gemini Models",
+                    _bucket("weekly", 1.0018465518951416),
+                    _bucket("5h", 0.5),
+                ),
+                _group("Claude and GPT models", _bucket("weekly", 0.75)),
+            ]
+        ),
+        _OBSERVED,
+    )
+
+    assert [(window.name, window.used_pct, window.scope) for window in windows] == [
+        ("Claude and GPT models 7d", 25.0, "agy:claude-gpt")
+    ]
+
+
 @pytest.mark.parametrize(
     "output",
     [
